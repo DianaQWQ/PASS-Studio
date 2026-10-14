@@ -13,12 +13,14 @@ from tkinter import filedialog, messagebox, scrolledtext, ttk
 from app.proteomics import (
     CONFIG_DIR,
     RUNS_DIR,
-    OUTPUT_FILES,
-    PROJECT_DIR,
+    PREPROCESS_FILES,
+    PLOT_FILES,
     PipelineError,
     RunResult,
+    load_preprocess_result,
     read_settings,
-    run_proteomics,
+    run_preprocess,
+    run_volcano,
 )
 
 NAV_BG = "#16243a"
@@ -80,20 +82,23 @@ class ProMSApp(tk.Tk):
         self.design_var = tk.StringVar(
             value=str(CONFIG_DIR / "sample-design.csv")
         )
+        self.preprocess_dir_var = tk.StringVar()
         self.metric_vars = {
             key: tk.StringVar(value="—") for key, _ in METRICS
         }
-        self.events: queue.Queue[tuple[str, object]] = queue.Queue()
+        self.events: queue.Queue[tuple[str, str, object]] = queue.Queue()
         self.running = False
         self.cancel_event = threading.Event()
         self.close_after_cancel = False
-        self.last_result: RunResult | None = None
+        self.results: dict[str, RunResult | None] = {
+            "preprocess": None, "volcano": None
+        }
         self.plot_photo: tk.PhotoImage | None = None
         self.current_page = ""
 
         self._configure_style()
         self._build_shell()
-        self._show_page("protein")
+        self._show_page("preprocess")
         self.poll_after_id = self.after(150, self._poll_events)
 
     def _configure_style(self) -> None:
@@ -128,7 +133,8 @@ class ProMSApp(tk.Tk):
         self.nav_buttons: dict[str, tk.Button] = {}
         for page, label in [
             ("overview", "概览"),
-            ("protein", "蛋白组分析"),
+            ("preprocess", "数据前处理"),
+            ("volcano", "火山图绘制"),
             ("acetyl", "乙酰化组"),
             ("gallery", "更多图形"),
         ]:
@@ -182,13 +188,16 @@ class ProMSApp(tk.Tk):
             item.destroy()
         for name, button in self.nav_buttons.items():
             button.configure(bg=NAV_ACTIVE if name == page else NAV_BG)
-        if page == "protein":
-            self.title_label.configure(text="蛋白组分析")
+        if page == "preprocess":
+            self.title_label.configure(text="数据前处理")
             self.subtitle_label.configure(
-                text="Excel → 数据校验 → 中心化 → FC / P 值 → 差异筛选 → 火山图")
-            self._build_protein_page()
-            if self.last_result is not None:
-                self._display_result(self.last_result)
+                text="蛋白组 Excel → 校验 → 中心化 → FC / P 值 → 差异结果")
+            self._build_work_page("preprocess")
+        elif page == "volcano":
+            self.title_label.configure(text="火山图绘制")
+            self.subtitle_label.configure(
+                text="读取已完成的前处理结果 → 调整样式 → 独立输出 PNG / PDF")
+            self._build_work_page("volcano")
         elif page == "overview":
             self.title_label.configure(text="工作台概览")
             self.subtitle_label.configure(text="本地运行 · 原始材料只读 · 结果可追溯")
@@ -202,16 +211,17 @@ class ProMSApp(tk.Tk):
     def _build_overview(self) -> None:
         box = tk.Frame(self.page_body, bg="white", padx=32, pady=30)
         box.pack(fill="x")
-        tk.Label(box, text="第一条完整链路已接入", bg="white", fg=TEXT,
+        tk.Label(box, text="蛋白组分析与出图已拆分", bg="white", fg=TEXT,
                  font=("Segoe UI", 17, "bold")).pack(anchor="w")
         tk.Label(
-            box, text="选择本机 Excel，设定阈值和火山图样式，一次运行得到分析表与图片。",
+            box, text="先处理 Excel 得到分析表，再从已有结果单独绘图；修改样式无需重算。",
             bg="white", fg=MUTED, font=("Segoe UI", 11)
         ).pack(anchor="w", pady=(9, 22))
-        ttk.Button(box, text="开始蛋白组分析",
-                   command=lambda: self._show_page("protein")).pack(anchor="w")
+        ttk.Button(box, text="开始数据前处理",
+                   command=lambda: self._show_page("preprocess")).pack(anchor="w")
         for title, body in [
-            ("已接入 · 蛋白组", "输入校验、中心化、差异分析、火山图与运行记录"),
+            ("已接入 · 数据前处理", "输入校验、中心化、差异分析与独立运行记录"),
+            ("已接入 · 火山图绘制", "从已完成的前处理结果反复调整样式并独立出图"),
             ("待接入 · 乙酰化组", "后续按独立模块添加，不影响当前蛋白组流程"),
             ("待接入 · 图形库", "PCA、热图和其他图形将在核对数据格式后逐项接入"),
         ]:
@@ -232,7 +242,7 @@ class ProMSApp(tk.Tk):
             bg="white", fg=MUTED, font=("Segoe UI", 10)
         ).pack(anchor="w", pady=(10, 0))
 
-    def _build_protein_page(self) -> None:
+    def _build_work_page(self, stage: str) -> None:
         self.page_body.grid_columnconfigure(0, minsize=465)
         self.page_body.grid_columnconfigure(1, weight=1)
         self.page_body.grid_rowconfigure(0, weight=1)
@@ -240,15 +250,21 @@ class ProMSApp(tk.Tk):
         right = tk.Frame(self.page_body, bg=PAGE_BG)
         left.grid(row=0, column=0, sticky="nsew", padx=(0, 16))
         right.grid(row=0, column=1, sticky="nsew")
-        self._build_controls(left)
-        self._build_results(right)
+        if stage == "preprocess":
+            self._build_preprocess_controls(left)
+        else:
+            self._build_volcano_controls(left)
+        self._build_results(right, stage)
+        result = self.results[stage]
+        if result is not None:
+            self._display_result(result, stage)
 
-    def _build_controls(self, parent: tk.Frame) -> None:
+    def _create_form(self, parent: tk.Frame, run_text: str,
+                     command: object) -> tk.Frame:
         run_box = tk.Frame(parent, bg=PAGE_BG)
         run_box.pack(side="bottom", fill="x", pady=(10, 0))
         self.run_button = ttk.Button(
-            run_box, text="开始分析并出图", style="Run.TButton",
-            command=self._start_run)
+            run_box, text=run_text, style="Run.TButton", command=command)
         self.run_button.pack(side="left")
         self.cancel_button = ttk.Button(
             run_box, text="取消", command=self._cancel_run, state="disabled")
@@ -267,7 +283,10 @@ class ProMSApp(tk.Tk):
                   lambda event: scroll.configure(scrollregion=scroll.bbox("all")))
         scroll.bind("<Configure>",
                     lambda event: scroll.itemconfigure(form_window, width=event.width))
+        return form
 
+    def _build_preprocess_controls(self, parent: tk.Frame) -> None:
+        form = self._create_form(parent, "开始数据前处理", self._start_preprocess)
         data_box = ttk.LabelFrame(form, text="1  输入数据", padding=13)
         data_box.pack(fill="x")
         self._file_row(data_box, "蛋白组 Excel", self.input_var,
@@ -280,34 +299,45 @@ class ProMSApp(tk.Tk):
             foreground=MUTED, wraplength=410
         ).grid(row=2, column=0, columnspan=3, sticky="w", pady=(7, 0))
 
-        settings_box = ttk.LabelFrame(form, text="2  参数与图形预设", padding=12)
+        settings_box = ttk.LabelFrame(form, text="2  分析参数", padding=12)
         settings_box.pack(fill="x", pady=(14, 0))
-        tabs = ttk.Notebook(settings_box)
-        tabs.pack(fill="both", expand=True)
-        analysis_tab = ttk.Frame(tabs, padding=11)
-        plot_tab = ttk.Frame(tabs, padding=11)
-        tabs.add(analysis_tab, text="分析设置")
-        tabs.add(plot_tab, text="火山图样式")
         for row, (key, label) in enumerate(ANALYSIS_FIELDS):
-            self._setting_row(analysis_tab, row, label, self.analysis_vars[key])
-        for row, (key, label) in enumerate(PLOT_FIELDS):
-            self._setting_row(plot_tab, row, label, self.plot_vars[key],
-                              choice=(key == "legend_position"))
+            self._setting_row(settings_box, row, label, self.analysis_vars[key])
         ttk.Label(
-            analysis_tab,
-            text="统计方法沿用已核对的蛋白组基线；修改阈值不会改动原始表。",
+            settings_box,
+            text="只生成分析表和可绘图的数据；原始 Excel 不会被改写。",
             foreground=MUTED, wraplength=395
         ).grid(row=len(ANALYSIS_FIELDS), column=0, columnspan=2,
                sticky="w", pady=(12, 0))
+
+    def _build_volcano_controls(self, parent: tk.Frame) -> None:
+        form = self._create_form(parent, "生成火山图", self._start_volcano)
+        source_box = ttk.LabelFrame(form, text="1  已完成的前处理结果", padding=13)
+        source_box.pack(fill="x")
+        ttk.Label(source_box, text="结果文件夹").grid(
+            row=0, column=0, sticky="w", pady=5, padx=(0, 9))
+        ttk.Entry(source_box, textvariable=self.preprocess_dir_var).grid(
+            row=0, column=1, sticky="ew", pady=5)
+        ttk.Button(source_box, text="选择…", command=self._choose_preprocess_dir).grid(
+            row=0, column=2, padx=(7, 0), pady=5)
+        source_box.grid_columnconfigure(1, weight=1)
         ttk.Label(
-            plot_tab,
-            text="当前为起始预设，最终论文风格可在后续模块中继续调整。",
+            source_box,
+            text="请选择前处理生成的 preprocess-* 文件夹；无需重新选择原始 Excel。",
+            foreground=MUTED, wraplength=410
+        ).grid(row=1, column=0, columnspan=3, sticky="w", pady=(7, 0))
+
+        settings_box = ttk.LabelFrame(form, text="2  火山图样式", padding=12)
+        settings_box.pack(fill="x", pady=(14, 0))
+        for row, (key, label) in enumerate(PLOT_FIELDS):
+            self._setting_row(settings_box, row, label, self.plot_vars[key],
+                              choice=(key == "legend_position"))
+        ttk.Label(
+            settings_box,
+            text="FC/P 阈值沿用前处理结果；若要改变阈值，请先重新运行数据前处理。",
             foreground=MUTED, wraplength=395
         ).grid(row=len(PLOT_FIELDS), column=0, columnspan=2,
                sticky="w", pady=(8, 0))
-
-
-
     def _file_row(self, parent: ttk.LabelFrame, label: str,
                   variable: tk.StringVar, filetypes: list[tuple[str, str]],
                   row: int) -> None:
@@ -349,8 +379,23 @@ class ProMSApp(tk.Tk):
         if selected:
             variable.set(selected)
 
-    def _build_results(self, parent: tk.Frame) -> None:
-        results = ttk.LabelFrame(parent, text="3  运行结果", padding=12)
+    def _choose_preprocess_dir(self) -> None:
+        current_text = self.preprocess_dir_var.get().strip()
+        current = Path(current_text).expanduser() if current_text else None
+        initial_dir = current if current is not None and current.is_dir() else RUNS_DIR
+        selected = filedialog.askdirectory(parent=self, initialdir=str(initial_dir))
+        if selected:
+            self.preprocess_dir_var.set(selected)
+
+    def _use_current_preprocess(self) -> None:
+        result = self.results["preprocess"]
+        if result is not None:
+            self.preprocess_dir_var.set(str(result.run_dir))
+            self._show_page("volcano")
+
+    def _build_results(self, parent: tk.Frame, stage: str) -> None:
+        title = "3  前处理结果" if stage == "preprocess" else "3  火山图结果"
+        results = ttk.LabelFrame(parent, text=title, padding=12)
         results.pack(fill="both", expand=True)
         metrics = tk.Frame(results, bg=PAGE_BG)
         metrics.pack(fill="x", pady=(0, 8))
@@ -364,7 +409,10 @@ class ProMSApp(tk.Tk):
                      fg=TEXT, font=("Segoe UI", 17, "bold")).pack(anchor="w")
 
         self.status_label = tk.Label(
-            results, text="等待选择输入文件", bg=PAGE_BG, fg=MUTED,
+            results,
+            text=("等待选择输入文件" if stage == "preprocess"
+                  else "等待选择前处理结果"),
+            bg=PAGE_BG, fg=MUTED,
             font=("Segoe UI", 10), anchor="w")
         self.status_label.pack(fill="x", pady=(0, 7))
 
@@ -372,7 +420,10 @@ class ProMSApp(tk.Tk):
         preview.pack(fill="both", expand=True)
         preview.pack_propagate(False)
         self.preview_label = tk.Label(
-            preview, text="运行完成后在此预览火山图", bg="white", fg=MUTED,
+            preview,
+            text=("前处理完成后，可转到火山图绘制模块"
+                  if stage == "preprocess" else "绘图完成后在此预览火山图"),
+            bg="white", fg=MUTED,
             font=("Segoe UI", 11))
         self.preview_label.pack(fill="both", expand=True)
 
@@ -385,13 +436,21 @@ class ProMSApp(tk.Tk):
             state="disabled")
         self.open_dir_button.grid(row=0, column=0, sticky="ew", padx=3, pady=3)
         self.output_buttons: dict[str, ttk.Button] = {}
-        for index, label in enumerate(OUTPUT_FILES, start=1):
+        file_labels = PREPROCESS_FILES if stage == "preprocess" else PLOT_FILES
+        for index, label in enumerate(file_labels, start=1):
             button = ttk.Button(
                 actions, text=label, state="disabled",
                 command=lambda name=label: self._open_output(name))
             button.grid(row=index // 3, column=index % 3,
                         sticky="ew", padx=3, pady=3)
             self.output_buttons[label] = button
+
+        self.use_result_button = None
+        if stage == "preprocess":
+            self.use_result_button = ttk.Button(
+                results, text="使用本次结果绘制火山图",
+                command=self._use_current_preprocess, state="disabled")
+            self.use_result_button.pack(anchor="w", pady=(10, 0))
 
         ttk.Label(results, text="运行日志", foreground=MUTED).pack(
             anchor="w", pady=(13, 3))
@@ -401,7 +460,7 @@ class ProMSApp(tk.Tk):
         self.log_text.pack(fill="x")
         self.log_text.configure(state="disabled")
 
-    def _start_run(self) -> None:
+    def _start_preprocess(self) -> None:
         if self.running:
             return
         source = self.input_var.get().strip()
@@ -410,26 +469,36 @@ class ProMSApp(tk.Tk):
             messagebox.showerror("缺少输入", "请先选择蛋白组 Excel 文件。", parent=self)
             return
         analysis = {key: var.get().strip() for key, var in self.analysis_vars.items()}
+        self._start_task("preprocess", (source, design, analysis))
+
+    def _start_volcano(self) -> None:
+        if self.running:
+            return
+        preprocess_dir = self.preprocess_dir_var.get().strip()
+        if not preprocess_dir:
+            messagebox.showerror("缺少输入", "请先选择已完成的前处理结果文件夹。", parent=self)
+            return
+        try:
+            load_preprocess_result(preprocess_dir)
+        except PipelineError as exc:
+            messagebox.showerror("前处理结果无效", str(exc), parent=self)
+            return
         plot = {key: var.get().strip() for key, var in self.plot_vars.items()}
+        self._start_task("volcano", (preprocess_dir, plot))
+
+    def _start_task(self, stage: str, args: tuple[object, ...]) -> None:
         self.running = True
         self.cancel_event = threading.Event()
-        self.last_result = None
-        self.plot_photo = None
-        self.preview_label.configure(image="", text="正在运行分析，请稍候…")
-        for key in self.metric_vars:
-            self.metric_vars[key].set("—")
-        self.open_dir_button.configure(state="disabled")
-        for button in self.output_buttons.values():
-            button.configure(state="disabled")
         self.run_button.configure(state="disabled")
         self.cancel_button.configure(state="normal")
         self.progress.start(12)
-        self.status_label.configure(text="分析运行中；完成后会显示结果。",
+        task_name = "数据前处理" if stage == "preprocess" else "火山图绘制"
+        self.status_label.configure(text=f"{task_name}运行中；完成后会显示结果。",
                                     fg=BLUE)
-        self._set_log("正在调用 R 蛋白组流程…\n")
+        self._set_log(f"正在调用 R {task_name}模块…\n")
         threading.Thread(
             target=self._run_worker,
-            args=(source, design, analysis, plot, self.cancel_event),
+            args=(stage, args, self.cancel_event),
             daemon=True,
         ).start()
 
@@ -439,21 +508,22 @@ class ProMSApp(tk.Tk):
             self.cancel_button.configure(state="disabled")
             self.status_label.configure(text="正在取消本次分析…", fg=BLUE)
 
-    def _run_worker(self, source: str, design: str,
-                    analysis: dict[str, str], plot: dict[str, str],
+    def _run_worker(self, stage: str, args: tuple[object, ...],
                     cancel_event: threading.Event) -> None:
         try:
-            result = run_proteomics(
-                source, design, analysis, plot, cancel_event=cancel_event)
+            if stage == "preprocess":
+                result = run_preprocess(*args, cancel_event=cancel_event)
+            else:
+                result = run_volcano(*args, cancel_event=cancel_event)
         except Exception as exc:
-            self.events.put(("error", exc))
+            self.events.put((stage, "error", exc))
         else:
-            self.events.put(("complete", result))
+            self.events.put((stage, "complete", result))
 
     def _poll_events(self) -> None:
         try:
             while True:
-                kind, payload = self.events.get_nowait()
+                stage, kind, payload = self.events.get_nowait()
                 self.running = False
                 self.progress.stop()
                 self.run_button.configure(state="normal")
@@ -463,40 +533,48 @@ class ProMSApp(tk.Tk):
                     return
                 if kind == "complete":
                     assert isinstance(payload, RunResult)
-                    self.last_result = payload
-                    self._display_result(payload)
+                    self.results[stage] = payload
+                    if stage == "preprocess":
+                        self.preprocess_dir_var.set(str(payload.run_dir))
+                    self._display_result(payload, stage)
                 else:
                     error = payload
                     log = error.log if isinstance(error, PipelineError) else ""
-                    self.preview_label.configure(image="", text="运行失败，请查看下方日志。")
                     self.status_label.configure(text=f"运行失败：{error}", fg="#b4233a")
                     self._set_log(log or str(error))
         except queue.Empty:
             pass
         self.poll_after_id = self.after(150, self._poll_events)
 
-    def _display_result(self, result: RunResult) -> None:
+    def _display_result(self, result: RunResult, stage: str) -> None:
         for key, variable in self.metric_vars.items():
             variable.set(result.metrics.get(key, "—"))
-        png = result.files["火山图 PNG"]
-        try:
-            photo = tk.PhotoImage(file=str(png))
-            available_width = max(100, self.preview_label.winfo_width() - 24)
-            available_height = max(100, self.preview_label.winfo_height() - 24)
-            factor = max(
-                1,
-                (photo.width() + available_width - 1) // available_width,
-                (photo.height() + available_height - 1) // available_height,
-            )
-            self.plot_photo = photo.subsample(factor) if factor > 1 else photo
-            self.preview_label.configure(image=self.plot_photo, text="")
-        except tk.TclError as exc:
-            self.preview_label.configure(image="", text=f"图片预览失败：{exc}")
+        if stage == "volcano":
+            png = result.files["火山图 PNG"]
+            try:
+                photo = tk.PhotoImage(file=str(png))
+                available_width = max(100, self.preview_label.winfo_width() - 24)
+                available_height = max(100, self.preview_label.winfo_height() - 24)
+                factor = max(
+                    1,
+                    (photo.width() + available_width - 1) // available_width,
+                    (photo.height() + available_height - 1) // available_height,
+                )
+                self.plot_photo = photo.subsample(factor) if factor > 1 else photo
+                self.preview_label.configure(image=self.plot_photo, text="")
+            except tk.TclError as exc:
+                self.preview_label.configure(image="", text=f"图片预览失败：{exc}")
+        else:
+            self.plot_photo = None
+            self.preview_label.configure(
+                image="", text="前处理完成。点击下方按钮进入火山图绘制模块。")
         self.status_label.configure(
             text=f"完成：{result.run_dir.name}", fg="#176344")
         self.open_dir_button.configure(state="normal")
         for button in self.output_buttons.values():
             button.configure(state="normal")
+        if stage == "preprocess" and self.use_result_button is not None:
+            self.use_result_button.configure(state="normal")
         self._set_log(result.log + f"\n结果目录：{result.run_dir}\n")
 
     def _set_log(self, text: str) -> None:
@@ -516,18 +594,20 @@ class ProMSApp(tk.Tk):
             messagebox.showerror("无法打开文件", str(exc), parent=self)
 
     def _open_run_dir(self) -> None:
-        if self.last_result is not None:
-            self._open_path(self.last_result.run_dir)
+        result = self.results.get(self.current_page)
+        if result is not None:
+            self._open_path(result.run_dir)
 
     def _open_output(self, label: str) -> None:
-        if self.last_result is not None:
-            self._open_path(self.last_result.files[label])
+        result = self.results.get(self.current_page)
+        if result is not None:
+            self._open_path(result.files[label])
 
     def _on_close(self) -> None:
         if self.running:
             if messagebox.askyesno(
                 "取消并关闭",
-                "分析正在运行。要取消本次分析并关闭窗口吗？",
+                "任务正在运行。要取消本次任务并关闭窗口吗？",
                 parent=self,
             ):
                 self.close_after_cancel = True

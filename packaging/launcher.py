@@ -29,20 +29,29 @@ def report_startup_error(error: Exception, show_dialog: bool = True) -> None:
 
 
 def verify_package(input_file: str) -> None:
-    """Exercise the frozen executable's full R bridge for release verification."""
-    from app.proteomics import CONFIG_DIR, read_settings, run_proteomics
+    """Exercise both frozen modules for release verification."""
+    from app.proteomics import (
+        CONFIG_DIR,
+        read_settings,
+        run_preprocess,
+        run_volcano,
+    )
 
-    result = run_proteomics(
+    prepared = run_preprocess(
         input_file=input_file,
         design_file=str(CONFIG_DIR / "sample-design.csv"),
         analysis=read_settings(CONFIG_DIR / "analysis-defaults.csv"),
+    )
+    figure = run_volcano(
+        preprocess_dir=prepared.run_dir,
         plot=read_settings(CONFIG_DIR / "plot-starter.csv"),
     )
-    report = result.run_dir / "package_verification.txt"
+    report = figure.run_dir / "package_verification.txt"
     report.write_text(
         "status=complete\n"
-        f"run_dir={result.run_dir}\n"
-        + "".join(f"{key}={value}\n" for key, value in result.metrics.items()),
+        f"preprocess_dir={prepared.run_dir}\n"
+        f"volcano_dir={figure.run_dir}\n"
+        + "".join(f"{key}={value}\n" for key, value in figure.metrics.items()),
         encoding="utf-8",
     )
 

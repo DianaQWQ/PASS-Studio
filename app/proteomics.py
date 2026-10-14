@@ -31,6 +31,18 @@ OUTPUT_FILES = {
     "火山图数据": "volcano_data.csv",
 }
 
+PREPROCESS_FILES = {
+    "差异分析表": "pro_DE.xlsx",
+    "中心化结果表": "pro_centered.xlsx",
+    "火山图输入数据": "volcano_input.csv",
+}
+
+PLOT_FILES = {
+    "火山图 PNG": "protein_volcano.png",
+    "火山图 PDF": "protein_volcano.pdf",
+    "火山图数据": "volcano_data.csv",
+}
+
 
 class PipelineError(RuntimeError):
     def __init__(self, message: str, log: str = "") -> None:
@@ -102,6 +114,191 @@ def _read_manifest(path: Path) -> dict[str, str]:
         if reader.fieldnames != ["key", "value"]:
             raise PipelineError(f"运行记录格式错误：{path}")
         return {row["key"]: row["value"] for row in reader}
+
+
+def _require_file(path: str | Path, extension: str, description: str) -> Path:
+    candidate = Path(path).expanduser()
+    if not candidate.is_file() or candidate.suffix.lower() != extension:
+        raise PipelineError(f"请选择存在的 {extension} {description}文件。")
+    return candidate.resolve()
+
+
+def _inside_runs(path: str | Path) -> Path:
+    run_dir = Path(path).expanduser().resolve()
+    root = RUNS_DIR.resolve()
+    if run_dir == root or not run_dir.is_relative_to(root):
+        raise PipelineError("结果目录不在本项目 runs/ 下。")
+    return run_dir
+
+
+def _verified_result(
+    path: str | Path,
+    expected_files: dict[str, str],
+    log: str = "",
+    *,
+    require_runs: bool = True,
+    expected_stage: str | None = None,
+) -> RunResult:
+    run_dir = _inside_runs(path) if require_runs else Path(path).expanduser().resolve()
+    if not run_dir.is_dir():
+        raise PipelineError(f"结果目录不存在：{run_dir}", log)
+    manifest_path = run_dir / "run_info.tsv"
+    if not manifest_path.is_file():
+        raise PipelineError("结果目录缺少 run_info.tsv，运行可能未完整结束。", log)
+    manifest = _read_manifest(manifest_path)
+    if manifest.get("status") != "complete":
+        raise PipelineError("运行记录未标记为 complete。", log)
+    if expected_stage is not None and manifest.get("stage") != expected_stage:
+        raise PipelineError(f"该目录不是已完成的 {expected_stage} 阶段结果。", log)
+    files = {label: run_dir / name for label, name in expected_files.items()}
+    missing = [name for name, output in files.items() if not output.is_file()]
+    if missing:
+        raise PipelineError("结果文件缺失：" + "、".join(missing), log)
+    return RunResult(run_dir=run_dir, metrics=manifest, files=files, log=log)
+
+
+def run_preprocess(
+    input_file: str,
+    design_file: str,
+    analysis: dict[str, str],
+    rscript: Path | None = None,
+    cancel_event: threading.Event | None = None,
+) -> RunResult:
+    """Produce independently reusable proteomics tables and volcano input."""
+    source = _require_file(input_file, ".xlsx", "蛋白组输入")
+    design = _require_file(design_file, ".csv", "样本设计")
+    if not analysis:
+        raise PipelineError("分析参数为空。")
+    with tempfile.TemporaryDirectory(prefix="proms-pass-") as temp_name:
+        analysis_file = Path(temp_name) / "analysis.csv"
+        _write_settings(analysis_file, analysis)
+        return _run_cli(
+            "run_preprocess.R",
+            ["--input", str(source), "--design", str(design),
+             "--analysis", str(analysis_file)],
+            PREPROCESS_FILES, rscript, cancel_event,
+            expected_stage="preprocess",
+        )
+
+
+def load_preprocess_result(path: str | Path) -> RunResult:
+    """Load a completed preprocessing result, including from another installation."""
+    return _verified_result(
+        path, PREPROCESS_FILES, require_runs=False, expected_stage="preprocess"
+    )
+
+
+def run_volcano(
+    preprocess_dir: str | Path,
+    plot: dict[str, str],
+    rscript: Path | None = None,
+    cancel_event: threading.Event | None = None,
+) -> RunResult:
+    """Create a volcano figure from a completed preprocessing result."""
+    preprocess = load_preprocess_result(preprocess_dir)
+    if not plot:
+        raise PipelineError("绘图参数为空。")
+    with tempfile.TemporaryDirectory(prefix="proms-pass-") as temp_name:
+        plot_file = Path(temp_name) / "plot.csv"
+        _write_settings(plot_file, plot)
+        return _run_cli(
+            "run_volcano.R",
+            ["--preprocess-dir", str(preprocess.run_dir), "--plot", str(plot_file)],
+            PLOT_FILES, rscript, cancel_event,
+            expected_stage="volcano",
+        )
+
+
+def _run_cli(
+    script_name: str,
+    options: list[str],
+    expected_files: dict[str, str],
+    rscript: Path | None,
+    cancel_event: threading.Event | None,
+    expected_stage: str | None = None,
+) -> RunResult:
+    executable = Path(rscript or find_rscript()).expanduser()
+    if not executable.is_file():
+        raise PipelineError(f"Rscript 不存在：{executable}")
+    script = PROJECT_DIR / "scripts" / script_name
+    if not script.is_file():
+        raise PipelineError(f"R 脚本不存在：{script}")
+    if cancel_event is not None and cancel_event.is_set():
+        raise PipelineError("本次分析已取消。")
+    command = [str(executable), "--vanilla", str(script), *options,
+               "--runs-dir", str(RUNS_DIR)]
+    child_env = os.environ.copy()
+    for key in ("LC_ALL", "LC_COLLATE", "LC_CTYPE", "LC_MONETARY", "LC_TIME"):
+        if child_env.get(key) == "C.UTF-8":
+            child_env.pop(key)
+    if executable.resolve().is_relative_to(BUNDLED_R_HOME.resolve()):
+        child_env["R_HOME"] = str(BUNDLED_R_HOME)
+        child_env["R_LIBS_USER"] = str(PROJECT_DIR / ".Rlib")
+    popen_options = dict(
+        cwd=PROJECT_DIR,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=child_env,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    if os.name == "nt" and FROZEN:
+        # PyInstaller's DLL directory must not leak into the external R process.
+        kernel32 = ctypes.windll.kernel32
+        kernel32.SetDllDirectoryW(None)
+        try:
+            process = subprocess.Popen(command, **popen_options)
+        finally:
+            kernel32.SetDllDirectoryW(str(PROJECT_DIR))
+    else:
+        process = subprocess.Popen(command, **popen_options)
+    with process:
+        while True:
+            try:
+                log, _ = process.communicate(timeout=0.25)
+                break
+            except subprocess.TimeoutExpired:
+                if cancel_event is not None and cancel_event.is_set():
+                    process.terminate()
+                    try:
+                        log, _ = process.communicate(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        log, _ = process.communicate()
+                    raise PipelineError(
+                        "本次分析已取消；没有 complete 标记的输出不可使用。",
+                        log or "",
+                    )
+        return_code = process.returncode
+    log = log or ""
+    if return_code != 0:
+        useful = [line.strip() for line in log.splitlines() if line.strip()]
+        error_positions = [
+            index for index, line in enumerate(useful) if line.startswith("Error")
+        ]
+        if error_positions:
+            position = error_positions[-1]
+            following = useful[position + 1] if position + 1 < len(useful) else ""
+            last_error = (
+                following
+                if following and not following.startswith(("Calls:", "Execution halted"))
+                else useful[position]
+            )
+        else:
+            last_error = useful[-1] if useful else f"R 进程退出码 {return_code}"
+        raise PipelineError(last_error, log)
+    run_lines = [
+        line.partition("Run completed: ")[2].strip()
+        for line in log.splitlines()
+        if line.startswith("Run completed: ")
+    ]
+    if len(run_lines) != 1:
+        raise PipelineError("R 流程已结束，但没有报告唯一的结果目录。", log)
+    return _verified_result(
+        run_lines[0], expected_files, log, expected_stage=expected_stage
+    )
 
 
 def run_proteomics(
