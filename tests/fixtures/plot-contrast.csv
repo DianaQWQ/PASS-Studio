@@ -1,0 +1,13 @@
+key,value
+title,Protein contrast check
+width_in,4
+height_in,4
+dpi,150
+up_color,#8E44AD
+down_color,#00897B
+unchanged_color,#BDBDBD
+point_size,1
+point_alpha,0.65
+label_top_each,0
+font_family,
+legend_position,bottom

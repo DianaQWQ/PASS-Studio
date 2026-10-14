@@ -1,0 +1,11 @@
+runs/
+data/private/
+.Rproj.user/
+.Rhistory
+.RData
+renv/library/
+renv/staging/
+.venv/
+__pycache__/
+*.py[cod]
+.Rlib/
