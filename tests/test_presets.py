@@ -1,0 +1,279 @@
+"""Behavioral checks for the preset batch orchestrator.
+
+The R pipelines are replaced with small in-memory stand-ins.  These tests
+exercise orchestration and saved run records without processing workbooks.
+"""
+
+from __future__ import annotations
+
+import csv
+import json
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from app import presets
+from app.proteomics import PipelineError, RunResult
+
+
+class PresetBatchTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory(prefix="proms-preset-test-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        for key, folder in (
+            ("RUNS_DIR", self.root / "runs"),
+            ("PRESETS_DIR", self.root / "presets"),
+        ):
+            context = patch.object(presets, key, folder)
+            context.start()
+            self.addCleanup(context.stop)
+        self.protein = self._file("protein.xlsx")
+        self.ace = self._file("acetyl.xlsx")
+        self.design = self._file("design.csv")
+
+    def _file(self, name: str) -> Path:
+        path = self.root / name
+        path.write_bytes(b"fixture")
+        return path
+
+    def _preset(self, *stages: str, name: str = "Example") -> presets.WorkflowPreset:
+        return presets.WorkflowPreset(
+            name=name,
+            stages=stages,
+            design_file=str(self.design),
+            analysis={"case_group": "SCRaV", "control_group": "Con"},
+            plot={"title": "Test plot"},
+        )
+
+    def _result(self, stage: str) -> RunResult:
+        folder = self.root / f"fake-{stage}"
+        folder.mkdir(exist_ok=True)
+        centered = folder / "pro_centered.xlsx"
+        if stage == "preprocess":
+            centered.touch()
+        return RunResult(
+            run_dir=folder,
+            metrics={"stage": stage, "status": "complete"},
+            files={"中心化结果表": centered} if stage == "preprocess" else {},
+            log="",
+        )
+
+    def test_combined_workflow_orders_stages_and_passes_outputs(self) -> None:
+        """The dependent stages must consume this row's preprocessing output."""
+        called: list[tuple[str, tuple[object, ...]]] = []
+        preprocess_result = self._result("preprocess")
+
+        def preprocess(*args: object, **_kwargs: object) -> RunResult:
+            called.append(("preprocess", args))
+            return preprocess_result
+
+        def volcano(*args: object, **_kwargs: object) -> RunResult:
+            called.append(("volcano", args))
+            return self._result("volcano")
+
+        def acetyl(*args: object, **_kwargs: object) -> RunResult:
+            called.append(("acetyl", args))
+            return self._result("acetyl")
+
+        with (
+            patch.object(presets, "run_preprocess", side_effect=preprocess),
+            patch.object(presets, "run_volcano", side_effect=volcano),
+            patch.object(presets, "run_acetyl_preprocess", side_effect=acetyl),
+        ):
+            result = presets.run_batch(
+                self._preset("preprocess", "volcano", "acetyl"),
+                [presets.BatchItem(label="A", protein_file=str(self.protein),
+                                   ace_file=str(self.ace))],
+            )
+
+        self.assertEqual(result.status, "complete")
+        self.assertEqual([stage for stage, _ in called],
+                         ["preprocess", "volcano", "acetyl"])
+        self.assertEqual(Path(called[0][1][0]), self.protein)
+        self.assertEqual(Path(called[1][1][0]), preprocess_result.run_dir)
+        self.assertEqual(Path(called[2][1][0]), self.ace)
+        self.assertEqual(Path(called[2][1][1]),
+                         preprocess_result.files["中心化结果表"])
+        self.assertEqual(set(result.items[0].stage_results),
+                         {"preprocess", "volcano", "acetyl"})
+        self.assertTrue(result.summary_file.is_file())
+        self.assertTrue((result.run_dir / "run_info.tsv").is_file())
+        self.assertTrue((result.run_dir / "preset.json").is_file())
+
+    def test_failure_is_recorded_and_next_row_runs(self) -> None:
+        first = self._file("first.xlsx")
+        second = self._file("second.xlsx")
+        seen: list[Path] = []
+
+        def preprocess(source: str, *_args: object, **_kwargs: object) -> RunResult:
+            seen.append(Path(source))
+            if Path(source) == first:
+                raise PipelineError("synthetic failure")
+            return self._result("preprocess")
+
+        with patch.object(presets, "run_preprocess", side_effect=preprocess):
+            result = presets.run_batch(
+                self._preset("preprocess"),
+                [presets.BatchItem(label="fails", protein_file=str(first)),
+                 presets.BatchItem(label="succeeds", protein_file=str(second))],
+            )
+
+        self.assertEqual(seen, [first, second])
+        self.assertEqual(result.status, "partial")
+        self.assertEqual([item.status for item in result.items],
+                         ["failed", "complete"])
+        self.assertEqual(result.items[0].failed_stage, "preprocess")
+        self.assertIn("synthetic failure", result.items[0].error)
+        with result.summary_file.open("r", encoding="utf-8-sig", newline="") as handle:
+            rows = list(csv.DictReader(handle))
+        self.assertEqual(len(rows), 2)
+        self.assertEqual([(row["index"], row["label"], row["status"])
+                          for row in rows],
+                         [("1", "fails", "failed"),
+                          ("2", "succeeds", "complete")])
+        self.assertEqual(rows[0]["failed_stage"], "preprocess")
+        self.assertIn("synthetic failure", rows[0]["error"])
+        self.assertEqual(rows[1]["preprocess_run_dir"],
+                         str(result.items[1].stage_results["preprocess"].run_dir))
+
+    def test_volcano_failure_does_not_block_independent_acetyl_stage(self) -> None:
+        """An optional plot failure still permits acetyl correction for the row."""
+        preprocess_result = self._result("preprocess")
+        acetyl_result = self._result("acetyl")
+        seen: list[str] = []
+
+        def preprocess(*_args: object, **_kwargs: object) -> RunResult:
+            seen.append("preprocess")
+            return preprocess_result
+
+        def volcano(*_args: object, **_kwargs: object) -> RunResult:
+            seen.append("volcano")
+            raise PipelineError("synthetic plot failure")
+
+        def acetyl(*args: object, **_kwargs: object) -> RunResult:
+            seen.append("acetyl")
+            self.assertEqual(Path(args[1]),
+                             preprocess_result.files["中心化结果表"])
+            return acetyl_result
+
+        with (
+            patch.object(presets, "run_preprocess", side_effect=preprocess),
+            patch.object(presets, "run_volcano", side_effect=volcano),
+            patch.object(presets, "run_acetyl_preprocess", side_effect=acetyl),
+        ):
+            result = presets.run_batch(
+                self._preset("preprocess", "volcano", "acetyl"),
+                [presets.BatchItem(label="one", protein_file=str(self.protein),
+                                   ace_file=str(self.ace))],
+            )
+
+        self.assertEqual(seen, ["preprocess", "volcano", "acetyl"])
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(result.items[0].status, "failed")
+        self.assertEqual(result.items[0].failed_stage, "volcano")
+        self.assertIn("synthetic plot failure", result.items[0].error)
+        self.assertEqual(set(result.items[0].stage_results),
+                         {"preprocess", "acetyl"})
+        summary = result.summary_file.read_text(encoding="utf-8-sig")
+        self.assertIn(str(acetyl_result.run_dir), summary)
+
+    def test_preprocess_failure_blocks_both_dependent_stages(self) -> None:
+        """External fallback fields must not conceal failure in this row."""
+        old_result = self.root / "old-preprocess"
+        old_result.mkdir()
+        old_centered = self._file("old-protein-centered.xlsx")
+        with (
+            patch.object(presets, "run_preprocess",
+                         side_effect=PipelineError("preprocessing failed")),
+            patch.object(presets, "run_volcano") as volcano,
+            patch.object(presets, "run_acetyl_preprocess") as acetyl,
+        ):
+            result = presets.run_batch(
+                self._preset("preprocess", "volcano", "acetyl"),
+                [presets.BatchItem(
+                    label="one", protein_file=str(self.protein),
+                    ace_file=str(self.ace), preprocess_dir=str(old_result),
+                    protein_centered_file=str(old_centered),
+                )],
+            )
+
+        volcano.assert_not_called()
+        acetyl.assert_not_called()
+        self.assertEqual(result.items[0].status, "failed")
+        self.assertEqual(result.items[0].failed_stage, "preprocess")
+        self.assertEqual(result.items[0].stage_results, {})
+
+    def test_cancellation_prevents_later_stages_and_rows(self) -> None:
+        event = threading.Event()
+        started: list[str] = []
+
+        def preprocess(*_args: object, **_kwargs: object) -> RunResult:
+            started.append("preprocess")
+            event.set()
+            raise PipelineError("stopped by user")
+
+        with (
+            patch.object(presets, "run_preprocess", side_effect=preprocess),
+            patch.object(presets, "run_volcano") as volcano,
+        ):
+            result = presets.run_batch(
+                self._preset("preprocess", "volcano"),
+                [presets.BatchItem(label="A", protein_file=str(self.protein)),
+                 presets.BatchItem(label="B", protein_file=str(self.protein))],
+                cancel_event=event,
+            )
+
+        self.assertEqual(started, ["preprocess"])
+        volcano.assert_not_called()
+        self.assertEqual(result.status, "cancelled")
+        self.assertEqual(len(result.items), 2)
+        self.assertEqual(result.items[0].status, "cancelled")
+        self.assertEqual(result.items[1].status, "skipped")
+        self.assertTrue(result.summary_file.is_file())
+
+    def test_missing_dependency_is_a_row_failure_without_running_stage(self) -> None:
+        for stage in ("volcano", "acetyl"):
+            with self.subTest(stage=stage), \
+                 patch.object(presets, "run_volcano") as volcano, \
+                 patch.object(presets, "run_acetyl_preprocess") as acetyl:
+                item = (presets.BatchItem(label=stage, ace_file=str(self.ace))
+                        if stage == "acetyl" else presets.BatchItem(label=stage))
+                result = presets.run_batch(self._preset(stage), [item])
+                self.assertEqual(result.status, "failed")
+                self.assertEqual(result.items[0].status, "failed")
+                self.assertEqual(result.items[0].failed_stage, stage)
+                volcano.assert_not_called()
+                acetyl.assert_not_called()
+
+    def test_invalid_stages_rejected_before_creating_batch(self) -> None:
+        for stages in ((), ("unknown",), ("volcano", "preprocess")):
+            with self.subTest(stages=stages):
+                with self.assertRaises(PipelineError):
+                    presets.run_batch(
+                        self._preset(*stages),
+                        [presets.BatchItem(label="A", protein_file=str(self.protein))],
+                    )
+        self.assertFalse((self.root / "runs").exists())
+
+    def test_saved_preset_round_trip_and_duplicate_does_not_overwrite(self) -> None:
+        original = self._preset("preprocess", "volcano", name="My reusable recipe")
+        saved_path = presets.save_preset(original)
+        self.assertTrue(saved_path.is_file())
+        first_bytes = saved_path.read_bytes()
+        self.assertEqual(json.loads(first_bytes)["name"], original.name)
+        loaded = [item for item in presets.load_presets()
+                  if item.name == original.name]
+        self.assertEqual(len(loaded), 1)
+        self.assertEqual(tuple(loaded[0].stages), original.stages)
+        self.assertEqual(loaded[0].analysis, original.analysis)
+        self.assertEqual(loaded[0].plot, original.plot)
+        with self.assertRaises(PipelineError):
+            presets.save_preset(original)
+        self.assertEqual(saved_path.read_bytes(), first_bytes)
+
+
+if __name__ == "__main__":
+    unittest.main()

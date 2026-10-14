@@ -7,3 +7,5 @@ analysis-defaults.csv 控制组名、每组最少非零重复数、上调/下调
 plot-starter.csv 控制标题、配色、图幅、分辨率、点的外观、标注数量、字体及图例位置。它参考现有火山图脚本，是可编辑的起始示例；用户最终论文出图规范仍待确定。只改图形预设不应改变分析结果。
 
 可以复制配置文件、给副本新名字，再通过命令行的 --design、--analysis、--plot 使用副本。入口会把实际使用的配置复制到本次 runs/ 目录。
+
+`batch-template.csv` 是预设批处理的空白输入列表模板。表头五列分别为 `label,protein_file,ace_file,protein_centered_file,preprocess_dir`；每一行代表一组数据，未使用的输入列留空。界面也能直接添加行并导出同格式 CSV。模块选择、样本设计及分析/绘图参数保存在预设中，批次输入列表与预设分开。

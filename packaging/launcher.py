@@ -70,6 +70,36 @@ def verify_acetyl(ace_file: str, protein_file: str) -> None:
     )
 
 
+def verify_batch(protein_file: str, ace_file: str) -> None:
+    """Exercise all three frozen stages through the reusable preset runner."""
+    from app.presets import BatchItem, built_in_presets, run_batch
+
+    stages = ("preprocess", "volcano", "acetyl")
+    preset = next(
+        (candidate for candidate in built_in_presets()
+         if tuple(candidate.stages) == stages),
+        None,
+    )
+    if preset is None:
+        raise RuntimeError("Full three-stage preset is missing")
+    result = run_batch(
+        preset,
+        [BatchItem(label="package-check", protein_file=protein_file,
+                   ace_file=ace_file)],
+    )
+    if result.status != "complete":
+        raise RuntimeError(
+            f"Preset batch verification failed ({result.status}): "
+            f"{result.summary_file}"
+        )
+    (result.run_dir / "package_verification.txt").write_text(
+        "status=complete\n"
+        f"batch_dir={result.run_dir}\n"
+        f"summary_file={result.summary_file}\n",
+        encoding="utf-8",
+    )
+
+
 if __name__ == "__main__":
     try:
         if len(sys.argv) > 1 and sys.argv[1] == "--verify-package":
@@ -80,6 +110,10 @@ if __name__ == "__main__":
             if len(sys.argv) != 4:
                 raise ValueError("--verify-acetyl requires ACE and protein .xlsx paths")
             verify_acetyl(sys.argv[2], sys.argv[3])
+        elif len(sys.argv) > 1 and sys.argv[1] == "--verify-batch":
+            if len(sys.argv) != 4:
+                raise ValueError("--verify-batch requires protein and ACE .xlsx paths")
+            verify_batch(sys.argv[2], sys.argv[3])
         else:
             from app.main import main
 
@@ -88,7 +122,8 @@ if __name__ == "__main__":
         report_startup_error(
             exc,
             show_dialog=not any(
-                flag in sys.argv for flag in ("--verify-package", "--verify-acetyl")
+                flag in sys.argv for flag in
+                ("--verify-package", "--verify-acetyl", "--verify-batch")
             ),
         )
         raise SystemExit(1) from exc

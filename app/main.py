@@ -11,6 +11,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 from app.acetylation import ACETYL_FILES, run_acetyl_preprocess
+from app.preset_ui import PresetPanel
 from app.proteomics import (
     CONFIG_DIR,
     RUNS_DIR,
@@ -107,6 +108,7 @@ class ProMSApp(tk.Tk):
         }
         self.plot_photo: tk.PhotoImage | None = None
         self.current_page = ""
+        self.preset_panel: PresetPanel | None = None
 
         self._configure_style()
         self._build_shell()
@@ -148,6 +150,7 @@ class ProMSApp(tk.Tk):
             ("preprocess", "数据前处理"),
             ("volcano", "火山图绘制"),
             ("acetyl", "乙酰化组"),
+            ("presets", "预设批处理"),
             ("gallery", "更多图形"),
         ]:
             button = tk.Button(
@@ -197,7 +200,10 @@ class ProMSApp(tk.Tk):
             return
         self.current_page = page
         for item in self.page_body.winfo_children():
-            item.destroy()
+            if item is self.preset_panel:
+                item.pack_forget()
+            else:
+                item.destroy()
         for name, button in self.nav_buttons.items():
             button.configure(bg=NAV_ACTIVE if name == page else NAV_BG)
         if page == "preprocess":
@@ -215,6 +221,13 @@ class ProMSApp(tk.Tk):
             self.subtitle_label.configure(
                 text="乙酰化位点 Excel + 蛋白组中心化结果 → 蛋白丰度矫正 → 差异分析")
             self._build_work_page("acetyl")
+        elif page == "presets":
+            self.title_label.configure(text="预设批处理")
+            self.subtitle_label.configure(
+                text="保存模块组合和参数；为多组数据一键顺序运行并生成批次汇总")
+            if self.preset_panel is None or not self.preset_panel.winfo_exists():
+                self.preset_panel = PresetPanel(self.page_body, self)
+            self.preset_panel.pack(fill="both", expand=True)
         elif page == "overview":
             self.title_label.configure(text="工作台概览")
             self.subtitle_label.configure(text="本地运行 · 原始材料只读 · 结果可追溯")
@@ -227,7 +240,7 @@ class ProMSApp(tk.Tk):
     def _build_overview(self) -> None:
         box = tk.Frame(self.page_body, bg="white", padx=32, pady=30)
         box.pack(fill="x")
-        tk.Label(box, text="蛋白组与乙酰化组分析", bg="white", fg=TEXT,
+        tk.Label(box, text="蛋白组、乙酰化组与批量分析", bg="white", fg=TEXT,
                  font=("Segoe UI", 17, "bold")).pack(anchor="w")
         tk.Label(
             box, text="蛋白组前处理和火山图可独立运行；乙酰化组使用两份 Excel 进行矫正。",
@@ -239,6 +252,7 @@ class ProMSApp(tk.Tk):
             ("已接入 · 数据前处理", "输入校验、中心化、差异分析与独立运行记录"),
             ("已接入 · 火山图绘制", "从已完成的前处理结果反复调整样式并独立出图"),
             ("已接入 · 乙酰化组", "合并乙酰化位点，按蛋白组丰度矫正并生成差异结果"),
+            ("已接入 · 预设批处理", "保存模块组合与参数，为多组数据顺序运行并汇总结果"),
             ("待接入 · 图形库", "PCA、热图和其他图形将在核对数据格式后逐项接入"),
         ]:
             card = tk.Frame(self.page_body, bg="white", padx=28, pady=18)
@@ -606,6 +620,9 @@ class ProMSApp(tk.Tk):
         ).start()
 
     def _cancel_run(self) -> None:
+        if self.current_page == "presets" and self.preset_panel is not None:
+            self.preset_panel.request_cancel()
+            return
         if self.running and not self.cancel_event.is_set():
             self.cancel_event.set()
             self.cancel_button.configure(state="disabled")

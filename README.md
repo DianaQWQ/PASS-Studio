@@ -8,7 +8,7 @@
 
 **乙酰化组**模块读取 `ace.xlsx` 和蛋白组 `pro_centered.xlsx`，按基因汇总位点、匹配丰度最高的蛋白异构体、计算矫正值和差异结果。每次运行新建 `runs/acetyl-*`；输出的 FC、P 值是 Excel 数值或空值，并分别记录乙酰化来源 accession 与实际用于矫正的蛋白 accession。该流程按提供的 2026-10-14 修正版脚本迁移；核对数据与结果见 docs/validation.md。
 
-尚未实现 GO/KEGG、多文件批处理及用户最终论文风格；config/plot-starter.csv 只是从现有火山图脚本整理出的起始示例，不代表最终预设。
+现有三个模块可在「预设批处理」中组合，并对多组输入逐条运行。GO/KEGG、跨数据集统计汇总及用户最终论文风格尚未实现；config/plot-starter.csv 只是从现有火山图脚本整理出的起始示例，不代表最终预设。
 
 ## 运行打包版（Windows）
 
@@ -18,7 +18,9 @@
 
 在「数据前处理」中选取蛋白组 .xlsx，保留默认样本设计或选择自己的 .csv，调整分析阈值后点击「开始数据前处理」。完成后点击「使用本次结果绘制火山图」，也可在「火山图绘制」中选择已有的 `preprocess-*` 结果文件夹，调整图形样式并点击「生成火山图」。每次处理生成独立的 `runs/preprocess-*`，每次绘图生成独立的 `runs/volcano-*`；重复绘图不改动前处理文件或原始 Excel。改 FC/P 阈值需要重新前处理，改标题、颜色、尺寸等只需重新绘图。界面提供结果文件入口、运行日志、火山图预览和取消按钮。若启动失败，可查看 EXE 同级 `logs/startup-*.txt`。
 
-在「乙酰化组」页面分别选择乙酰化原始表和蛋白组中心化表，再点击运行。当前一次处理一对工作簿；GO/KEGG、多文件批处理及最终论文风格尚未接入。
+在「乙酰化组」页面分别选择乙酰化原始表和蛋白组中心化表，再点击运行。
+
+在「预设批处理」页面选取内置或已保存的模块组合，也可勾选模块并保存新的预设。把一组或多组输入加入批次列表，点击运行后，软件依次执行蛋白组前处理、火山图绘制、乙酰化组矫正中所选的步骤。需要的输入随模块组合变化：前处理需要蛋白组 Excel；单独绘制火山图需要已完成的前处理目录；乙酰化组需要位点 Excel，未同时选前处理时还需要蛋白组中心化 Excel。可通过 CSV 导入/导出列表，格式见 [config/batch-template.csv](config/batch-template.csv)；详细规则见 [docs/preset-batch.md](docs/preset-batch.md)。
 
 ## 从源码运行与重新打包
 
@@ -45,11 +47,12 @@
     New-Item -ItemType Directory 'D:\ProMS PASS\runs\acetyl-manual-001'
     & 'C:\Users\dianaqwq\AppData\Local\Programs\R\R-4.6.1\bin\x64\Rscript.exe' --vanilla 'D:\ProMS PASS\scripts\run_acetyl_preprocess.R' 'C:\Users\dianaqwq\OneDrive\shiyan\毕设\+++数据分析\乙酰化组\ME\ace.xlsx' 'C:\Users\dianaqwq\OneDrive\shiyan\毕设\+++数据分析\乙酰化组\ME\pro_centered.xlsx' 'D:\ProMS PASS\runs\acetyl-manual-001'
 
-源码运行时，前处理与绘图各自新建运行目录：
+源码运行时，各模块和批次各自新建运行目录：
 
 - `runs/preprocess-*/`：`pro_centered.xlsx`、`pro_DE.xlsx`、`volcano_input.csv`、实际使用的设计及分析配置副本、`run_info.tsv`。
 - `runs/volcano-*/`：`protein_volcano.pdf`、`protein_volcano.png`、`volcano_data.csv`、绘图配置副本、来源与文件哈希记录 `run_info.tsv`。
 - `runs/acetyl-*/`：`ace_pro_merged.xlsx`、`acetyl_results.csv`、输入及文件哈希记录 `run_info.tsv`。
+- `runs/batch-*/`：本次预设快照、批次结果索引和运行记录；各条目的模块结果仍在上述独立目录中。
 - 历史 `runs/protein-*/`：旧一键流程的结果，保持原样。
 
 ## 项目结构
@@ -57,6 +60,7 @@
 - R/：蛋白组计算与绘图函数。
 - scripts/：命令行入口；后续可由界面或批处理调度。
 - config/：样本设计、分析参数、图形预设，分开管理。
+- presets/：用户保存的模块组合预设，位于源码项目或便携版 EXE 旁边。
 - app/：基础 Python Tkinter 桌面外壳与 R 流程桥接。
 - docs/：需求、现有脚本映射、路线和验证记录。
 - tests/fixtures/：经授权的小型样例或合成数据。
@@ -67,4 +71,4 @@
 
 现有 C:\Users\dianaqwq\OneDrive\shiyan\毕设\figure 只作为读取和核对的材料。迁移功能时在本项目新增实现，不覆盖原始脚本、表格或图片。请阅读 AGENTS.md。
 
-下一步按照 docs/roadmap.md 扩展图形预设、PCA 和热图，再接入其他乙酰化位点分析。targets 批处理和 Shiny/golem 界面框架可在后续阶段评估；当前桌面外壳分别调用独立 R 模块。
+下一步按照 docs/roadmap.md 扩展图形预设、PCA 和热图，再接入其他乙酰化位点分析。当前预设批处理按条目顺序运行；targets 缓存与更复杂的依赖图、Shiny/golem 界面框架可在后续阶段评估。
