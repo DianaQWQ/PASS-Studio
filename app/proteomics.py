@@ -3,17 +3,25 @@
 from __future__ import annotations
 
 import csv
+import ctypes
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 from dataclasses import dataclass
 from pathlib import Path
 
-PROJECT_DIR = Path(__file__).resolve().parents[1]
+FROZEN = bool(getattr(sys, "frozen", False))
+PROJECT_DIR = (
+    Path(sys._MEIPASS).resolve() if FROZEN
+    else Path(__file__).resolve().parents[1]
+)
+APP_DIR = Path(sys.executable).resolve().parent if FROZEN else PROJECT_DIR
 CONFIG_DIR = PROJECT_DIR / "config"
-RUNS_DIR = PROJECT_DIR / "runs"
+RUNS_DIR = APP_DIR / "runs"
+BUNDLED_R_HOME = PROJECT_DIR / "runtime" / "R"
 
 OUTPUT_FILES = {
     "差异分析表": "pro_DE.xlsx",
@@ -54,7 +62,7 @@ def read_settings(path: Path) -> dict[str, str]:
 
 def find_rscript() -> Path:
     env_path = os.environ.get("PROMS_PASS_RSCRIPT")
-    candidates = []
+    candidates = [BUNDLED_R_HOME / "bin" / "x64" / "Rscript.exe"]
     if env_path:
         candidates.append(Path(env_path))
     found = shutil.which("Rscript")
@@ -138,16 +146,35 @@ def run_proteomics(
             "--runs-dir",
             str(RUNS_DIR),
         ]
-        with subprocess.Popen(
-            command,
+        child_env = os.environ.copy()
+        for key in ("LC_ALL", "LC_COLLATE", "LC_CTYPE", "LC_MONETARY", "LC_TIME"):
+            if child_env.get(key) == "C.UTF-8":
+                child_env.pop(key)
+        if Path(executable).resolve().is_relative_to(BUNDLED_R_HOME.resolve()):
+            child_env["R_HOME"] = str(BUNDLED_R_HOME)
+            child_env["R_LIBS_USER"] = str(PROJECT_DIR / ".Rlib")
+        popen_options = dict(
             cwd=PROJECT_DIR,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
             encoding="utf-8",
             errors="replace",
+            env=child_env,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        ) as process:
+        )
+        if os.name == "nt" and FROZEN:
+            # PyInstaller changes the DLL search path; an external R must not
+            # inherit the path to Python's bundled DLLs.
+            kernel32 = ctypes.windll.kernel32
+            kernel32.SetDllDirectoryW(None)
+            try:
+                process = subprocess.Popen(command, **popen_options)
+            finally:
+                kernel32.SetDllDirectoryW(str(PROJECT_DIR))
+        else:
+            process = subprocess.Popen(command, **popen_options)
+        with process:
             while True:
                 try:
                     log, _ = process.communicate(timeout=0.25)

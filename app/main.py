@@ -64,6 +64,7 @@ class ProMSApp(tk.Tk):
         self.minsize(1200, 720)
         self.configure(bg=PAGE_BG)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+        RUNS_DIR.mkdir(parents=True, exist_ok=True)
 
         self.analysis_vars = {
             key: tk.StringVar(value=value)
@@ -335,8 +336,13 @@ class ProMSApp(tk.Tk):
 
     def _choose_file(self, variable: tk.StringVar,
                      filetypes: list[tuple[str, str]]) -> None:
-        current = Path(variable.get())
-        initial_dir = str(current.parent) if current.parent.is_dir() else str(PROJECT_DIR)
+        current_text = variable.get().strip()
+        current = Path(current_text).expanduser() if current_text else None
+        initial_dir = (
+            str(current.parent)
+            if current is not None and current.parent.is_dir()
+            else str(Path.home())
+        )
         selected = filedialog.askopenfilename(
             parent=self, initialdir=initial_dir,
             filetypes=filetypes + [("所有文件", "*.*")])

@@ -9,3 +9,5 @@ renv/staging/
 __pycache__/
 *.py[cod]
 .Rlib/
+build/
+dist/
