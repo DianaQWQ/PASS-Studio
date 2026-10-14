@@ -1,0 +1,147 @@
+"""Run the acetylation correction pipeline from the desktop application."""
+
+from __future__ import annotations
+
+import ctypes
+import os
+import subprocess
+import threading
+from datetime import datetime
+from pathlib import Path
+from uuid import uuid4
+
+from app.proteomics import (
+    BUNDLED_R_HOME,
+    FROZEN,
+    PROJECT_DIR,
+    RUNS_DIR,
+    PipelineError,
+    RunResult,
+    _require_file,
+    _verified_result,
+    find_rscript,
+)
+
+ACETYL_FILES = {
+    "乙酰化结果 Excel": "ace_pro_merged.xlsx",
+    "乙酰化结果 CSV": "acetyl_results.csv",
+}
+
+
+def _new_run_dir() -> Path:
+    RUNS_DIR.mkdir(parents=True, exist_ok=True)
+    while True:
+        name = f"acetyl-{datetime.now():%Y%m%d-%H%M%S}-{uuid4().hex[:8]}"
+        candidate = RUNS_DIR / name
+        try:
+            candidate.mkdir()
+        except FileExistsError:
+            continue
+        else:
+            return candidate
+
+
+def _r_environment(executable: Path) -> dict[str, str]:
+    child_env = os.environ.copy()
+    for key in ("LC_ALL", "LC_COLLATE", "LC_CTYPE", "LC_MONETARY", "LC_TIME"):
+        if child_env.get(key) == "C.UTF-8":
+            child_env.pop(key)
+    if executable.resolve().is_relative_to(BUNDLED_R_HOME.resolve()):
+        child_env["R_HOME"] = str(BUNDLED_R_HOME)
+        child_env["R_LIBS_USER"] = str(PROJECT_DIR / ".Rlib")
+    return child_env
+
+
+def _start_process(command: list[str], executable: Path) -> subprocess.Popen[str]:
+    options = dict(
+        cwd=PROJECT_DIR,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_r_environment(executable),
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    if os.name == "nt" and FROZEN:
+        # PyInstaller's DLL directory must not leak into the external R process.
+        kernel32 = ctypes.windll.kernel32
+        kernel32.SetDllDirectoryW(None)
+        try:
+            return subprocess.Popen(command, **options)
+        finally:
+            kernel32.SetDllDirectoryW(str(PROJECT_DIR))
+    return subprocess.Popen(command, **options)
+
+
+def _r_error(log: str, return_code: int) -> str:
+    useful = [line.strip() for line in log.splitlines() if line.strip()]
+    error_positions = [
+        index for index, line in enumerate(useful) if line.startswith("Error")
+    ]
+    if not error_positions:
+        return useful[-1] if useful else f"R 进程退出码 {return_code}"
+    position = error_positions[-1]
+    following = useful[position + 1] if position + 1 < len(useful) else ""
+    return (
+        following
+        if following and not following.startswith(("Calls:", "Execution halted"))
+        else useful[position]
+    )
+
+
+def run_acetyl_preprocess(
+    ace_file: str,
+    protein_file: str,
+    rscript: Path | None = None,
+    cancel_event: threading.Event | None = None,
+) -> RunResult:
+    """Correct acetylation values against protein abundance in a new run."""
+    ace_path = _require_file(ace_file, ".xlsx", "乙酰化组输入")
+    protein_path = _require_file(protein_file, ".xlsx", "蛋白组中心化结果")
+    if ace_path == protein_path:
+        raise PipelineError("乙酰化组输入与蛋白组中心化结果必须是两个不同文件。")
+    if cancel_event is not None and cancel_event.is_set():
+        raise PipelineError("本次分析已取消。")
+
+    executable = Path(rscript or find_rscript()).expanduser()
+    if not executable.is_file():
+        raise PipelineError(f"Rscript 不存在：{executable}")
+    script = PROJECT_DIR / "scripts" / "run_acetyl_preprocess.R"
+    if not script.is_file():
+        raise PipelineError(f"R 脚本不存在：{script}")
+
+    run_dir = _new_run_dir()
+    command = [
+        str(executable), "--vanilla", str(script),
+        str(ace_path), str(protein_path), str(run_dir),
+    ]
+    try:
+        process = _start_process(command, executable)
+    except OSError as exc:
+        raise PipelineError(f"无法启动 Rscript：{exc}") from exc
+    with process:
+        while True:
+            try:
+                log, _ = process.communicate(timeout=0.25)
+                break
+            except subprocess.TimeoutExpired:
+                if cancel_event is not None and cancel_event.is_set():
+                    process.terminate()
+                    try:
+                        log, _ = process.communicate(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        log, _ = process.communicate()
+                    raise PipelineError(
+                        "本次分析已取消；没有 complete 标记的输出不可使用。",
+                        log or "",
+                    )
+        return_code = process.returncode
+
+    log = log or ""
+    if return_code != 0:
+        raise PipelineError(_r_error(log, return_code), log)
+    return _verified_result(
+        run_dir, ACETYL_FILES, log, expected_stage="acetyl"
+    )

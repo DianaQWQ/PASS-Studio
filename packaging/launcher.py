@@ -56,16 +56,39 @@ def verify_package(input_file: str) -> None:
     )
 
 
+def verify_acetyl(ace_file: str, protein_file: str) -> None:
+    """Exercise the frozen acetylation module with a pair of real workbooks."""
+    from app.acetylation import run_acetyl_preprocess
+
+    result = run_acetyl_preprocess(ace_file, protein_file)
+    report = result.run_dir / "package_verification.txt"
+    report.write_text(
+        "status=complete\n"
+        f"acetyl_dir={result.run_dir}\n"
+        + "".join(f"{key}={value}\n" for key, value in result.metrics.items()),
+        encoding="utf-8",
+    )
+
+
 if __name__ == "__main__":
     try:
         if len(sys.argv) > 1 and sys.argv[1] == "--verify-package":
             if len(sys.argv) != 3:
                 raise ValueError("--verify-package requires one .xlsx input path")
             verify_package(sys.argv[2])
+        elif len(sys.argv) > 1 and sys.argv[1] == "--verify-acetyl":
+            if len(sys.argv) != 4:
+                raise ValueError("--verify-acetyl requires ACE and protein .xlsx paths")
+            verify_acetyl(sys.argv[2], sys.argv[3])
         else:
             from app.main import main
 
             main()
     except Exception as exc:
-        report_startup_error(exc, show_dialog="--verify-package" not in sys.argv)
+        report_startup_error(
+            exc,
+            show_dialog=not any(
+                flag in sys.argv for flag in ("--verify-package", "--verify-acetyl")
+            ),
+        )
         raise SystemExit(1) from exc

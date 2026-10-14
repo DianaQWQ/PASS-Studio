@@ -34,3 +34,13 @@ tests/check_reference.py 可重新核对正式运行目录与现有中心化、�
 通过 app/proteomics.py 调用现有 R 入口，默认参数运行 pro.xlsx：run_info.tsv 为 complete，输入 6693 行、保留 5215 行、上调 55 行、下调 407 行，五个结果文件均存在。随后由 app/main.py 的运行按钮触发一次带自定义参数的完整运行：P 阈值改为 0.01、火山图标题改为 Acceptance Volcano；该运行保留 5215 行、上调 48 行、下调 353 行。运行目录中的 analysis.csv 和 plot.csv 记录了界面设置，PNG 已在界面内加载。原始 pro.xlsx 在运行前后 MD5 一致。
 
 桌面窗口在 1200×720 与 1240×840 下检查过输入、运行按钮、状态、结果按钮和日志区域。结果目录均独立创建在 runs/ 下；界面只有在完整 manifest 和结果文件检查通过后才显示成功。无效 P 阈值会显示具体 R 校验错误、恢复运行按钮且不创建运行目录；点击取消后也不会把未完成结果标记为成功。
+
+## 乙酰化修正版迁移与回归（2026-10-14）
+
+只读输入为乙酰化组 `ME/ace.xlsx` 和 `ME/pro_centered.xlsx`；对照为 `ME/全量重算_修正版_2026-10-14/ace_pro_merged_corrected.xlsx`。新软件在独立的 `runs/acetyl-*` 目录输出 `ace_pro_merged.xlsx`、`acetyl_results.csv` 和 `run_info.tsv`。输入和计算代码的哈希写入 manifest；原始三份文件在核对前后 SHA256 未变化。
+
+`tests/check_acetyl_reference.py` 比较了四张数据表的前 30 列、基因顺序和成员、FC/P 的 Excel 数值类型，以及蛋白异构体 accession。新结果与参考表最大数值绝对差为 3.73×10⁻⁹，出现在原始强度求和列；中心化、矫正、FC 和 P 列的误差不超过 1×10⁻¹²。结果与修正版一致：12,057 个位点、3,912 个基因、3,575 个蛋白组匹配、1,779 个筛选保留、上调 11、下调 1,429。598 个基因的首个乙酰化位点 accession 与实际参与矫正的蛋白 accession 不同，新表将两者分列记录。四张 Summary 页沿用原有工作表名称和指标，但使用 `writexl` 导出，视觉排版不与旧版逐格比对。
+
+桌面桥接使用同一对输入独立运行后，也通过上述全表回归检查。`tests/test_acetyl_edges.R` 验证缺失值先过滤再计算 FC/P、有效重复不足时 P 为空、非数字/负数/缺失的乙酰化强度会报错。当前模块固定六个 SCRaV/Con 样本；P 值为矫正值取 log2 后的双侧等方差 t 检验，输出原始 P 值，不做多重检验校正。这是本次修正版的计算口径，尚未开放可配置分析参数。
+
+便携版 EXE 的 `--verify-acetyl` 入口使用同一对原始输入完成运行；产出工作簿再次通过全表回归检查。旧蛋白组前处理加火山图的 `--verify-package` 入口也通过。便携 ZIP 已通过 CRC 检查，包含 `R/acetylation.R`，未打包本机 `runs/` 或 `logs/`；EXE 图形界面能启动并保持运行。构建前旧便携目录及 ZIP 分别备份为 `dist/ProMS PASS-before-acetyl-20261014` 和 `dist/ProMS-PASS-portable-before-acetyl-20261014.zip`。

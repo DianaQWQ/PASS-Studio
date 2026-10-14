@@ -6,7 +6,9 @@
 
 蛋白组功能分为两个独立模块：**数据前处理**读取 Excel、样本设计和分析参数，输出中心化表、差异表及可重复绘图的数据；**火山图绘制**读取任意已完成的前处理结果目录，按当前样式生成新的 PNG/PDF。修改标题、配色或图幅无需重新处理 Excel。2026-10-14 用原有 pro.xlsx 试运行：输入 6693 行，筛选保留 5215 行，上调 55 行，下调 407 行。数值回归详情见 docs/validation.md。
 
-尚未实现乙酰化、GO/KEGG、多文件批处理及用户最终论文风格；config/plot-starter.csv 只是从现有火山图脚本整理出的起始示例，不代表最终预设。
+**乙酰化组**模块读取 `ace.xlsx` 和蛋白组 `pro_centered.xlsx`，按基因汇总位点、匹配丰度最高的蛋白异构体、计算矫正值和差异结果。每次运行新建 `runs/acetyl-*`；输出的 FC、P 值是 Excel 数值或空值，并分别记录乙酰化来源 accession 与实际用于矫正的蛋白 accession。该流程按提供的 2026-10-14 修正版脚本迁移；核对数据与结果见 docs/validation.md。
+
+尚未实现 GO/KEGG、多文件批处理及用户最终论文风格；config/plot-starter.csv 只是从现有火山图脚本整理出的起始示例，不代表最终预设。
 
 ## 运行打包版（Windows）
 
@@ -16,7 +18,7 @@
 
 在「数据前处理」中选取蛋白组 .xlsx，保留默认样本设计或选择自己的 .csv，调整分析阈值后点击「开始数据前处理」。完成后点击「使用本次结果绘制火山图」，也可在「火山图绘制」中选择已有的 `preprocess-*` 结果文件夹，调整图形样式并点击「生成火山图」。每次处理生成独立的 `runs/preprocess-*`，每次绘图生成独立的 `runs/volcano-*`；重复绘图不改动前处理文件或原始 Excel。改 FC/P 阈值需要重新前处理，改标题、颜色、尺寸等只需重新绘图。界面提供结果文件入口、运行日志、火山图预览和取消按钮。若启动失败，可查看 EXE 同级 `logs/startup-*.txt`。
 
-当前界面一次处理一个蛋白组文件；乙酰化、GO/KEGG、多文件批处理及最终论文风格尚未接入。
+在「乙酰化组」页面分别选择乙酰化原始表和蛋白组中心化表，再点击运行。当前一次处理一对工作簿；GO/KEGG、多文件批处理及最终论文风格尚未接入。
 
 ## 从源码运行与重新打包
 
@@ -38,10 +40,16 @@
 
 前处理入口可通过 `--design`、`--analysis` 指定样本设计与分析参数；绘图入口可通过 `--plot` 指定图形预设。旧的一键命令 `scripts/run_proteomics.R` 仍可使用。运行前阅读 [config/README.md](config/README.md)。本版要求输入是一个 .xlsx：前四列依次为 Protein accession、Protein description、Gene name、Unique peptides，后续样本列与样本设计文件逐列同名、同序。缺失强度在计算时按 0 处理；非数字文本会报告具体 Excel 行并拒绝运行；原始表格不会被改写。
 
+乙酰化组入口要求 `ace.xlsx` 第一行为标题、第二行为 12 列表头，其中第 5 列为 Gene name，第 7–12 列依次是 `Intensity SCRaV_1/2/3`、`Intensity Con_1/2/3`。第二份工作簿须含 `Normalized_FC_Pval` 工作表，与蛋白组中心化结果的列名、顺序一致。该模块拒绝缺失基因、缺失或非数字的乙酰化强度；蛋白组强度空值按 0 处理。方法固定为 SCRaV 对 Con：每组至少 2 个有效矫正值，FC ≥ 1.5 判上调、0 < FC ≤ 0.667 判下调，且两者均需原始 P < 0.05；P 值来自 log2 矫正值的双侧等方差 t 检验，未做多重检验校正。可用以下命令运行，第三个参数必须是预先创建的空目录：
+
+    New-Item -ItemType Directory 'D:\ProMS PASS\runs\acetyl-manual-001'
+    & 'C:\Users\dianaqwq\AppData\Local\Programs\R\R-4.6.1\bin\x64\Rscript.exe' --vanilla 'D:\ProMS PASS\scripts\run_acetyl_preprocess.R' 'C:\Users\dianaqwq\OneDrive\shiyan\毕设\+++数据分析\乙酰化组\ME\ace.xlsx' 'C:\Users\dianaqwq\OneDrive\shiyan\毕设\+++数据分析\乙酰化组\ME\pro_centered.xlsx' 'D:\ProMS PASS\runs\acetyl-manual-001'
+
 源码运行时，前处理与绘图各自新建运行目录：
 
 - `runs/preprocess-*/`：`pro_centered.xlsx`、`pro_DE.xlsx`、`volcano_input.csv`、实际使用的设计及分析配置副本、`run_info.tsv`。
 - `runs/volcano-*/`：`protein_volcano.pdf`、`protein_volcano.png`、`volcano_data.csv`、绘图配置副本、来源与文件哈希记录 `run_info.tsv`。
+- `runs/acetyl-*/`：`ace_pro_merged.xlsx`、`acetyl_results.csv`、输入及文件哈希记录 `run_info.tsv`。
 - 历史 `runs/protein-*/`：旧一键流程的结果，保持原样。
 
 ## 项目结构
@@ -59,4 +67,4 @@
 
 现有 C:\Users\dianaqwq\OneDrive\shiyan\毕设\figure 只作为读取和核对的材料。迁移功能时在本项目新增实现，不覆盖原始脚本、表格或图片。请阅读 AGENTS.md。
 
-下一步按照 docs/roadmap.md 扩展图形预设、PCA 和热图，再接入乙酰化分析。targets 批处理和 Shiny/golem 界面框架可在后续阶段评估；当前桌面外壳分别调用两个 R 模块。
+下一步按照 docs/roadmap.md 扩展图形预设、PCA 和热图，再接入其他乙酰化位点分析。targets 批处理和 Shiny/golem 界面框架可在后续阶段评估；当前桌面外壳分别调用独立 R 模块。
