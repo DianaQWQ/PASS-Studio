@@ -71,17 +71,17 @@ def verify_acetyl(ace_file: str, protein_file: str) -> None:
 
 
 def verify_batch(protein_file: str, ace_file: str) -> None:
-    """Exercise all three frozen stages through the reusable preset runner."""
+    """Exercise both preprocessing branches and both volcano plots."""
     from app.presets import BatchItem, built_in_presets, run_batch
 
-    stages = ("preprocess", "volcano", "acetyl")
+    stages = ("preprocess", "acetyl", "volcano", "acetyl_volcano")
     preset = next(
         (candidate for candidate in built_in_presets()
          if tuple(candidate.stages) == stages),
         None,
     )
     if preset is None:
-        raise RuntimeError("Full three-stage preset is missing")
+        raise RuntimeError("Full four-stage preset is missing")
     result = run_batch(
         preset,
         [BatchItem(label="package-check", protein_file=protein_file,

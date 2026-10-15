@@ -52,3 +52,13 @@ tests/check_reference.py 可重新核对正式运行目录与现有中心化、�
 用真实输入 `figure/蛋白质组/pro.xlsx` 与乙酰化组 `ME/ace.xlsx` 运行三模块预设，批次状态 complete，蛋白组为 6,693 输入、5,215 保留、上调 55、下调 407；同一批次生成的乙酰化结果与独立修正版四张数据表逐项一致（12,057 位点、3,912 基因、1,779 保留、上调 11、下调 1,429）。另以相同蛋白组输入运行两行「前处理 + 火山图」批次，两行均完成且生成四个不同的模块运行目录，没有覆盖已有结果。
 
 预设版便携 EXE 使用 `--verify-batch` 完成三模块真实数据运行，生成的乙酰化工作簿再次通过全表回归核对。图形界面启动后保持运行。新 ZIP 通过 CRC 检查，包含 `config/batch-template.csv`，不包含本机 `runs/` 与 `logs/`。构建前的旧 EXE 目录及 ZIP 备份在 `dist/ProMS PASS-before-presets-20261014` 和 `dist/ProMS-PASS-portable-before-presets-20261014.zip`。
+
+## 双预处理、双绘图链路验证（2026-10-15）
+
+桌面导航按「数据预处理 → 蛋白组/乙酰化组」和「图形绘制 → 蛋白组/乙酰化组火山图」组织。乙酰化组预处理仍按修正版固定统计口径计算；新乙酰化组火山图从已完成的 `acetyl-*` 目录读取结果，单独保存 PNG、PDF、绘图数据和来源哈希，不重算原始位点表。真实 `acetyl_results.csv` 绘图得到 1,779 点、Up 11、Down 1,429，与预处理记录一致。
+
+11 项预设单元测试通过，覆盖完整四阶段数据交接、双分支失败隔离、上游失败时拒绝旧结果回退、取消、单独绘制乙酰化图、旧版预设兼容和保存拒绝覆盖。隐藏 Tk 界面检查覆盖六个内置预设、旧五列 CSV 导入、页面切换后草稿保留、乙酰化预处理至绘图入口和独立绘图参数。
+
+用只读原始 `pro.xlsx` 和 `ace.xlsx` 运行四阶段预设，批次 `runs/batch-20261015-084718-0ca5f5c9` 状态 complete，产生独立的 `preprocess-*`、`acetyl-*`、`volcano-*`、`acetyl-volcano-*` 四个目录。该批次乙酰化工作簿通过 `tests/check_acetyl_reference.py` 与修正版全表回归：12,057 位点、3,912 基因、3,575 匹配、1,779 保留、Up 11、Down 1,429；最大数值误差 3.73×10⁻⁹。
+
+便携 EXE 的 `--verify-batch` 也完成四阶段真实数据运行，批次 `dist/ProMS PASS/runs/batch-20261015-085058-f9accce3` 状态 complete；其乙酰化工作簿通过同一全表核对。GUI 启动后保持运行。ZIP 完整性检查通过，包含新 `R/acetyl_volcano.R` 和 `scripts/run_acetyl_volcano.R`，不包含本机运行目录及日志。构建前旧便携目录和 ZIP 分别保存为 `dist/ProMS PASS-before-dual-flow-20261015` 和 `dist/ProMS-PASS-portable-before-dual-flow-20261015.zip`。

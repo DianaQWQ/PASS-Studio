@@ -27,12 +27,14 @@ if TYPE_CHECKING:
 
 
 CSV_FIELDS = (
-    "label", "protein_file", "ace_file", "protein_centered_file", "preprocess_dir"
+    "label", "protein_file", "ace_file", "protein_centered_file",
+    "preprocess_dir", "acetyl_dir",
 )
 STAGE_LABELS = {
-    "preprocess": "数据前处理",
-    "volcano": "火山图绘制",
-    "acetyl": "乙酰化组",
+    "preprocess": "蛋白组预处理",
+    "acetyl": "乙酰化组预处理",
+    "volcano": "蛋白组火山图",
+    "acetyl_volcano": "乙酰化组火山图",
 }
 STAGE_ORDER = tuple(STAGE_LABELS)
 FIELD_LABELS = {
@@ -40,7 +42,8 @@ FIELD_LABELS = {
     "protein_file": "蛋白组 Excel",
     "ace_file": "乙酰化位点 Excel",
     "protein_centered_file": "已有蛋白组中心化 Excel",
-    "preprocess_dir": "已有前处理结果文件夹",
+    "preprocess_dir": "已有蛋白组预处理结果文件夹",
+    "acetyl_dir": "已有乙酰化组预处理结果文件夹",
 }
 
 
@@ -87,12 +90,18 @@ class PresetPanel(tk.Frame):
 
         choices = ttk.Frame(preset_box)
         choices.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(10, 2))
-        ttk.Label(choices, text="运行模块").pack(side="left", padx=(0, 12))
-        for stage, label in STAGE_LABELS.items():
-            ttk.Checkbutton(
-                choices, text=label, variable=self.stage_vars[stage],
-                command=self._update_dependencies,
-            ).pack(side="left", padx=(0, 17))
+        for line, group, stages in (
+            (0, "数据预处理", ("preprocess", "acetyl")),
+            (1, "图形绘制", ("volcano", "acetyl_volcano")),
+        ):
+            row = ttk.Frame(choices)
+            row.grid(row=line, column=0, sticky="w", pady=2)
+            ttk.Label(row, text=group, width=12).pack(side="left", padx=(0, 12))
+            for stage in stages:
+                ttk.Checkbutton(
+                    row, text=STAGE_LABELS[stage], variable=self.stage_vars[stage],
+                    command=self._update_dependencies,
+                ).pack(side="left", padx=(0, 17))
 
         ttk.Label(
             preset_box, textvariable=self.info_var, foreground="#63758d",
@@ -108,7 +117,7 @@ class PresetPanel(tk.Frame):
         )
         ttk.Label(
             preset_box,
-            text="保存时会记录当前「数据前处理」「火山图绘制」页面中的参数和样本设计路径。",
+            text="保存时会记录当前蛋白组预处理、蛋白组火山图、乙酰化组火山图的参数及样本设计路径。",
             foreground="#63758d", wraplength=910,
         ).grid(row=4, column=0, columnspan=3, sticky="w", pady=(7, 0))
 
@@ -143,6 +152,7 @@ class PresetPanel(tk.Frame):
         widths = {
             "status": 90, "label": 125, "protein_file": 260,
             "ace_file": 260, "protein_centered_file": 260, "preprocess_dir": 260,
+            "acetyl_dir": 260,
         }
         for column in columns:
             self.table.heading(column, text="状态" if column == "status" else FIELD_LABELS[column])
@@ -162,7 +172,7 @@ class PresetPanel(tk.Frame):
         self.table.bind("<Double-1>", lambda _event: self._edit_row())
         ttk.Label(
             data_box,
-            text="同一行可组合多个模块：前处理的结果会自动传给本行火山图与乙酰化组；单独绘图或乙酰化分析时请填写对应的已有结果。",
+            text="每组可依次运行两项数据预处理，再分别进入蛋白组与乙酰化组绘图。单独运行下游模块时，请填写已有结果目录或中心化表。",
             foreground="#63758d", wraplength=910, justify="left",
         ).grid(row=2, column=0, sticky="w", pady=(8, 0))
 
@@ -221,6 +231,9 @@ class PresetPanel(tk.Frame):
         for key, value in preset.plot.items():
             if key in self.app.plot_vars:
                 self.app.plot_vars[key].set(value)
+        for key, value in preset.acetyl_plot.items():
+            if key in self.app.acetyl_plot_vars:
+                self.app.acetyl_plot_vars[key].set(value)
         design = preset.design_file
         if design == "bundled:sample-design.csv":
             design = str(CONFIG_DIR / "sample-design.csv")
@@ -242,6 +255,8 @@ class PresetPanel(tk.Frame):
             design_file=design,
             analysis={key: var.get().strip() for key, var in self.app.analysis_vars.items()},
             plot={key: var.get().strip() for key, var in self.app.plot_vars.items()},
+            acetyl_plot={key: var.get().strip()
+                         for key, var in self.app.acetyl_plot_vars.items()},
         )
 
     def _update_dependencies(self) -> None:
@@ -253,14 +268,16 @@ class PresetPanel(tk.Frame):
             if "preprocess" in selected:
                 needs.append("蛋白组 Excel")
             if "volcano" in selected and "preprocess" not in selected:
-                needs.append("已有前处理结果文件夹")
+                needs.append("已有蛋白组预处理结果文件夹")
             if "acetyl" in selected:
                 needs.append("乙酰化位点 Excel")
                 if "preprocess" not in selected:
                     needs.append("已有蛋白组中心化 Excel")
+            if "acetyl_volcano" in selected and "acetyl" not in selected:
+                needs.append("已有乙酰化组预处理结果文件夹")
             text = "每组必填：" + "、".join(needs) + "。"
-            if "preprocess" in selected and len(selected) > 1:
-                text += " 后续模块自动复用本组新生成的前处理结果。"
+            if ("preprocess" in selected or "acetyl" in selected) and len(selected) > 1:
+                text += " 下游模块自动使用本组新生成的对应预处理结果。"
         self.info_var.set(text)
 
     def _save(self) -> None:
@@ -298,8 +315,8 @@ class PresetPanel(tk.Frame):
     def _row_dialog(self, initial: dict[str, str] | None = None) -> dict[str, str] | None:
         dialog = tk.Toplevel(self.app)
         dialog.title("编辑一组数据" if initial else "添加一组数据")
-        dialog.geometry("810x340")
-        dialog.minsize(690, 320)
+        dialog.geometry("810x390")
+        dialog.minsize(690, 370)
         dialog.transient(self.app)
         dialog.grab_set()
         frame = ttk.Frame(dialog, padding=18)
@@ -315,7 +332,7 @@ class PresetPanel(tk.Frame):
             initial_dir = Path(current).parent if current else Path.home()
             if not initial_dir.is_dir():
                 initial_dir = Path.home()
-            if key == "preprocess_dir":
+            if key in ("preprocess_dir", "acetyl_dir"):
                 selected = filedialog.askdirectory(parent=dialog, initialdir=str(initial_dir))
             else:
                 selected = filedialog.askopenfilename(
@@ -324,7 +341,7 @@ class PresetPanel(tk.Frame):
                 )
             if selected:
                 variables[key].set(selected)
-                if not variables["label"].get().strip() and key != "preprocess_dir":
+                if not variables["label"].get().strip() and key not in ("preprocess_dir", "acetyl_dir"):
                     variables["label"].set(Path(selected).stem)
 
         for index, key in enumerate(CSV_FIELDS):
@@ -341,7 +358,7 @@ class PresetPanel(tk.Frame):
         ttk.Label(
             frame, text="按所选模块填写所需文件；其他栏可留空。",
             foreground="#63758d",
-        ).grid(row=5, column=0, columnspan=3, sticky="w", pady=(10, 0))
+        ).grid(row=len(CSV_FIELDS), column=0, columnspan=3, sticky="w", pady=(10, 0))
         answer: list[dict[str, str]] = []
 
         def accept() -> None:
@@ -349,7 +366,8 @@ class PresetPanel(tk.Frame):
             dialog.destroy()
 
         buttons = ttk.Frame(frame)
-        buttons.grid(row=6, column=0, columnspan=3, sticky="e", pady=(18, 0))
+        buttons.grid(row=len(CSV_FIELDS) + 1, column=0, columnspan=3,
+                     sticky="e", pady=(18, 0))
         ttk.Button(buttons, text="取消", command=dialog.destroy).pack(side="right")
         ttk.Button(buttons, text="确定", command=accept).pack(side="right", padx=(0, 8))
         dialog.bind("<Escape>", lambda _e: dialog.destroy())
@@ -370,8 +388,9 @@ class PresetPanel(tk.Frame):
         ace = self.app.acetyl_input_var.get().strip()
         centered = self.app.protein_centered_var.get().strip()
         preprocess = self.app.preprocess_dir_var.get().strip()
+        acetyl_dir = self.app.acetyl_preprocess_dir_var.get().strip()
         source = protein or ace
-        if not (source or centered or preprocess):
+        if not (source or centered or preprocess or acetyl_dir):
             messagebox.showinfo(
                 "当前没有输入", "请先在模块页面选择文件，或使用「添加一组」。",
                 parent=self.app,
@@ -381,6 +400,7 @@ class PresetPanel(tk.Frame):
             label=Path(source).stem if source else f"第 {len(self.rows) + 1} 组",
             protein_file=protein, ace_file=ace,
             protein_centered_file=centered, preprocess_dir=preprocess,
+            acetyl_dir=acetyl_dir,
         ))
 
     def _edit_row(self) -> None:
@@ -420,8 +440,9 @@ class PresetPanel(tk.Frame):
         try:
             with Path(path).open("r", encoding="utf-8-sig", newline="") as handle:
                 reader = csv.DictReader(handle)
-                if reader.fieldnames is None or set(CSV_FIELDS) - set(reader.fieldnames):
-                    raise ValueError("CSV 须包含列：" + ",".join(CSV_FIELDS))
+                required = set(CSV_FIELDS) - {"acetyl_dir"}
+                if reader.fieldnames is None or required - set(reader.fieldnames):
+                    raise ValueError("CSV 须包含列：" + ",".join(sorted(required)))
                 imported = [
                     {key: (record.get(key) or "").strip() for key in CSV_FIELDS}
                     for record in reader
@@ -469,6 +490,8 @@ class PresetPanel(tk.Frame):
                     missing.append(FIELD_LABELS["ace_file"])
                 if "preprocess" not in stages and not row["protein_centered_file"]:
                     missing.append(FIELD_LABELS["protein_centered_file"])
+            if "acetyl_volcano" in stages and "acetyl" not in stages and not row["acetyl_dir"]:
+                missing.append(FIELD_LABELS["acetyl_dir"])
             if missing:
                 warnings.append(f"第 {index} 组「{row['label']}」缺少：" + "、".join(missing))
         return warnings

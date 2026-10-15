@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Callable, Iterable
 from uuid import uuid4
 
-from app.acetylation import run_acetyl_preprocess
+from app.acetylation import run_acetyl_preprocess, run_acetyl_volcano
 from app.proteomics import (
     APP_DIR,
     CONFIG_DIR,
@@ -30,7 +30,7 @@ from app.proteomics import (
 
 PRESETS_DIR = APP_DIR / "presets"
 DEFAULT_DESIGN = "bundled:sample-design.csv"
-PRESET_SCHEMA_VERSION = 1
+PRESET_SCHEMA_VERSION = 2
 
 
 @dataclass(frozen=True)
@@ -40,6 +40,7 @@ class WorkflowPreset:
     design_file: str
     analysis: dict[str, str]
     plot: dict[str, str]
+    acetyl_plot: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -49,6 +50,7 @@ class BatchItem:
     ace_file: str = ""
     protein_centered_file: str = ""
     preprocess_dir: str = ""
+    acetyl_dir: str = ""
 
 
 @dataclass(frozen=True)
@@ -124,11 +126,18 @@ def _run_acetyl_stage(context: _StageContext) -> RunResult:
     )
 
 
+def _run_acetyl_volcano_stage(context: _StageContext) -> RunResult:
+    return run_acetyl_volcano(
+        context.inputs["acetyl_dir"], context.preset.acetyl_plot,
+        cancel_event=context.cancel_event,
+    )
+
+
 # Registration order controls execution order.  A future module only needs a
 # StageSpec and executor; the batch loop below is independent of module code.
 STAGES: dict[str, StageSpec] = {
     "preprocess": StageSpec(
-        "preprocess", "数据前处理", ("protein_file",),
+        "preprocess", "蛋白组预处理", ("protein_file",),
         {
             "preprocess_dir": lambda result: str(result.run_dir),
             "protein_centered_file": lambda result: str(
@@ -137,14 +146,18 @@ STAGES: dict[str, StageSpec] = {
         },
         _run_preprocess_stage,
     ),
+    "acetyl": StageSpec(
+        "acetyl", "乙酰化组预处理", ("ace_file", "protein_centered_file"),
+        {"acetyl_dir": lambda result: str(result.run_dir)},
+        _run_acetyl_stage,
+    ),
     "volcano": StageSpec(
-        "volcano", "火山图绘制", ("preprocess_dir",), {},
+        "volcano", "蛋白组火山图", ("preprocess_dir",), {},
         _run_volcano_stage,
     ),
-    "acetyl": StageSpec(
-        "acetyl", "乙酰化组", ("ace_file", "protein_centered_file"),
-        {},
-        _run_acetyl_stage,
+    "acetyl_volcano": StageSpec(
+        "acetyl_volcano", "乙酰化组火山图", ("acetyl_dir",), {},
+        _run_acetyl_volcano_stage,
     ),
 }
 
@@ -153,6 +166,7 @@ INPUT_LABELS = {
     "preprocess_dir": "已完成的蛋白组前处理结果目录",
     "ace_file": "乙酰化位点 Excel",
     "protein_centered_file": "蛋白组中心化 Excel",
+    "acetyl_dir": "已完成的乙酰化组预处理结果目录",
 }
 
 
@@ -193,7 +207,9 @@ def _design_path(value: str) -> Path:
     return candidate
 
 
-def _validate_preset(preset: WorkflowPreset) -> WorkflowPreset:
+def _validate_preset(
+    preset: WorkflowPreset, *, legacy_v1: bool = False,
+) -> WorkflowPreset:
     name = preset.name.strip()
     if not name or len(name) > 80 or any(ord(char) < 32 for char in name):
         raise PipelineError("预设名称须为 1 到 80 个可见字符。")
@@ -206,32 +222,49 @@ def _validate_preset(preset: WorkflowPreset) -> WorkflowPreset:
     if len(set(stages)) != len(stages):
         raise PipelineError("预设中不能重复选择同一模块。")
     ordered = tuple(key for key in STAGES if key in stages)
-    if stages != ordered:
-        raise PipelineError("模块必须按数据前处理、火山图、乙酰化组顺序排列。")
+    if legacy_v1:
+        legacy_order = tuple(
+            key for key in ("preprocess", "volcano", "acetyl") if key in stages
+        )
+        if stages != legacy_order:
+            raise PipelineError("旧版预设中的模块顺序无效。")
+        stages = ordered
+    elif stages != ordered:
+        raise PipelineError("模块必须按蛋白组预处理、乙酰化组预处理、蛋白组绘图、乙酰化组绘图顺序排列。")
     if "preprocess" in stages and not preset.analysis:
-        raise PipelineError("数据前处理需要分析参数。")
+        raise PipelineError("蛋白组预处理需要分析参数。")
     if "volcano" in stages and not preset.plot:
-        raise PipelineError("火山图绘制需要绘图参数。")
+        raise PipelineError("蛋白组火山图需要绘图参数。")
+    acetyl_plot = preset.acetyl_plot or preset.plot
+    if "acetyl_volcano" in stages and not acetyl_plot:
+        raise PipelineError("乙酰化组火山图需要绘图参数。")
     return WorkflowPreset(
         name=name,
         stages=stages,
         design_file=_portable_design(preset.design_file.strip()),
         analysis={str(k): str(v) for k, v in preset.analysis.items()},
         plot={str(k): str(v) for k, v in preset.plot.items()},
+        acetyl_plot={str(k): str(v) for k, v in acetyl_plot.items()},
     )
 
 
 def built_in_presets() -> tuple[WorkflowPreset, ...]:
     analysis = read_settings(CONFIG_DIR / "analysis-defaults.csv")
     plot = read_settings(CONFIG_DIR / "plot-starter.csv")
+    acetyl_plot = {**plot, "title": "乙酰化组火山图"}
     definitions = (
-        ("蛋白组前处理 + 火山图", ("preprocess", "volcano")),
-        ("乙酰化组矫正", ("acetyl",)),
-        ("蛋白组 + 火山图 + 乙酰化组", ("preprocess", "volcano", "acetyl")),
-        ("已有前处理结果绘制火山图", ("volcano",)),
+        ("蛋白组预处理 + 火山图", ("preprocess", "volcano")),
+        ("乙酰化组预处理", ("acetyl",)),
+        ("蛋白组 + 乙酰化组预处理", ("preprocess", "acetyl")),
+        ("两组预处理 + 分别绘制火山图", tuple(STAGES)),
+        ("已有蛋白组结果绘制火山图", ("volcano",)),
+        ("已有乙酰化组结果绘制火山图", ("acetyl_volcano",)),
     )
     return tuple(
-        WorkflowPreset(name, stages, DEFAULT_DESIGN, analysis.copy(), plot.copy())
+        WorkflowPreset(
+            name, stages, DEFAULT_DESIGN, analysis.copy(), plot.copy(),
+            acetyl_plot.copy(),
+        )
         for name, stages in definitions
     )
 
@@ -245,7 +278,8 @@ def load_presets() -> list[WorkflowPreset]:
         try:
             with path.open("r", encoding="utf-8") as handle:
                 raw = json.load(handle)
-            if raw.get("schema_version") != PRESET_SCHEMA_VERSION:
+            version = raw.get("schema_version")
+            if version not in (1, PRESET_SCHEMA_VERSION):
                 raise ValueError("不支持的预设版本")
             preset = _validate_preset(WorkflowPreset(
                 name=raw["name"],
@@ -253,7 +287,8 @@ def load_presets() -> list[WorkflowPreset]:
                 design_file=raw["design_file"],
                 analysis=raw["analysis"],
                 plot=raw["plot"],
-            ))
+                acetyl_plot=raw.get("acetyl_plot", {}),
+            ), legacy_v1=version == 1)
         except (
             OSError, ValueError, TypeError, AttributeError, KeyError, PipelineError
         ) as exc:
@@ -304,6 +339,7 @@ def _write_tsv(path: Path, values: dict[str, str]) -> None:
 SUMMARY_FIELDS = (
     "index", "label", "status", "failed_stage", "error",
     "protein_file", "ace_file", "protein_centered_file", "preprocess_dir",
+    "acetyl_dir",
     *(f"{stage}_run_dir" for stage in STAGES),
 )
 
@@ -319,6 +355,7 @@ def _summary_row(item: BatchItem, result: BatchItemResult) -> dict[str, str]:
         "ace_file": item.ace_file,
         "protein_centered_file": item.protein_centered_file,
         "preprocess_dir": item.preprocess_dir,
+        "acetyl_dir": item.acetyl_dir,
     }
     for stage in STAGES:
         stage_result = result.stage_results.get(stage)
@@ -383,7 +420,7 @@ def run_batch(
                 inputs = {
                     key: str(getattr(item, key)).strip()
                     for key in ("protein_file", "ace_file", "protein_centered_file",
-                                "preprocess_dir")
+                                "preprocess_dir", "acetyl_dir")
                 }
                 context = _StageContext(
                     item, preset, design, inputs, completed, cancel_event

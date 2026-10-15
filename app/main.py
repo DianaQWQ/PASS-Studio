@@ -10,7 +10,13 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
-from app.acetylation import ACETYL_FILES, run_acetyl_preprocess
+from app.acetylation import (
+    ACETYL_FILES,
+    ACETYL_PLOT_FILES,
+    load_acetyl_preprocess_result,
+    run_acetyl_preprocess,
+    run_acetyl_volcano,
+)
 from app.preset_ui import PresetPanel
 from app.proteomics import (
     CONFIG_DIR,
@@ -88,11 +94,18 @@ class ProMSApp(tk.Tk):
             key: tk.StringVar(value=value)
             for key, value in read_settings(CONFIG_DIR / "plot-starter.csv").items()
         }
+        acetyl_plot_defaults = read_settings(CONFIG_DIR / "plot-starter.csv")
+        acetyl_plot_defaults["title"] = "乙酰化组火山图"
+        self.acetyl_plot_vars = {
+            key: tk.StringVar(value=value)
+            for key, value in acetyl_plot_defaults.items()
+        }
         self.input_var = tk.StringVar()
         self.design_var = tk.StringVar(
             value=str(CONFIG_DIR / "sample-design.csv")
         )
         self.preprocess_dir_var = tk.StringVar()
+        self.acetyl_preprocess_dir_var = tk.StringVar()
         self.acetyl_input_var = tk.StringVar()
         self.protein_centered_var = tk.StringVar()
         self.metric_vars = {
@@ -104,7 +117,8 @@ class ProMSApp(tk.Tk):
         self.cancel_event = threading.Event()
         self.close_after_cancel = False
         self.results: dict[str, RunResult | None] = {
-            "preprocess": None, "volcano": None, "acetyl": None
+            "preprocess": None, "acetyl": None,
+            "volcano": None, "acetyl_volcano": None,
         }
         self.plot_photo: tk.PhotoImage | None = None
         self.current_page = ""
@@ -145,23 +159,34 @@ class ProMSApp(tk.Tk):
                      fill="x", padx=23, pady=(0, 31))
 
         self.nav_buttons: dict[str, tk.Button] = {}
-        for page, label in [
-            ("overview", "概览"),
-            ("preprocess", "数据前处理"),
-            ("volcano", "火山图绘制"),
-            ("acetyl", "乙酰化组"),
-            ("presets", "预设批处理"),
-            ("gallery", "更多图形"),
-        ]:
+
+        def add_navigation(page: str, label: str, *, child: bool = False) -> None:
             button = tk.Button(
                 nav, text=label, anchor="w", relief="flat",
                 bg=NAV_BG, fg="#dce8f7", activebackground=NAV_ACTIVE,
-                activeforeground="white", bd=0, padx=23, pady=12,
-                font=("Segoe UI", 11),
+                activeforeground="white", bd=0,
+                padx=34 if child else 23, pady=8 if child else 11,
+                font=("Segoe UI", 10 if child else 11),
                 command=lambda target=page: self._show_page(target),
             )
             button.pack(fill="x", padx=8, pady=2)
             self.nav_buttons[page] = button
+
+        def add_group(label: str) -> None:
+            tk.Label(
+                nav, text=label, anchor="w", bg=NAV_BG, fg="#9bb0cb",
+                font=("Segoe UI", 10, "bold"), padx=23, pady=8,
+            ).pack(fill="x", padx=8, pady=(11, 0))
+
+        add_navigation("overview", "概览")
+        add_group("数据预处理")
+        add_navigation("preprocess", "蛋白组预处理", child=True)
+        add_navigation("acetyl", "乙酰化组预处理", child=True)
+        add_group("图形绘制")
+        add_navigation("volcano", "蛋白组火山图", child=True)
+        add_navigation("acetyl_volcano", "乙酰化组火山图", child=True)
+        add_navigation("presets", "预设批处理")
+        add_navigation("gallery", "更多图形")
 
         tk.Label(nav, text="原始输入只读\n每次运行独立保存",
                  fg="#9bb0cb", bg=NAV_BG, justify="left",
@@ -207,20 +232,25 @@ class ProMSApp(tk.Tk):
         for name, button in self.nav_buttons.items():
             button.configure(bg=NAV_ACTIVE if name == page else NAV_BG)
         if page == "preprocess":
-            self.title_label.configure(text="数据前处理")
+            self.title_label.configure(text="蛋白组预处理")
             self.subtitle_label.configure(
-                text="蛋白组 Excel → 校验 → 中心化 → FC / P 值 → 差异结果")
+                text="蛋白组 Excel → 校验 → 中心化 → 差异分析 → 蛋白组图形")
             self._build_work_page("preprocess")
         elif page == "volcano":
-            self.title_label.configure(text="火山图绘制")
+            self.title_label.configure(text="蛋白组火山图")
             self.subtitle_label.configure(
-                text="读取已完成的前处理结果 → 调整样式 → 独立输出 PNG / PDF")
+                text="读取蛋白组预处理结果 → 调整样式 → 独立输出 PNG / PDF")
             self._build_work_page("volcano")
         elif page == "acetyl":
-            self.title_label.configure(text="乙酰化组")
+            self.title_label.configure(text="乙酰化组预处理")
             self.subtitle_label.configure(
-                text="乙酰化位点 Excel + 蛋白组中心化结果 → 蛋白丰度矫正 → 差异分析")
+                text="乙酰化位点 Excel + 蛋白组中心化结果 → 丰度矫正 → 乙酰化组图形")
             self._build_work_page("acetyl")
+        elif page == "acetyl_volcano":
+            self.title_label.configure(text="乙酰化组火山图")
+            self.subtitle_label.configure(
+                text="读取乙酰化组预处理结果 → 调整样式 → 独立输出 PNG / PDF")
+            self._build_work_page("acetyl_volcano")
         elif page == "presets":
             self.title_label.configure(text="预设批处理")
             self.subtitle_label.configure(
@@ -243,15 +273,16 @@ class ProMSApp(tk.Tk):
         tk.Label(box, text="蛋白组、乙酰化组与批量分析", bg="white", fg=TEXT,
                  font=("Segoe UI", 17, "bold")).pack(anchor="w")
         tk.Label(
-            box, text="蛋白组前处理和火山图可独立运行；乙酰化组使用两份 Excel 进行矫正。",
+            box, text="分别预处理蛋白组与乙酰化组数据，再用各自的结果绘图。",
             bg="white", fg=MUTED, font=("Segoe UI", 11)
         ).pack(anchor="w", pady=(9, 22))
-        ttk.Button(box, text="开始数据前处理",
+        ttk.Button(box, text="开始蛋白组预处理",
                    command=lambda: self._show_page("preprocess")).pack(anchor="w")
         for title, body in [
-            ("已接入 · 数据前处理", "输入校验、中心化、差异分析与独立运行记录"),
-            ("已接入 · 火山图绘制", "从已完成的前处理结果反复调整样式并独立出图"),
-            ("已接入 · 乙酰化组", "合并乙酰化位点，按蛋白组丰度矫正并生成差异结果"),
+            ("已接入 · 蛋白组预处理", "输入校验、中心化、差异分析与独立运行记录"),
+            ("已接入 · 乙酰化组预处理", "合并乙酰化位点，按蛋白组丰度矫正并生成差异结果"),
+            ("已接入 · 蛋白组火山图", "从已完成的蛋白组预处理结果调整样式并独立出图"),
+            ("已接入 · 乙酰化组火山图", "从已完成的乙酰化组预处理结果调整样式并独立出图"),
             ("已接入 · 预设批处理", "保存模块组合与参数，为多组数据顺序运行并汇总结果"),
             ("待接入 · 图形库", "PCA、热图和其他图形将在核对数据格式后逐项接入"),
         ]:
@@ -275,7 +306,7 @@ class ProMSApp(tk.Tk):
     def _build_work_page(self, stage: str) -> None:
         result = self.results[stage]
         if result is None:
-            fields = ACETYL_METRICS if stage == "acetyl" else METRICS
+            fields = ACETYL_METRICS if stage in {"acetyl", "acetyl_volcano"} else METRICS
             for key, _ in fields:
                 self.metric_vars[key].set("—")
         self.page_body.grid_columnconfigure(0, minsize=465)
@@ -289,8 +320,10 @@ class ProMSApp(tk.Tk):
             self._build_preprocess_controls(left)
         elif stage == "volcano":
             self._build_volcano_controls(left)
-        else:
+        elif stage == "acetyl":
             self._build_acetyl_controls(left)
+        elif stage == "acetyl_volcano":
+            self._build_acetyl_volcano_controls(left)
         self._build_results(right, stage)
         if result is not None:
             self._display_result(result, stage)
@@ -322,7 +355,7 @@ class ProMSApp(tk.Tk):
         return form
 
     def _build_preprocess_controls(self, parent: tk.Frame) -> None:
-        form = self._create_form(parent, "开始数据前处理", self._start_preprocess)
+        form = self._create_form(parent, "开始蛋白组预处理", self._start_preprocess)
         data_box = ttk.LabelFrame(form, text="1  输入数据", padding=13)
         data_box.pack(fill="x")
         self._file_row(data_box, "蛋白组 Excel", self.input_var,
@@ -376,7 +409,7 @@ class ProMSApp(tk.Tk):
                sticky="w", pady=(8, 0))
 
     def _build_acetyl_controls(self, parent: tk.Frame) -> None:
-        form = self._create_form(parent, "开始乙酰化组分析", self._start_acetyl)
+        form = self._create_form(parent, "开始乙酰化组预处理", self._start_acetyl)
         data_box = ttk.LabelFrame(form, text="1  输入数据", padding=13)
         data_box.pack(fill="x")
         self._file_row(data_box, "乙酰化位点 Excel", self.acetyl_input_var,
@@ -411,6 +444,42 @@ class ProMSApp(tk.Tk):
             ),
             foreground=MUTED, wraplength=410, justify="left",
         ).pack(anchor="w")
+
+    def _build_acetyl_volcano_controls(self, parent: tk.Frame) -> None:
+        form = self._create_form(
+            parent, "生成乙酰化组火山图", self._start_acetyl_volcano
+        )
+        source_box = ttk.LabelFrame(form, text="1  已完成的乙酰化组预处理结果", padding=13)
+        source_box.pack(fill="x")
+        ttk.Label(source_box, text="结果文件夹").grid(
+            row=0, column=0, sticky="w", pady=5, padx=(0, 9)
+        )
+        ttk.Entry(source_box, textvariable=self.acetyl_preprocess_dir_var).grid(
+            row=0, column=1, sticky="ew", pady=5
+        )
+        ttk.Button(
+            source_box, text="选择…", command=self._choose_acetyl_preprocess_dir
+        ).grid(row=0, column=2, padx=(7, 0), pady=5)
+        source_box.grid_columnconfigure(1, weight=1)
+        ttk.Label(
+            source_box,
+            text="请选择预处理生成的 acetyl-* 文件夹；绘图直接读取其中的矫正结果。",
+            foreground=MUTED, wraplength=410,
+        ).grid(row=1, column=0, columnspan=3, sticky="w", pady=(7, 0))
+
+        settings_box = ttk.LabelFrame(form, text="2  火山图样式", padding=12)
+        settings_box.pack(fill="x", pady=(14, 0))
+        for row, (key, label) in enumerate(PLOT_FIELDS):
+            self._setting_row(
+                settings_box, row, label, self.acetyl_plot_vars[key],
+                choice=(key == "legend_position"),
+            )
+        ttk.Label(
+            settings_box,
+            text="差异判定阈值沿用乙酰化组预处理结果；绘图不会重新计算矫正值。",
+            foreground=MUTED, wraplength=395,
+        ).grid(row=len(PLOT_FIELDS), column=0, columnspan=2,
+               sticky="w", pady=(8, 0))
 
     def _file_row(self, parent: ttk.LabelFrame, label: str,
                   variable: tk.StringVar, filetypes: list[tuple[str, str]],
@@ -461,11 +530,25 @@ class ProMSApp(tk.Tk):
         if selected:
             self.preprocess_dir_var.set(selected)
 
+    def _choose_acetyl_preprocess_dir(self) -> None:
+        current_text = self.acetyl_preprocess_dir_var.get().strip()
+        current = Path(current_text).expanduser() if current_text else None
+        initial_dir = current if current is not None and current.is_dir() else RUNS_DIR
+        selected = filedialog.askdirectory(parent=self, initialdir=str(initial_dir))
+        if selected:
+            self.acetyl_preprocess_dir_var.set(selected)
+
     def _use_current_preprocess(self) -> None:
         result = self.results["preprocess"]
         if result is not None:
             self.preprocess_dir_var.set(str(result.run_dir))
             self._show_page("volcano")
+
+    def _use_current_acetyl_preprocess(self) -> None:
+        result = self.results["acetyl"]
+        if result is not None:
+            self.acetyl_preprocess_dir_var.set(str(result.run_dir))
+            self._show_page("acetyl_volcano")
 
     def _use_current_protein_result(self) -> None:
         result = self.results["preprocess"]
@@ -480,18 +563,19 @@ class ProMSApp(tk.Tk):
 
     def _build_results(self, parent: tk.Frame, stage: str) -> None:
         title = {
-            "preprocess": "3  前处理结果",
-            "volcano": "3  火山图结果",
-            "acetyl": "4  乙酰化组结果",
+            "preprocess": "3  蛋白组预处理结果",
+            "volcano": "3  蛋白组火山图结果",
+            "acetyl": "4  乙酰化组预处理结果",
+            "acetyl_volcano": "3  乙酰化组火山图结果",
         }[stage]
         results = ttk.LabelFrame(parent, text=title, padding=12)
         results.pack(fill="both", expand=True)
         metrics = tk.Frame(results, bg=PAGE_BG)
         metrics.pack(fill="x", pady=(0, 8))
-        metric_fields = ACETYL_METRICS if stage == "acetyl" else METRICS
+        metric_fields = ACETYL_METRICS if stage in {"acetyl", "acetyl_volcano"} else METRICS
         for index, (key, label) in enumerate(metric_fields):
-            row = index // 3 if stage == "acetyl" else 0
-            column = index % 3 if stage == "acetyl" else index
+            row = index // 3 if stage in {"acetyl", "acetyl_volcano"} else 0
+            column = index % 3 if stage in {"acetyl", "acetyl_volcano"} else index
             card = tk.Frame(metrics, bg="white", padx=12, pady=9)
             card.grid(row=row, column=column, sticky="ew", padx=(0, 8), pady=(0, 8))
             metrics.grid_columnconfigure(column, weight=1)
@@ -502,7 +586,7 @@ class ProMSApp(tk.Tk):
 
         self.status_label = tk.Label(
             results,
-            text=("等待选择前处理结果" if stage == "volcano"
+            text=("等待选择预处理结果" if stage in {"volcano", "acetyl_volcano"}
                   else "等待选择输入文件"),
             bg=PAGE_BG, fg=MUTED,
             font=("Segoe UI", 10), anchor="w")
@@ -516,7 +600,8 @@ class ProMSApp(tk.Tk):
             text={
                 "preprocess": "前处理完成后，可转到火山图绘制模块",
                 "volcano": "绘图完成后在此预览火山图",
-                "acetyl": "分析完成后，可打开乙酰化结果 Excel 或 CSV",
+                "acetyl": "预处理完成后，可转到乙酰化组火山图模块",
+                "acetyl_volcano": "绘图完成后在此预览乙酰化组火山图",
             }[stage],
             bg="white", fg=MUTED,
             font=("Segoe UI", 11))
@@ -535,6 +620,7 @@ class ProMSApp(tk.Tk):
             "preprocess": PREPROCESS_FILES,
             "volcano": PLOT_FILES,
             "acetyl": ACETYL_FILES,
+            "acetyl_volcano": ACETYL_PLOT_FILES,
         }[stage]
         for index, label in enumerate(file_labels, start=1):
             button = ttk.Button(
@@ -549,6 +635,11 @@ class ProMSApp(tk.Tk):
             self.use_result_button = ttk.Button(
                 results, text="使用本次结果绘制火山图",
                 command=self._use_current_preprocess, state="disabled")
+            self.use_result_button.pack(anchor="w", pady=(10, 0))
+        elif stage == "acetyl":
+            self.use_result_button = ttk.Button(
+                results, text="使用本次结果绘制乙酰化组火山图",
+                command=self._use_current_acetyl_preprocess, state="disabled")
             self.use_result_button.pack(anchor="w", pady=(10, 0))
 
         ttk.Label(results, text="运行日志", foreground=MUTED).pack(
@@ -599,6 +690,23 @@ class ProMSApp(tk.Tk):
             return
         self._start_task("acetyl", (ace_file, protein_file))
 
+    def _start_acetyl_volcano(self) -> None:
+        if self.running:
+            return
+        acetyl_dir = self.acetyl_preprocess_dir_var.get().strip()
+        if not acetyl_dir:
+            messagebox.showerror(
+                "缺少输入", "请先选择已完成的乙酰化组预处理结果文件夹。", parent=self
+            )
+            return
+        try:
+            load_acetyl_preprocess_result(acetyl_dir)
+        except PipelineError as exc:
+            messagebox.showerror("乙酰化组预处理结果无效", str(exc), parent=self)
+            return
+        plot = {key: var.get().strip() for key, var in self.acetyl_plot_vars.items()}
+        self._start_task("acetyl_volcano", (acetyl_dir, plot))
+
     def _start_task(self, stage: str, args: tuple[object, ...]) -> None:
         self.running = True
         self.cancel_event = threading.Event()
@@ -606,9 +714,10 @@ class ProMSApp(tk.Tk):
         self.cancel_button.configure(state="normal")
         self.progress.start(12)
         task_name = {
-            "preprocess": "数据前处理",
-            "volcano": "火山图绘制",
-            "acetyl": "乙酰化组分析",
+            "preprocess": "蛋白组预处理",
+            "volcano": "蛋白组火山图绘制",
+            "acetyl": "乙酰化组预处理",
+            "acetyl_volcano": "乙酰化组火山图绘制",
         }[stage]
         self.status_label.configure(text=f"{task_name}运行中；完成后会显示结果。",
                                     fg=BLUE)
@@ -635,8 +744,12 @@ class ProMSApp(tk.Tk):
                 result = run_preprocess(*args, cancel_event=cancel_event)
             elif stage == "volcano":
                 result = run_volcano(*args, cancel_event=cancel_event)
-            else:
+            elif stage == "acetyl":
                 result = run_acetyl_preprocess(*args, cancel_event=cancel_event)
+            elif stage == "acetyl_volcano":
+                result = run_acetyl_volcano(*args, cancel_event=cancel_event)
+            else:
+                raise ValueError(f"未知运行模块：{stage}")
         except Exception as exc:
             self.events.put((stage, "error", exc))
         else:
@@ -658,6 +771,8 @@ class ProMSApp(tk.Tk):
                     self.results[stage] = payload
                     if stage == "preprocess":
                         self.preprocess_dir_var.set(str(payload.run_dir))
+                    elif stage == "acetyl":
+                        self.acetyl_preprocess_dir_var.set(str(payload.run_dir))
                     self._display_result(payload, stage)
                 else:
                     error = payload
@@ -671,8 +786,9 @@ class ProMSApp(tk.Tk):
     def _display_result(self, result: RunResult, stage: str) -> None:
         for key, variable in self.metric_vars.items():
             variable.set(result.metrics.get(key, "—"))
-        if stage == "volcano":
-            png = result.files["火山图 PNG"]
+        if stage in {"volcano", "acetyl_volcano"}:
+            png_label = "火山图 PNG" if stage == "volcano" else "乙酰化火山图 PNG"
+            png = result.files[png_label]
             try:
                 photo = tk.PhotoImage(file=str(png))
                 available_width = max(100, self.preview_label.winfo_width() - 24)
@@ -692,13 +808,13 @@ class ProMSApp(tk.Tk):
                 image="",
                 text=("前处理完成。点击下方按钮进入火山图绘制模块。"
                       if stage == "preprocess"
-                      else "乙酰化组分析完成。点击下方按钮打开结果 Excel 或 CSV。"))
+                      else "乙酰化组预处理完成。点击下方按钮进入火山图绘制模块。"))
         self.status_label.configure(
             text=f"完成：{result.run_dir.name}", fg="#176344")
         self.open_dir_button.configure(state="normal")
         for button in self.output_buttons.values():
             button.configure(state="normal")
-        if stage == "preprocess" and self.use_result_button is not None:
+        if stage in {"preprocess", "acetyl"} and self.use_result_button is not None:
             self.use_result_button.configure(state="normal")
         self._set_log(result.log + f"\n结果目录：{result.run_dir}\n")
 

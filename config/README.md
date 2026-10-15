@@ -8,4 +8,4 @@ plot-starter.csv 控制标题、配色、图幅、分辨率、点的外观、标
 
 可以复制配置文件、给副本新名字，再通过命令行的 --design、--analysis、--plot 使用副本。入口会把实际使用的配置复制到本次 runs/ 目录。
 
-`batch-template.csv` 是预设批处理的空白输入列表模板。表头五列分别为 `label,protein_file,ace_file,protein_centered_file,preprocess_dir`；每一行代表一组数据，未使用的输入列留空。界面也能直接添加行并导出同格式 CSV。模块选择、样本设计及分析/绘图参数保存在预设中，批次输入列表与预设分开。
+`batch-template.csv` 是预设批处理的空白输入列表模板。表头六列分别为 `label,protein_file,ace_file,protein_centered_file,preprocess_dir,acetyl_dir`；每一行代表一组数据，未使用的输入列留空。旧版五列文件仍可导入。界面也能直接添加行并导出同格式 CSV。模块选择、样本设计及分析/两种绘图参数保存在预设中，批次输入列表与预设分开。

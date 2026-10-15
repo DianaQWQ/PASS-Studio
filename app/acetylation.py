@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import os
 import subprocess
+import tempfile
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -19,12 +21,20 @@ from app.proteomics import (
     RunResult,
     _require_file,
     _verified_result,
+    _run_cli,
+    _write_settings,
     find_rscript,
 )
 
 ACETYL_FILES = {
     "乙酰化结果 Excel": "ace_pro_merged.xlsx",
     "乙酰化结果 CSV": "acetyl_results.csv",
+}
+
+ACETYL_PLOT_FILES = {
+    "乙酰化火山图 PNG": "acetyl_volcano.png",
+    "乙酰化火山图 PDF": "acetyl_volcano.pdf",
+    "乙酰化火山图数据": "acetyl_volcano_data.csv",
 }
 
 
@@ -145,3 +155,46 @@ def run_acetyl_preprocess(
     return _verified_result(
         run_dir, ACETYL_FILES, log, expected_stage="acetyl"
     )
+
+
+def load_acetyl_preprocess_result(path: str | Path) -> RunResult:
+    """Load a completed acetyl preprocessing result without changing it."""
+    result = _verified_result(
+        path, ACETYL_FILES, require_runs=False, expected_stage="acetyl"
+    )
+    if result.metrics.get("module") != "acetylation":
+        raise PipelineError("该目录不是已完成的乙酰化组预处理结果。")
+    for label, key in (("乙酰化结果 Excel", "workbook_md5"),
+                       ("乙酰化结果 CSV", "csv_md5")):
+        expected = result.metrics.get(key, "").lower()
+        if len(expected) != 32 or any(char not in "0123456789abcdef" for char in expected):
+            raise PipelineError(f"乙酰化结果缺少有效的 {key} 校验值。")
+        checksum = hashlib.md5()
+        with result.files[label].open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                checksum.update(chunk)
+        if checksum.hexdigest() != expected:
+            raise PipelineError(f"乙酰化预处理结果已发生变化：{result.files[label]}")
+    return result
+
+
+def run_acetyl_volcano(
+    acetyl_dir: str | Path,
+    plot: dict[str, str],
+    rscript: Path | None = None,
+    cancel_event: threading.Event | None = None,
+) -> RunResult:
+    """Render the corrected acetyl result in a separate, reusable plot run."""
+    preprocess = load_acetyl_preprocess_result(acetyl_dir)
+    if not plot:
+        raise PipelineError("绘图参数为空。")
+    # The module runner creates a unique runs/acetyl-volcano-* directory.
+    with tempfile.TemporaryDirectory(prefix="proms-pass-") as temp_name:
+        plot_file = Path(temp_name) / "plot.csv"
+        _write_settings(plot_file, plot)
+        return _run_cli(
+            "run_acetyl_volcano.R",
+            ["--acetyl-dir", str(preprocess.run_dir), "--plot", str(plot_file)],
+            ACETYL_PLOT_FILES, rscript, cancel_event,
+            expected_stage="acetyl_volcano",
+        )

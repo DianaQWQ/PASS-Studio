@@ -1,14 +1,12 @@
 ProMS PASS 便携版使用说明
 
 1. 解压并保留整个“ProMS PASS”文件夹。双击其中的“ProMS PASS.exe”启动。
-2. 在“数据前处理”页面选择 .xlsx 定量表。默认样本设计可按需改为自己的 .csv，调整统计参数后点击“开始数据前处理”。
-3. 前处理完成后点击“使用本次结果绘制火山图”；以后也可在“火山图绘制”页面选择已有的 preprocess-* 结果文件夹。
-4. 调整图题、配色和尺寸，点击“生成火山图”。每次绘图保存在新的 volcano-* 文件夹；改样式无需重新处理 Excel。
-5. 结果保存在 EXE 旁边的 runs 文件夹。改 FC/P 阈值时重新运行数据前处理；任何运行都不覆盖旧结果。
-6. 在“乙酰化组”页面选择 ace.xlsx 和 pro_centered.xlsx，运行基因汇总、蛋白矫正及差异分析。完成后在新的 acetyl-* 结果文件夹打开 ace_pro_merged.xlsx。
-7. 在“预设批处理”页面选择或保存模块组合，逐条添加输入，或导入五列批次 CSV：label,protein_file,ace_file,protein_centered_file,preprocess_dir。点击运行后查看新的 batch-* 目录和 batch_results.csv；模块结果仍分别保存在新的 preprocess-*、volcano-*、acetyl-* 目录。
+2. “数据预处理”下有“蛋白组预处理”和“乙酰化组预处理”。先输入蛋白组 .xlsx，生成 pro_centered.xlsx；乙酰化组预处理读取 ace.xlsx 和该中心化表，生成 ace_pro_merged.xlsx 与 acetyl_results.csv。
+3. “图形绘制”下有“蛋白组火山图”和“乙酰化组火山图”。预处理完成后可直接进入相应绘图页，也可选择以前完成的 preprocess-* 或 acetyl-* 结果文件夹。两种火山图各自调整标题、配色和尺寸；改样式无需重算数据。
+4. 结果保存在 EXE 旁边的 runs 文件夹。每次运行都创建新目录，不覆盖旧结果或原始输入。
+5. 在“预设批处理”页面选择或保存模块组合，逐条添加输入，或导入六列批次 CSV：label,protein_file,ace_file,protein_centered_file,preprocess_dir,acetyl_dir。旧版五列 CSV 仍可导入。点击运行后查看新的 batch-* 目录和 batch_results.csv；各模块结果保存在独立的 preprocess-*、acetyl-*、volcano-*、acetyl-volcano-* 目录。
 
 乙酰化输入固定为 SCRaV_1/2/3 对 Con_1/2/3 六个样本，采用每组至少两个非零矫正值、FC ≥ 1.5 或 0 < FC ≤ 0.667 且原始 P < 0.05 的修正版规则。两份输入表的列名和顺序必须与该模块要求一致；输入错误会报告并停止，不会把非数字文本默认为 0。
-当前批处理按列表顺序执行已接入的三个模块；尚未接入 GO/KEGG、跨数据集统计汇总和用户最终论文风格。
+当前批处理按列表顺序执行已接入的四个模块；尚未接入 GO/KEGG、跨数据集统计汇总和用户最终论文风格。
 请将文件夹放在具有写入权限的位置。_internal 文件夹含运行所需的程序和 R 环境，不要单独移动或删除。
 如启动失败，请查看 EXE 旁边 logs 文件夹中的诊断日志。
