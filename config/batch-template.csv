@@ -1,1 +1,1 @@
-label,protein_file,ace_file,protein_centered_file,preprocess_dir,acetyl_dir
+label,protein_file,ace_file,protein_centered_file,preprocess_dir,acetyl_dir,site_dir,external_file,external_file_2,enzyme_coverage_file,enzyme_points_file

@@ -17,6 +17,7 @@ from app.acetylation import (
     run_acetyl_preprocess,
     run_acetyl_volcano,
 )
+from app.graph_ui import GraphPanel
 from app.preset_ui import PresetPanel
 from app.proteomics import (
     CONFIG_DIR,
@@ -106,6 +107,7 @@ class ProMSApp(tk.Tk):
         )
         self.preprocess_dir_var = tk.StringVar()
         self.acetyl_preprocess_dir_var = tk.StringVar()
+        self.site_dir_var = tk.StringVar()
         self.acetyl_input_var = tk.StringVar()
         self.protein_centered_var = tk.StringVar()
         self.metric_vars = {
@@ -123,6 +125,7 @@ class ProMSApp(tk.Tk):
         self.plot_photo: tk.PhotoImage | None = None
         self.current_page = ""
         self.preset_panel: PresetPanel | None = None
+        self.graph_panel: GraphPanel | None = None
 
         self._configure_style()
         self._build_shell()
@@ -182,11 +185,8 @@ class ProMSApp(tk.Tk):
         add_group("数据预处理")
         add_navigation("preprocess", "蛋白组预处理", child=True)
         add_navigation("acetyl", "乙酰化组预处理", child=True)
-        add_group("图形绘制")
-        add_navigation("volcano", "蛋白组火山图", child=True)
-        add_navigation("acetyl_volcano", "乙酰化组火山图", child=True)
+        add_navigation("gallery", "图形绘制")
         add_navigation("presets", "预设批处理")
-        add_navigation("gallery", "更多图形")
 
         tk.Label(nav, text="原始输入只读\n每次运行独立保存",
                  fg="#9bb0cb", bg=NAV_BG, justify="left",
@@ -223,9 +223,13 @@ class ProMSApp(tk.Tk):
     def _show_page(self, page: str) -> None:
         if self.running:
             return
+        if page in {"volcano", "acetyl_volcano"}:
+            # Keep old callers pointing at the unified graph workspace.
+            self._open_graph(page)
+            return
         self.current_page = page
         for item in self.page_body.winfo_children():
-            if item is self.preset_panel:
+            if item is self.preset_panel or item is self.graph_panel:
                 item.pack_forget()
             else:
                 item.destroy()
@@ -236,21 +240,11 @@ class ProMSApp(tk.Tk):
             self.subtitle_label.configure(
                 text="蛋白组 Excel → 校验 → 中心化 → 差异分析 → 蛋白组图形")
             self._build_work_page("preprocess")
-        elif page == "volcano":
-            self.title_label.configure(text="蛋白组火山图")
-            self.subtitle_label.configure(
-                text="读取蛋白组预处理结果 → 调整样式 → 独立输出 PNG / PDF")
-            self._build_work_page("volcano")
         elif page == "acetyl":
             self.title_label.configure(text="乙酰化组预处理")
             self.subtitle_label.configure(
                 text="乙酰化位点 Excel + 蛋白组中心化结果 → 丰度矫正 → 乙酰化组图形")
             self._build_work_page("acetyl")
-        elif page == "acetyl_volcano":
-            self.title_label.configure(text="乙酰化组火山图")
-            self.subtitle_label.configure(
-                text="读取乙酰化组预处理结果 → 调整样式 → 独立输出 PNG / PDF")
-            self._build_work_page("acetyl_volcano")
         elif page == "presets":
             self.title_label.configure(text="预设批处理")
             self.subtitle_label.configure(
@@ -262,10 +256,30 @@ class ProMSApp(tk.Tk):
             self.title_label.configure(text="工作台概览")
             self.subtitle_label.configure(text="本地运行 · 原始材料只读 · 结果可追溯")
             self._build_overview()
+        elif page == "gallery":
+            self.title_label.configure(text="图形绘制")
+            self.subtitle_label.configure(text="火山图、质量评估、差异热图与联合分析统一从这里选择")
+            if self.graph_panel is None or not self.graph_panel.winfo_exists():
+                self.graph_panel = GraphPanel(self.page_body, self)
+            self.graph_panel.pack(fill="both", expand=True)
         else:
-            self.title_label.configure(text="更多图形")
+            self.title_label.configure(text="图形绘制")
             self.subtitle_label.configure(text="模块接入位置")
-            self._build_placeholder("更多图形")
+            self._build_placeholder("图形绘制")
+
+    def _open_graph(self, module_key: str) -> None:
+        """Open the shared graph page and select a registered module."""
+        if self.running:
+            return
+        self._show_page("gallery")
+        if self.graph_panel is None:
+            return
+        source_values: dict[str, str] = {}
+        if module_key == "volcano":
+            source_values["protein_dir"] = self.preprocess_dir_var.get().strip()
+        elif module_key == "acetyl_volcano":
+            source_values["acetyl_dir"] = self.acetyl_preprocess_dir_var.get().strip()
+        self.graph_panel.select_module(module_key, source_values=source_values)
 
     def _build_overview(self) -> None:
         box = tk.Frame(self.page_body, bg="white", padx=32, pady=30)
@@ -278,13 +292,13 @@ class ProMSApp(tk.Tk):
         ).pack(anchor="w", pady=(9, 22))
         ttk.Button(box, text="开始蛋白组预处理",
                    command=lambda: self._show_page("preprocess")).pack(anchor="w")
+        ttk.Button(box, text="进入图形绘制",
+                   command=lambda: self._show_page("gallery")).pack(anchor="w", pady=(9, 0))
         for title, body in [
             ("已接入 · 蛋白组预处理", "输入校验、中心化、差异分析与独立运行记录"),
             ("已接入 · 乙酰化组预处理", "合并乙酰化位点，按蛋白组丰度矫正并生成差异结果"),
-            ("已接入 · 蛋白组火山图", "从已完成的蛋白组预处理结果调整样式并独立出图"),
-            ("已接入 · 乙酰化组火山图", "从已完成的乙酰化组预处理结果调整样式并独立出图"),
+            ("已接入 · 图形绘制", "集中选择火山图、PCA、相关性、热图、联合统计等图形"),
             ("已接入 · 预设批处理", "保存模块组合与参数，为多组数据顺序运行并汇总结果"),
-            ("待接入 · 图形库", "PCA、热图和其他图形将在核对数据格式后逐项接入"),
         ]:
             card = tk.Frame(self.page_body, bg="white", padx=28, pady=18)
             card.pack(fill="x", pady=(14, 0))
@@ -542,13 +556,13 @@ class ProMSApp(tk.Tk):
         result = self.results["preprocess"]
         if result is not None:
             self.preprocess_dir_var.set(str(result.run_dir))
-            self._show_page("volcano")
+            self._open_graph("volcano")
 
     def _use_current_acetyl_preprocess(self) -> None:
         result = self.results["acetyl"]
         if result is not None:
             self.acetyl_preprocess_dir_var.set(str(result.run_dir))
-            self._show_page("acetyl_volcano")
+            self._open_graph("acetyl_volcano")
 
     def _use_current_protein_result(self) -> None:
         result = self.results["preprocess"]
@@ -598,9 +612,9 @@ class ProMSApp(tk.Tk):
         self.preview_label = tk.Label(
             preview,
             text={
-                "preprocess": "前处理完成后，可转到火山图绘制模块",
+                "preprocess": "前处理完成后，可进入图形绘制选择蛋白组图形",
                 "volcano": "绘图完成后在此预览火山图",
-                "acetyl": "预处理完成后，可转到乙酰化组火山图模块",
+                "acetyl": "预处理完成后，可进入图形绘制选择乙酰化组图形",
                 "acetyl_volcano": "绘图完成后在此预览乙酰化组火山图",
             }[stage],
             bg="white", fg=MUTED,
@@ -633,12 +647,12 @@ class ProMSApp(tk.Tk):
         self.use_result_button = None
         if stage == "preprocess":
             self.use_result_button = ttk.Button(
-                results, text="使用本次结果绘制火山图",
+                results, text="使用本次结果绘图（默认火山图）",
                 command=self._use_current_preprocess, state="disabled")
             self.use_result_button.pack(anchor="w", pady=(10, 0))
         elif stage == "acetyl":
             self.use_result_button = ttk.Button(
-                results, text="使用本次结果绘制乙酰化组火山图",
+                results, text="使用本次结果绘图（默认乙酰化组火山图）",
                 command=self._use_current_acetyl_preprocess, state="disabled")
             self.use_result_button.pack(anchor="w", pady=(10, 0))
 
@@ -732,6 +746,9 @@ class ProMSApp(tk.Tk):
         if self.current_page == "presets" and self.preset_panel is not None:
             self.preset_panel.request_cancel()
             return
+        if self.current_page == "gallery" and self.graph_panel is not None:
+            self.graph_panel.request_cancel()
+            return
         if self.running and not self.cancel_event.is_set():
             self.cancel_event.set()
             self.cancel_button.configure(state="disabled")
@@ -806,9 +823,9 @@ class ProMSApp(tk.Tk):
             self.plot_photo = None
             self.preview_label.configure(
                 image="",
-                text=("前处理完成。点击下方按钮进入火山图绘制模块。"
+                text=("前处理完成。点击下方按钮进入统一图形绘制页面。"
                       if stage == "preprocess"
-                      else "乙酰化组预处理完成。点击下方按钮进入火山图绘制模块。"))
+                      else "乙酰化组预处理完成。点击下方按钮进入统一图形绘制页面。"))
         self.status_label.configure(
             text=f"完成：{result.run_dir.name}", fg="#176344")
         self.open_dir_button.configure(state="normal")

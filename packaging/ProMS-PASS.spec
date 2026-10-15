@@ -24,7 +24,10 @@ a = Analysis(
     pathex=[str(project)],
     binaries=[],
     datas=data_files,
-    hiddenimports=[],
+    hiddenimports=[
+        "app.graphs", "app.graph_ui", "app.graph_matrix", "app.graph_joint",
+        "app.graph_site", "app.graph_external_venn", "app.graph_enzyme",
+    ],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

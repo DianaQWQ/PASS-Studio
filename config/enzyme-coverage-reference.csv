@@ -1,0 +1,14 @@
+class,family,detected
+Writer,NAT family,10
+Writer,Metabolic (non-KAT),9
+Writer,GNAT family,4
+Writer,MYST family,4
+Writer,NCOA family,1
+Writer,p300/CBP family,2
+Writer,Other acetyltransferases,1
+Writer,TAF family,1
+Eraser,Class III Sirtuins (NAD+),2
+Eraser,Class I HDAC,4
+Eraser,Class IIa HDAC,3
+Eraser,Class IIb HDAC,2
+Eraser,Class IV HDAC,0

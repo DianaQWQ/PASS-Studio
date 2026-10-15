@@ -100,6 +100,47 @@ def verify_batch(protein_file: str, ace_file: str) -> None:
     )
 
 
+def verify_graphs(protein_dir: str, acetyl_dir: str, ace_file: str,
+                  external_a: str, external_b: str, coverage_csv: str,
+                  enzyme_points: str) -> None:
+    """Exercise every registered graph in the frozen package with real inputs."""
+    from uuid import uuid4
+
+    from app.graphs import GraphSource, catalog, run_graph
+    from app.proteomics import RUNS_DIR
+
+    RUNS_DIR.mkdir(parents=True, exist_ok=True)
+    report_dir = RUNS_DIR / f"package-graphs-{datetime.now():%Y%m%d-%H%M%S}-{uuid4().hex[:8]}"
+    report_dir.mkdir()
+    report = report_dir / "verification.tsv"
+    site_dir = ""
+    with report.open("x", encoding="utf-8") as handle:
+        handle.write("module\tstatus\trun_dir\n")
+        for spec in catalog():
+            source = GraphSource(
+                protein_dir=protein_dir,
+                acetyl_dir=acetyl_dir,
+                site_dir=site_dir,
+                external_file=(
+                    ace_file if spec.key == "site_count" else
+                    coverage_csv if spec.key == "enzyme_coverage" else
+                    enzyme_points if spec.key.startswith("enzyme_scatter_") else
+                    external_a
+                ),
+                external_file_2=external_b,
+            )
+            try:
+                result = run_graph(spec.key, source)
+            except Exception:
+                handle.write(f"{spec.key}\tfailed\t\n")
+                handle.flush()
+                raise
+            handle.write(f"{spec.key}\tcomplete\t{result.run_dir}\n")
+            handle.flush()
+            if spec.key == "site_count":
+                site_dir = str(result.run_dir)
+
+
 if __name__ == "__main__":
     try:
         if len(sys.argv) > 1 and sys.argv[1] == "--verify-package":
@@ -114,6 +155,11 @@ if __name__ == "__main__":
             if len(sys.argv) != 4:
                 raise ValueError("--verify-batch requires protein and ACE .xlsx paths")
             verify_batch(sys.argv[2], sys.argv[3])
+        elif len(sys.argv) > 1 and sys.argv[1] == "--verify-graphs":
+            if len(sys.argv) != 9:
+                raise ValueError("--verify-graphs requires protein and acetyl directories, "
+                                 "ACE Excel, two Venn Excel files, enzyme CSV and points Excel")
+            verify_graphs(*sys.argv[2:9])
         else:
             from app.main import main
 
@@ -123,7 +169,8 @@ if __name__ == "__main__":
             exc,
             show_dialog=not any(
                 flag in sys.argv for flag in
-                ("--verify-package", "--verify-acetyl", "--verify-batch")
+                ("--verify-package", "--verify-acetyl", "--verify-batch",
+                 "--verify-graphs")
             ),
         )
         raise SystemExit(1) from exc

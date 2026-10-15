@@ -8,4 +8,6 @@ plot-starter.csv 控制标题、配色、图幅、分辨率、点的外观、标
 
 可以复制配置文件、给副本新名字，再通过命令行的 --design、--analysis、--plot 使用副本。入口会把实际使用的配置复制到本次 runs/ 目录。
 
-`batch-template.csv` 是预设批处理的空白输入列表模板。表头六列分别为 `label,protein_file,ace_file,protein_centered_file,preprocess_dir,acetyl_dir`；每一行代表一组数据，未使用的输入列留空。旧版五列文件仍可导入。界面也能直接添加行并导出同格式 CSV。模块选择、样本设计及分析/两种绘图参数保存在预设中，批次输入列表与预设分开。
+`batch-template.csv` 是预设批处理的空白输入列表模板。每行是一组数据，未使用的输入列留空；新增的 `site_dir,external_file,external_file_2,enzyme_coverage_file,enzyme_points_file` 分别供位点火山图、外部表 Venn 和酶图使用。旧版五列或六列 CSV 仍可导入，缺少的新列按空值处理。界面也能直接添加行并导出同格式 CSV。模块选择、样本设计、分析参数和各图形参数保存在预设中，与批次输入列表分开。
+
+`enzyme-coverage-reference.csv` 是旧家族覆盖图中人工统计数字的可编辑副本，不会根据预处理结果自动推算酶家族。使用新的数据集时，请先核对并另存自己的 `class,family,detected` 注释表。

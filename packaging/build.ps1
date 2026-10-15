@@ -32,6 +32,13 @@ try {
     & $python -m PyInstaller $spec --distpath (Join-Path $project 'dist') --workpath (Join-Path $project 'build')
     if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed with exit code $LASTEXITCODE" }
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README-运行说明.txt') -Destination $package
+    $examples = Join-Path $package 'examples'
+    $docs = Join-Path $package 'docs'
+    New-Item -ItemType Directory -Path $examples, $docs | Out-Null
+    Copy-Item -LiteralPath (Join-Path $project 'config\batch-template.csv') -Destination $examples
+    Copy-Item -LiteralPath (Join-Path $project 'config\enzyme-coverage-reference.csv') -Destination $examples
+    Copy-Item -LiteralPath (Join-Path $project 'docs\graph-modules.md') -Destination $docs
+    Copy-Item -LiteralPath (Join-Path $project 'docs\preset-batch.md') -Destination $docs
 } finally {
     Pop-Location
 }

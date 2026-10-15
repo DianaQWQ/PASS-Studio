@@ -19,7 +19,9 @@ from app.presets import (
     load_presets,
     run_batch,
     save_preset,
+    STAGES,
 )
+from app.graphs import catalog as graph_catalog
 from app.proteomics import CONFIG_DIR, PipelineError
 
 if TYPE_CHECKING:
@@ -28,15 +30,12 @@ if TYPE_CHECKING:
 
 CSV_FIELDS = (
     "label", "protein_file", "ace_file", "protein_centered_file",
-    "preprocess_dir", "acetyl_dir",
+    "preprocess_dir", "acetyl_dir", "site_dir", "external_file",
+    "external_file_2", "enzyme_coverage_file", "enzyme_points_file",
 )
-STAGE_LABELS = {
-    "preprocess": "蛋白组预处理",
-    "acetyl": "乙酰化组预处理",
-    "volcano": "蛋白组火山图",
-    "acetyl_volcano": "乙酰化组火山图",
-}
-STAGE_ORDER = tuple(STAGE_LABELS)
+STAGE_LABELS = {key: spec.label for key, spec in STAGES.items()}
+STAGE_ORDER = tuple(STAGES)
+GRAPH_SPECS = {spec.key: spec for spec in graph_catalog()}
 FIELD_LABELS = {
     "label": "样本名称",
     "protein_file": "蛋白组 Excel",
@@ -44,6 +43,11 @@ FIELD_LABELS = {
     "protein_centered_file": "已有蛋白组中心化 Excel",
     "preprocess_dir": "已有蛋白组预处理结果文件夹",
     "acetyl_dir": "已有乙酰化组预处理结果文件夹",
+    "site_dir": "已有乙酰化位点数统计文件夹",
+    "external_file": "第一份外部鉴定 Excel",
+    "external_file_2": "第二份外部鉴定 Excel",
+    "enzyme_coverage_file": "乙酰化酶家族计数 CSV",
+    "enzyme_points_file": "乙酰化酶散点信息 Excel",
 }
 
 
@@ -53,12 +57,13 @@ class PresetPanel(tk.Frame):
     def __init__(self, parent: tk.Widget, app: ProMSApp) -> None:
         super().__init__(parent, bg="#f3f6fa")
         self.app = app
-        self.preset_var = tk.StringVar(master=app, value="自定义 · 当前页面参数")
+        self.preset_var = tk.StringVar(master=app, value="自定义 · 当前组合参数")
         self.name_var = tk.StringVar(master=app)
         self.stage_vars = {
             stage: tk.BooleanVar(master=app, value=(stage in ("preprocess", "volcano")))
             for stage in STAGE_ORDER
         }
+        self.graph_settings: dict[str, dict[str, str]] = {}
         self.info_var = tk.StringVar(master=app)
         self.count_var = tk.StringVar(master=app, value="共 0 组")
         self.status_var = tk.StringVar(master=app, value="等待添加数据")
@@ -90,36 +95,56 @@ class PresetPanel(tk.Frame):
 
         choices = ttk.Frame(preset_box)
         choices.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(10, 2))
-        for line, group, stages in (
-            (0, "数据预处理", ("preprocess", "acetyl")),
-            (1, "图形绘制", ("volcano", "acetyl_volcano")),
-        ):
-            row = ttk.Frame(choices)
-            row.grid(row=line, column=0, sticky="w", pady=2)
-            ttk.Label(row, text=group, width=12).pack(side="left", padx=(0, 12))
-            for stage in stages:
-                ttk.Checkbutton(
-                    row, text=STAGE_LABELS[stage], variable=self.stage_vars[stage],
-                    command=self._update_dependencies,
-                ).pack(side="left", padx=(0, 17))
+        ttk.Label(choices, text="数据预处理", width=12).pack(side="left", padx=(0, 12))
+        for stage in ("preprocess", "acetyl"):
+            ttk.Checkbutton(
+                choices, text=STAGE_LABELS[stage], variable=self.stage_vars[stage],
+                command=self._update_dependencies,
+            ).pack(side="left", padx=(0, 17))
+
+        graph_box = ttk.LabelFrame(preset_box, text="图形绘制 · 选择模块", padding=7)
+        graph_box.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(6, 2))
+        graph_box.grid_columnconfigure(0, weight=1)
+        graph_canvas = tk.Canvas(graph_box, height=125, highlightthickness=0)
+        graph_canvas.grid(row=0, column=0, sticky="ew")
+        graph_scroll = ttk.Scrollbar(graph_box, orient="vertical",
+                                     command=graph_canvas.yview)
+        graph_scroll.grid(row=0, column=1, sticky="ns")
+        graph_canvas.configure(yscrollcommand=graph_scroll.set)
+        graph_frame = ttk.Frame(graph_canvas)
+        graph_window = graph_canvas.create_window((0, 0), window=graph_frame,
+                                                   anchor="nw")
+        graph_frame.bind("<Configure>", lambda _event: graph_canvas.configure(
+            scrollregion=graph_canvas.bbox("all")))
+        graph_canvas.bind("<Configure>", lambda event: graph_canvas.itemconfigure(
+            graph_window, width=event.width))
+        for index, spec in enumerate(graph_catalog()):
+            ttk.Checkbutton(
+                graph_frame, text=spec.label, variable=self.stage_vars[spec.key],
+                command=self._update_dependencies,
+            ).grid(row=index // 3, column=index % 3, sticky="w",
+                   padx=(0, 14), pady=3)
 
         ttk.Label(
             preset_box, textvariable=self.info_var, foreground="#63758d",
             wraplength=910, justify="left",
-        ).grid(row=2, column=0, columnspan=3, sticky="w", pady=(4, 8))
+        ).grid(row=3, column=0, columnspan=3, sticky="w", pady=(4, 8))
         save_row = ttk.Frame(preset_box)
-        save_row.grid(row=3, column=0, columnspan=3, sticky="ew")
+        save_row.grid(row=4, column=0, columnspan=3, sticky="ew")
         save_row.grid_columnconfigure(1, weight=1)
         ttk.Label(save_row, text="另存为新预设").grid(row=0, column=0, padx=(0, 9))
         ttk.Entry(save_row, textvariable=self.name_var).grid(row=0, column=1, sticky="ew")
         ttk.Button(save_row, text="保存当前组合与参数", command=self._save).grid(
             row=0, column=2, padx=(9, 0)
         )
+        ttk.Button(save_row, text="编辑图形参数…",
+                   command=self._edit_graph_settings).grid(row=0, column=3,
+                                                            padx=(9, 0))
         ttk.Label(
             preset_box,
-            text="保存时会记录当前蛋白组预处理、蛋白组火山图、乙酰化组火山图的参数及样本设计路径。",
+            text="保存时会记录选定模块、各图参数、分析参数及样本设计路径。",
             foreground="#63758d", wraplength=910,
-        ).grid(row=4, column=0, columnspan=3, sticky="w", pady=(7, 0))
+        ).grid(row=5, column=0, columnspan=3, sticky="w", pady=(7, 0))
 
         data_box = ttk.LabelFrame(self, text="2  批量数据", padding=12)
         data_box.grid(row=1, column=0, sticky="nsew", pady=(14, 0))
@@ -153,6 +178,9 @@ class PresetPanel(tk.Frame):
             "status": 90, "label": 125, "protein_file": 260,
             "ace_file": 260, "protein_centered_file": 260, "preprocess_dir": 260,
             "acetyl_dir": 260,
+            "site_dir": 260, "external_file": 260,
+            "external_file_2": 260,
+            "enzyme_coverage_file": 260, "enzyme_points_file": 260,
         }
         for column in columns:
             self.table.heading(column, text="状态" if column == "status" else FIELD_LABELS[column])
@@ -172,7 +200,7 @@ class PresetPanel(tk.Frame):
         self.table.bind("<Double-1>", lambda _event: self._edit_row())
         ttk.Label(
             data_box,
-            text="每组可依次运行两项数据预处理，再分别进入蛋白组与乙酰化组绘图。单独运行下游模块时，请填写已有结果目录或中心化表。",
+            text="每组按所选模块依次运行；新生成的预处理结果会自动传给下游图形。单独绘图时，请填写已有结果目录或外部输入表。",
             foreground="#63758d", wraplength=910, justify="left",
         ).grid(row=2, column=0, sticky="w", pady=(8, 0))
 
@@ -215,7 +243,7 @@ class PresetPanel(tk.Frame):
             messagebox.showerror("预设读取失败", str(exc), parent=self.app)
             return
         self.presets = dict(catalog)
-        choices = ["自定义 · 当前页面参数", *self.presets]
+        choices = ["自定义 · 当前组合参数", *self.presets]
         self.preset_combo.configure(values=choices)
         self.preset_var.set(selected if selected in choices else choices[0])
 
@@ -234,6 +262,9 @@ class PresetPanel(tk.Frame):
         for key, value in preset.acetyl_plot.items():
             if key in self.app.acetyl_plot_vars:
                 self.app.acetyl_plot_vars[key].set(value)
+        self.graph_settings = {
+            key: values.copy() for key, values in preset.graph_settings.items()
+        }
         design = preset.design_file
         if design == "bundled:sample-design.csv":
             design = str(CONFIG_DIR / "sample-design.csv")
@@ -257,6 +288,8 @@ class PresetPanel(tk.Frame):
             plot={key: var.get().strip() for key, var in self.app.plot_vars.items()},
             acetyl_plot={key: var.get().strip()
                          for key, var in self.app.acetyl_plot_vars.items()},
+            graph_settings={key: value.copy()
+                            for key, value in self.graph_settings.items()},
         )
 
     def _update_dependencies(self) -> None:
@@ -264,21 +297,108 @@ class PresetPanel(tk.Frame):
         if not selected:
             text = "请选择至少一个模块。"
         else:
-            needs = []
-            if "preprocess" in selected:
-                needs.append("蛋白组 Excel")
-            if "volcano" in selected and "preprocess" not in selected:
-                needs.append("已有蛋白组预处理结果文件夹")
-            if "acetyl" in selected:
-                needs.append("乙酰化位点 Excel")
-                if "preprocess" not in selected:
-                    needs.append("已有蛋白组中心化 Excel")
-            if "acetyl_volcano" in selected and "acetyl" not in selected:
-                needs.append("已有乙酰化组预处理结果文件夹")
-            text = "每组必填：" + "、".join(needs) + "。"
-            if ("preprocess" in selected or "acetyl" in selected) and len(selected) > 1:
-                text += " 下游模块自动使用本组新生成的对应预处理结果。"
+            produced: set[str] = set()
+            required: list[str] = []
+            for stage in selected:
+                spec = STAGES[stage]
+                required.extend(name for name in spec.required_inputs
+                                if name not in produced and name not in required)
+                produced.update(spec.produced_inputs)
+            text = "每组必填：" + "、".join(FIELD_LABELS.get(name, name)
+                                           for name in required) + "。"
+            if produced:
+                text += " 下游模块会使用本组新生成的预处理结果。"
         self.info_var.set(text)
+
+    def _edit_graph_settings(self) -> None:
+        selected = [key for key in self._selected_stages()
+                    if key in GRAPH_SPECS and GRAPH_SPECS[key].parameters]
+        if not selected:
+            messagebox.showinfo("没有可编辑参数",
+                                "请先选择至少一个带参数的图形模块。",
+                                parent=self.app)
+            return
+        dialog = tk.Toplevel(self.app)
+        dialog.title("图形参数")
+        dialog.geometry("620x540")
+        dialog.transient(self.app)
+        dialog.grab_set()
+        body = ttk.Frame(dialog, padding=16)
+        body.pack(fill="both", expand=True)
+        body.grid_columnconfigure(1, weight=1)
+        body.grid_rowconfigure(1, weight=1)
+        ttk.Label(body, text="模块").grid(row=0, column=0, sticky="w", pady=(0, 10))
+        key_by_label = {GRAPH_SPECS[key].label: key for key in selected}
+        selected_var = tk.StringVar(master=dialog,
+                                    value=GRAPH_SPECS[selected[0]].label)
+        chooser = ttk.Combobox(body, textvariable=selected_var,
+                               values=list(key_by_label), state="readonly")
+        chooser.grid(row=0, column=1, sticky="ew", pady=(0, 10))
+        field_box = ttk.Frame(body)
+        field_box.grid(row=1, column=0, columnspan=2, sticky="nsew")
+        field_box.grid_columnconfigure(0, weight=1)
+        field_box.grid_rowconfigure(0, weight=1)
+        field_canvas = tk.Canvas(field_box, highlightthickness=0)
+        field_canvas.grid(row=0, column=0, sticky="nsew")
+        field_scroll = ttk.Scrollbar(field_box, orient="vertical",
+                                     command=field_canvas.yview)
+        field_scroll.grid(row=0, column=1, sticky="ns")
+        field_canvas.configure(yscrollcommand=field_scroll.set)
+        fields = ttk.Frame(field_canvas)
+        field_window = field_canvas.create_window((0, 0), window=fields,
+                                                   anchor="nw")
+        fields.bind("<Configure>", lambda _event: field_canvas.configure(
+            scrollregion=field_canvas.bbox("all")))
+        field_canvas.bind("<Configure>", lambda event: field_canvas.itemconfigure(
+            field_window, width=event.width))
+        fields.grid_columnconfigure(1, weight=1)
+        draft = {key: values.copy() for key, values in self.graph_settings.items()}
+        variables: dict[str, tk.StringVar] = {}
+        active = selected[0]
+
+        def save_active() -> None:
+            draft[active] = {key: var.get().strip()
+                             for key, var in variables.items()}
+
+        def render(key: str) -> None:
+            nonlocal active, variables
+            active = key
+            for child in fields.winfo_children():
+                child.destroy()
+            variables = {}
+            for index, parameter in enumerate(GRAPH_SPECS[key].parameters):
+                previous = (
+                    self.app.plot_vars.get(parameter.key) if key == "volcano" else
+                    self.app.acetyl_plot_vars.get(parameter.key)
+                    if key == "acetyl_volcano" else None
+                )
+                fallback = previous.get() if previous is not None else parameter.default
+                value = draft.get(key, {}).get(parameter.key, fallback)
+                variable = tk.StringVar(master=dialog, value=value)
+                variables[parameter.key] = variable
+                ttk.Label(fields, text=parameter.label).grid(
+                    row=index, column=0, sticky="w", padx=(0, 8), pady=5)
+                ttk.Entry(fields, textvariable=variable).grid(
+                    row=index, column=1, sticky="ew", pady=5)
+
+        def switch(_event: object = None) -> None:
+            save_active()
+            render(key_by_label[selected_var.get()])
+
+        chooser.bind("<<ComboboxSelected>>", switch)
+        render(active)
+        buttons = ttk.Frame(body)
+        buttons.grid(row=2, column=0, columnspan=2, sticky="e", pady=(12, 0))
+
+        def accept() -> None:
+            save_active()
+            self.graph_settings = draft
+            dialog.destroy()
+
+        ttk.Button(buttons, text="取消", command=dialog.destroy).pack(side="right")
+        ttk.Button(buttons, text="保存参数", command=accept).pack(side="right",
+                                                             padx=(0, 8))
+        dialog.wait_window()
 
     def _save(self) -> None:
         if self.app.running:
@@ -315,8 +435,8 @@ class PresetPanel(tk.Frame):
     def _row_dialog(self, initial: dict[str, str] | None = None) -> dict[str, str] | None:
         dialog = tk.Toplevel(self.app)
         dialog.title("编辑一组数据" if initial else "添加一组数据")
-        dialog.geometry("810x390")
-        dialog.minsize(690, 370)
+        dialog.geometry("900x650")
+        dialog.minsize(760, 590)
         dialog.transient(self.app)
         dialog.grab_set()
         frame = ttk.Frame(dialog, padding=18)
@@ -332,16 +452,18 @@ class PresetPanel(tk.Frame):
             initial_dir = Path(current).parent if current else Path.home()
             if not initial_dir.is_dir():
                 initial_dir = Path.home()
-            if key in ("preprocess_dir", "acetyl_dir"):
+            if key in ("preprocess_dir", "acetyl_dir", "site_dir"):
                 selected = filedialog.askdirectory(parent=dialog, initialdir=str(initial_dir))
             else:
                 selected = filedialog.askopenfilename(
                     parent=dialog, initialdir=str(initial_dir),
-                    filetypes=[("Excel 工作簿", "*.xlsx"), ("所有文件", "*.*")],
+                    filetypes=[("数据文件", "*.xlsx *.csv"), ("所有文件", "*.*")],
                 )
             if selected:
                 variables[key].set(selected)
-                if not variables["label"].get().strip() and key not in ("preprocess_dir", "acetyl_dir"):
+                if not variables["label"].get().strip() and key not in (
+                    "preprocess_dir", "acetyl_dir", "site_dir"
+                ):
                     variables["label"].set(Path(selected).stem)
 
         for index, key in enumerate(CSV_FIELDS):
@@ -389,8 +511,24 @@ class PresetPanel(tk.Frame):
         centered = self.app.protein_centered_var.get().strip()
         preprocess = self.app.preprocess_dir_var.get().strip()
         acetyl_dir = self.app.acetyl_preprocess_dir_var.get().strip()
-        source = protein or ace
-        if not (source or centered or preprocess or acetyl_dir):
+        site_dir = self.app.site_dir_var.get().strip()
+        graph_sources = self.app.graph_panel.source_vars if self.app.graph_panel else {}
+        graph_key = self.app.graph_panel.active_key if self.app.graph_panel else ""
+        def current_source(key: str) -> str:
+            variable = graph_sources.get(key)
+            return variable.get().strip() if variable is not None else ""
+        if graph_key:
+            preprocess = current_source("protein_dir") or preprocess
+            acetyl_dir = current_source("acetyl_dir") or acetyl_dir
+            site_dir = current_source("site_dir") or site_dir
+        external_file = current_source("external_file")
+        external_file_2 = current_source("external_file_2")
+        enzyme_coverage = external_file if graph_key == "enzyme_coverage" else ""
+        enzyme_points = external_file if graph_key.startswith("enzyme_scatter_") else ""
+        if graph_key == "site_count" and external_file:
+            ace = external_file
+        source = protein or ace or external_file
+        if not (source or centered or preprocess or acetyl_dir or site_dir):
             messagebox.showinfo(
                 "当前没有输入", "请先在模块页面选择文件，或使用「添加一组」。",
                 parent=self.app,
@@ -400,7 +538,11 @@ class PresetPanel(tk.Frame):
             label=Path(source).stem if source else f"第 {len(self.rows) + 1} 组",
             protein_file=protein, ace_file=ace,
             protein_centered_file=centered, preprocess_dir=preprocess,
-            acetyl_dir=acetyl_dir,
+            acetyl_dir=acetyl_dir, site_dir=site_dir,
+            external_file=external_file,
+            external_file_2=external_file_2,
+            enzyme_coverage_file=enzyme_coverage,
+            enzyme_points_file=enzyme_points,
         ))
 
     def _edit_row(self) -> None:
@@ -440,7 +582,8 @@ class PresetPanel(tk.Frame):
         try:
             with Path(path).open("r", encoding="utf-8-sig", newline="") as handle:
                 reader = csv.DictReader(handle)
-                required = set(CSV_FIELDS) - {"acetyl_dir"}
+                required = {"label", "protein_file", "ace_file",
+                            "protein_centered_file", "preprocess_dir"}
                 if reader.fieldnames is None or required - set(reader.fieldnames):
                     raise ValueError("CSV 须包含列：" + ",".join(sorted(required)))
                 imported = [
@@ -481,19 +624,17 @@ class PresetPanel(tk.Frame):
         for index, iid in enumerate(self.table.get_children(), start=1):
             row = self.rows[iid]
             missing = []
-            if "preprocess" in stages and not row["protein_file"]:
-                missing.append(FIELD_LABELS["protein_file"])
-            if "volcano" in stages and "preprocess" not in stages and not row["preprocess_dir"]:
-                missing.append(FIELD_LABELS["preprocess_dir"])
-            if "acetyl" in stages:
-                if not row["ace_file"]:
-                    missing.append(FIELD_LABELS["ace_file"])
-                if "preprocess" not in stages and not row["protein_centered_file"]:
-                    missing.append(FIELD_LABELS["protein_centered_file"])
-            if "acetyl_volcano" in stages and "acetyl" not in stages and not row["acetyl_dir"]:
-                missing.append(FIELD_LABELS["acetyl_dir"])
+            produced: set[str] = set()
+            for stage in stages:
+                spec = STAGES[stage]
+                for key in spec.required_inputs:
+                    if key not in produced and not row.get(key) and key not in missing:
+                        missing.append(key)
+                produced.update(spec.produced_inputs)
             if missing:
-                warnings.append(f"第 {index} 组「{row['label']}」缺少：" + "、".join(missing))
+                warnings.append(f"第 {index} 组「{row['label']}」缺少：" +
+                                "、".join(FIELD_LABELS.get(key, key)
+                                         for key in missing))
         return warnings
 
     def _start(self) -> None:

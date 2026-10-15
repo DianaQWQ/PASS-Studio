@@ -17,6 +17,7 @@ from typing import Callable, Iterable
 from uuid import uuid4
 
 from app.acetylation import run_acetyl_preprocess, run_acetyl_volcano
+from app.graphs import GraphSource, catalog as graph_catalog, run_graph
 from app.proteomics import (
     APP_DIR,
     CONFIG_DIR,
@@ -30,7 +31,7 @@ from app.proteomics import (
 
 PRESETS_DIR = APP_DIR / "presets"
 DEFAULT_DESIGN = "bundled:sample-design.csv"
-PRESET_SCHEMA_VERSION = 2
+PRESET_SCHEMA_VERSION = 3
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,7 @@ class WorkflowPreset:
     analysis: dict[str, str]
     plot: dict[str, str]
     acetyl_plot: dict[str, str] = field(default_factory=dict)
+    graph_settings: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -51,6 +53,11 @@ class BatchItem:
     protein_centered_file: str = ""
     preprocess_dir: str = ""
     acetyl_dir: str = ""
+    site_dir: str = ""
+    external_file: str = ""
+    external_file_2: str = ""
+    enzyme_coverage_file: str = ""
+    enzyme_points_file: str = ""
 
 
 @dataclass(frozen=True)
@@ -114,7 +121,9 @@ def _run_preprocess_stage(context: _StageContext) -> RunResult:
 
 def _run_volcano_stage(context: _StageContext) -> RunResult:
     return run_volcano(
-        context.inputs["preprocess_dir"], context.preset.plot,
+        context.inputs["preprocess_dir"],
+        {**context.preset.plot,
+         **context.preset.graph_settings.get("volcano", {})},
         cancel_event=context.cancel_event,
     )
 
@@ -128,7 +137,9 @@ def _run_acetyl_stage(context: _StageContext) -> RunResult:
 
 def _run_acetyl_volcano_stage(context: _StageContext) -> RunResult:
     return run_acetyl_volcano(
-        context.inputs["acetyl_dir"], context.preset.acetyl_plot,
+        context.inputs["acetyl_dir"],
+        {**context.preset.acetyl_plot,
+         **context.preset.graph_settings.get("acetyl_volcano", {})},
         cancel_event=context.cancel_event,
     )
 
@@ -161,12 +172,66 @@ STAGES: dict[str, StageSpec] = {
     ),
 }
 
+
+def _run_catalog_graph(context: _StageContext, key: str) -> RunResult:
+    source = GraphSource(
+        protein_dir=context.inputs.get("preprocess_dir", ""),
+        acetyl_dir=context.inputs.get("acetyl_dir", ""),
+        site_dir=context.inputs.get("site_dir", ""),
+        external_file=(
+            context.inputs.get("ace_file", "") if key == "site_count" else
+            context.inputs.get("enzyme_coverage_file", "") if key == "enzyme_coverage" else
+            context.inputs.get("enzyme_points_file", "") if key.startswith("enzyme_scatter_") else
+            context.inputs.get("external_file", "")
+        ),
+        external_file_2=context.inputs.get("external_file_2", ""),
+    )
+    return run_graph(key, source,
+                     context.preset.graph_settings.get(key, {}),
+                     cancel_event=context.cancel_event)
+
+
+def _graph_required_inputs(key: str, source_kind: str) -> tuple[str, ...]:
+    if key == "site_count":
+        return ("ace_file",)
+    if key == "enzyme_coverage":
+        return ("enzyme_coverage_file",)
+    if key.startswith("enzyme_scatter_"):
+        return ("enzyme_points_file",)
+    return {
+        "protein": ("preprocess_dir",),
+        "acetyl": ("acetyl_dir",),
+        "protein+acetyl": ("preprocess_dir", "acetyl_dir"),
+        "site": ("site_dir",),
+        "external": ("external_file",),
+        "external_pair": ("external_file", "external_file_2"),
+    }[source_kind]
+
+
+for _graph in graph_catalog():
+    if _graph.key in STAGES:
+        if _graph.key in {"volcano", "acetyl_volcano"}:
+            continue  # Existing stages retain their saved-preset compatibility.
+        raise RuntimeError(f"Duplicate preset stage: {_graph.key}")
+    STAGES[_graph.key] = StageSpec(
+        _graph.key, _graph.label,
+        _graph_required_inputs(_graph.key, _graph.source_kind),
+        {"site_dir": lambda result: str(result.run_dir)}
+        if _graph.key == "site_count" else {},
+        lambda context, key=_graph.key: _run_catalog_graph(context, key),
+    )
+
 INPUT_LABELS = {
     "protein_file": "蛋白组输入 Excel",
     "preprocess_dir": "已完成的蛋白组前处理结果目录",
     "ace_file": "乙酰化位点 Excel",
     "protein_centered_file": "蛋白组中心化 Excel",
     "acetyl_dir": "已完成的乙酰化组预处理结果目录",
+    "site_dir": "已完成的乙酰化位点数统计目录",
+    "external_file": "第一份外部输入文件",
+    "external_file_2": "第二份外部输入文件",
+    "enzyme_coverage_file": "乙酰化酶家族计数 CSV",
+    "enzyme_points_file": "乙酰化酶散点信息 Excel",
 }
 
 
@@ -230,7 +295,7 @@ def _validate_preset(
             raise PipelineError("旧版预设中的模块顺序无效。")
         stages = ordered
     elif stages != ordered:
-        raise PipelineError("模块必须按蛋白组预处理、乙酰化组预处理、蛋白组绘图、乙酰化组绘图顺序排列。")
+        raise PipelineError("模块必须按页面中的依赖顺序排列。")
     if "preprocess" in stages and not preset.analysis:
         raise PipelineError("蛋白组预处理需要分析参数。")
     if "volcano" in stages and not preset.plot:
@@ -238,6 +303,18 @@ def _validate_preset(
     acetyl_plot = preset.acetyl_plot or preset.plot
     if "acetyl_volcano" in stages and not acetyl_plot:
         raise PipelineError("乙酰化组火山图需要绘图参数。")
+    graph_specs = {spec.key: spec for spec in graph_catalog()}
+    graph_settings: dict[str, dict[str, str]] = {}
+    for graph_key, values in preset.graph_settings.items():
+        if graph_key not in graph_specs or not isinstance(values, dict):
+            raise PipelineError(f"图形参数对应的模块无效：{graph_key}")
+        allowed = {parameter.key for parameter in graph_specs[graph_key].parameters}
+        unknown_settings = set(values) - allowed
+        if unknown_settings:
+            raise PipelineError(
+                f"{graph_specs[graph_key].label}存在未知参数：" +
+                "、".join(sorted(unknown_settings)))
+        graph_settings[graph_key] = {str(k): str(v) for k, v in values.items()}
     return WorkflowPreset(
         name=name,
         stages=stages,
@@ -245,6 +322,7 @@ def _validate_preset(
         analysis={str(k): str(v) for k, v in preset.analysis.items()},
         plot={str(k): str(v) for k, v in preset.plot.items()},
         acetyl_plot={str(k): str(v) for k, v in acetyl_plot.items()},
+        graph_settings=graph_settings,
     )
 
 
@@ -256,7 +334,14 @@ def built_in_presets() -> tuple[WorkflowPreset, ...]:
         ("蛋白组预处理 + 火山图", ("preprocess", "volcano")),
         ("乙酰化组预处理", ("acetyl",)),
         ("蛋白组 + 乙酰化组预处理", ("preprocess", "acetyl")),
-        ("两组预处理 + 分别绘制火山图", tuple(STAGES)),
+        ("两组预处理 + 分别绘制火山图",
+         ("preprocess", "acetyl", "volcano", "acetyl_volcano")),
+        ("两组预处理 + PCA 与质量控制",
+         ("preprocess", "acetyl", "protein_pca", "protein_pearson",
+          "protein_rsd", "acetyl_pca", "acetyl_pearson", "acetyl_rsd")),
+        ("两组预处理 + 联合图",
+         ("preprocess", "acetyl", "nine_quadrant", "gene_venn",
+          "composition", "de_bar", "de_venn")),
         ("已有蛋白组结果绘制火山图", ("volcano",)),
         ("已有乙酰化组结果绘制火山图", ("acetyl_volcano",)),
     )
@@ -279,7 +364,7 @@ def load_presets() -> list[WorkflowPreset]:
             with path.open("r", encoding="utf-8") as handle:
                 raw = json.load(handle)
             version = raw.get("schema_version")
-            if version not in (1, PRESET_SCHEMA_VERSION):
+            if version not in (1, 2, PRESET_SCHEMA_VERSION):
                 raise ValueError("不支持的预设版本")
             preset = _validate_preset(WorkflowPreset(
                 name=raw["name"],
@@ -288,6 +373,7 @@ def load_presets() -> list[WorkflowPreset]:
                 analysis=raw["analysis"],
                 plot=raw["plot"],
                 acetyl_plot=raw.get("acetyl_plot", {}),
+                graph_settings=raw.get("graph_settings", {}),
             ), legacy_v1=version == 1)
         except (
             OSError, ValueError, TypeError, AttributeError, KeyError, PipelineError
@@ -339,7 +425,8 @@ def _write_tsv(path: Path, values: dict[str, str]) -> None:
 SUMMARY_FIELDS = (
     "index", "label", "status", "failed_stage", "error",
     "protein_file", "ace_file", "protein_centered_file", "preprocess_dir",
-    "acetyl_dir",
+    "acetyl_dir", "site_dir", "external_file", "external_file_2",
+    "enzyme_coverage_file", "enzyme_points_file",
     *(f"{stage}_run_dir" for stage in STAGES),
 )
 
@@ -356,6 +443,11 @@ def _summary_row(item: BatchItem, result: BatchItemResult) -> dict[str, str]:
         "protein_centered_file": item.protein_centered_file,
         "preprocess_dir": item.preprocess_dir,
         "acetyl_dir": item.acetyl_dir,
+        "site_dir": item.site_dir,
+        "external_file": item.external_file,
+        "external_file_2": item.external_file_2,
+        "enzyme_coverage_file": item.enzyme_coverage_file,
+        "enzyme_points_file": item.enzyme_points_file,
     }
     for stage in STAGES:
         stage_result = result.stage_results.get(stage)
@@ -420,7 +512,9 @@ def run_batch(
                 inputs = {
                     key: str(getattr(item, key)).strip()
                     for key in ("protein_file", "ace_file", "protein_centered_file",
-                                "preprocess_dir", "acetyl_dir")
+                                "preprocess_dir", "acetyl_dir", "site_dir",
+                                "external_file", "external_file_2",
+                                "enzyme_coverage_file", "enzyme_points_file")
                 }
                 context = _StageContext(
                     item, preset, design, inputs, completed, cancel_event
