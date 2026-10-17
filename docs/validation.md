@@ -62,3 +62,47 @@ tests/check_reference.py 可重新核对正式运行目录与现有中心化、�
 用只读原始 `pro.xlsx` 和 `ace.xlsx` 运行四阶段预设，批次 `runs/batch-20261015-084718-0ca5f5c9` 状态 complete，产生独立的 `preprocess-*`、`acetyl-*`、`volcano-*`、`acetyl-volcano-*` 四个目录。该批次乙酰化工作簿通过 `tests/check_acetyl_reference.py` 与修正版全表回归：12,057 位点、3,912 基因、3,575 匹配、1,779 保留、Up 11、Down 1,429；最大数值误差 3.73×10⁻⁹。
 
 便携 EXE 的 `--verify-batch` 也完成四阶段真实数据运行，批次 `dist/ProMS PASS/runs/batch-20261015-085058-f9accce3` 状态 complete；其乙酰化工作簿通过同一全表核对。GUI 启动后保持运行。ZIP 完整性检查通过，包含新 `R/acetyl_volcano.R` 和 `scripts/run_acetyl_volcano.R`，不包含本机运行目录及日志。构建前旧便携目录和 ZIP 分别保存为 `dist/ProMS PASS-before-dual-flow-20261015` 和 `dist/ProMS-PASS-portable-before-dual-flow-20261015.zip`。
+
+## PCA Python 精修风格验证（2026-10-15）
+
+R 仍从六样本矩阵计算 PCA 得分；Python 仅读取该次 `plot_data.csv`，另生成 `graph_python.png/pdf/svg`，界面优先预览 Python PNG。蛋白组和乙酰化组分别用已完成的预处理目录真实运行，`pca_style_info.tsv` 中的 Python 文件 MD5 与文件一致，原 R `run_info.tsv` 中的得分 CSV、R PNG/PDF MD5 也保持一致。蛋白组仅在绘图层翻转 PC1，使实验组位于原 Python 参考图的右侧；乙酰化组维持实验组在左侧，得分 CSV 均未改动。
+
+Python 测试 20/20 通过，覆盖动态样本标签、格式输出、拒绝覆盖、PC1 显示方向和 R 原件保留。重新打包的 EXE 使用已有输入完成 23/23 图形模块自检，记录保存在 `dist/verification-python-pca-20261015/runs/package-graphs-20261015-145014-dcc56d95/verification.tsv`。便携 ZIP 的 7,744 个条目 CRC 检查通过，包含 EXE，不包含本机运行结果与日志。旧便携目录和 ZIP 保存为 `dist/ProMS PASS-before-python-pca-20261015`、`dist/ProMS-PASS-portable-before-python-pca-20261015.zip`。
+
+## PCA 全 Python 计算与出图验证（2026-10-15）
+
+以上「Python 精修风格」一节记录的是此前版本。本版 PCA 从经过校验的蛋白组或乙酰化组预处理工作簿直接用 Python 读取六样本原始强度，以 NumPy 完成特征筛选、log2 转换、缺失值填补、标准化和奇异值分解，再用 Python 绘图；R 矩阵图入口不再接受 PCA。Pearson、RSD 与两种热图仍沿用 R。
+
+真实数据结果分别保存在 `runs/graph-protein-pca-20261015-151305-402d266a` 和 `runs/graph-acetyl-pca-20261015-151306-eb3dbfe4`。新 Python 得分与原 R 得分在统一主成分符号后，PC1/PC2 最大差异小于 `8.3×10⁻¹³`；解释方差只因原 R 表保留三位小数而有不超过 0.00046 个百分点的差异。蛋白组使用 5,820 个特征，乙酰化组使用 1,779 个特征。两个目录均只包含一套 `graph.png/pdf/svg`、`plot_data.csv`、`settings.csv` 和 `run_info.tsv`；manifest 标记 `calculation=python`、`renderer=python`，并记录来源与结果 MD5。原始输入只读，运行目录独立新建。
+
+Python 测试 22/22 通过。重新构建的便携 EXE 使用真实输入完成全部 23/23 图形模块自检，其中两条 PCA 的打包后结果也仅有一套 Python 图像，得分 CSV 的 MD5 与 manifest 一致；记录归档于 `dist/verification-python-only-pca-20261015/runs/package-graphs-20261015-151628-77e49687/verification.tsv`。新版 ZIP 共 7,786 个条目，CRC 检查无错误，包含 EXE 且不包含运行结果和日志。构建前的便携目录及 ZIP 分别保存为 `dist/ProMS PASS-before-python-only-pca-20261015`、`dist/ProMS-PASS-portable-before-python-only-pca-20261015.zip`。
+
+## RSD 全 Python 计算与出图验证（2026-10-15）
+
+`figure/box plots` 中可见的 RSD 原稿是 `plot_rsd_boxplot_notitle.R` 与相应 PNG/PDF，没有可复用的 Python 源脚本。本版用 Python 复刻其双面板、蓝红配色、无标题、箱线与四分位数标注；图形经与原 PNG 目视核对，因绘图引擎不同不声明逐像素一致。每组独立筛选三个严格正值的原始强度，按样本标准差除以均值乘 100；R 端不再提供 RSD 入口，Pearson 与两种差异热图保留。
+
+真实预处理结果在 `runs/graph-protein-rsd-20261015-195429-9e05ac3b` 和 `runs/graph-acetyl-rsd-20261015-195431-44355e5c` 独立出图。Python 与原 R 的逐行 CSV 分别有 10,484 与 4,263 行，特征、基因、组别顺序一致，RSD 数值最大绝对差分别为 `1.99×10⁻¹³`、`4.83×10⁻¹³`。蛋白组 SCRaV/Con 有效行数为 4,969/5,515；乙酰化组为 1,603/2,660，与原参考图标注相符。每次只生成 `graph.png/pdf/svg`、`plot_data.csv`、`settings.csv` 和 `run_info.tsv`，来源及输出 MD5 均被记录；原始文件与已有结果未修改。
+
+Python 回归测试 27/27 通过；R 单测证实旧入口拒绝 PCA 和 RSD，真实蛋白组 Pearson 及两种热图运行成功。最终便携 EXE 的 23/23 图形模块真实数据自检全部通过，包括两组 Python RSD；记录归档于 `dist/verification-python-rsd-20261015/runs/package-graphs-20261015-195817-11f56a99/verification.tsv`。便携 ZIP 有 8,002 个条目、CRC 检查无错误，包含 Matplotlib 资源与 EXE，不包含运行结果或日志。上一版便携目录与 ZIP 保存在 `dist/ProMS PASS-before-python-rsd-20261015`、`dist/ProMS-PASS-portable-before-python-rsd-20261015.zip`。
+
+## Pearson 全 Python 计算与出图验证（2026-10-16）
+
+`figure/pearson hot` 中的参考脚本为 `pearson_heatmap.R`，没有现成的 Python 源脚本。本版用 Python 从蛋白组或乙酰化组预处理工作簿读取六样本原始强度，以成对完整观测计算 Pearson 相关系数，并按参考图的 8×7 cm、600 DPI、无标题、分组色条与格内系数布局绘图。R 矩阵图入口不再接受 Pearson；保留的 R 入口仅用于两种差异热图。原始参考文件只读，既有结果不覆盖。
+
+真实数据的 Python 结果分别在 `runs/graph-protein-pearson-20261015-235557-58798246` 和 `runs/graph-acetyl-pearson-20261015-235558-aa04e7aa`。与此前 R 的 `plot_data.csv` 对比，36 行的标签、顺序和成对有效行数完全一致，相关系数最大绝对差分别为 `1.22×10⁻¹⁵` 和 `3.22×10⁻¹⁵`。蛋白组使用 6,693 个特征，乙酰化组使用 3,912 个特征；输出仅有一套 `graph.png/pdf/svg`、`plot_data.csv`、`settings.csv`、`run_info.tsv`，manifest 标记 `calculation=python` 与 `renderer=python`，并记录输入和输出哈希。图像与原参考 PNG 目视核对，因绘图引擎不同不声明逐像素一致。
+
+Python 测试 32/32 通过；R 单测验证 Pearson/PCA/RSD 入口均被拒绝，真实蛋白组的两种 R 差异热图仍可运行。重新构建的便携 EXE 使用真实输入完成全部 23/23 图形模块自检；两组打包版 Pearson 的 CSV 均为 36 行，源文件及图像哈希与 manifest 一致，PNG/PDF/SVG 可以正常读取。自检记录归档于 `dist/verification-python-pearson-20261016/runs/package-graphs-20261015-235929-a930b181/verification.tsv`。新版 ZIP 共 8,002 个条目，CRC 检查无错误，包含 EXE 和 Matplotlib 资源，不包含运行结果或日志。上一版便携目录与 ZIP 保存在 `dist/ProMS PASS-before-python-pearson-20261015`、`dist/ProMS-PASS-portable-before-python-pearson-20261015.zip`。
+
+## 全图字体与预处理上下调柱图验证（2026-10-16）
+
+统一图形清单中的 22 个出图模块均新增 `font_size` 参数；只生成 CSV 的位点数量统计不设置字号。PCA、Pearson、RSD 的 Python 渲染器分别保留原 8、8、10 pt 默认视觉，R 图以 11 pt 为默认并按原各层文字比例缩放。Python 允许 4–24 pt，R 允许 6–36 pt。设置随运行保存，重绘不改变预处理差异统计。36 项 Python 回归测试通过；R 字号专项测试覆盖火山图、热图、联合 Venn、乙酰化酶图的自定义字号、默认值与非法值，原有 R 回归测试也通过。
+
+蛋白组和乙酰化组预处理完成后，Python 从已校验运行记录的 `up_rows`/`down_rows` 绘制红 Up、蓝 Down 柱图，另建 `runs/summary-bar-*` 目录保存 PNG/PDF/SVG、计数 CSV 和来源哈希，不改预处理目录。默认字号设为 9 pt，使刻度、数值和标题字号贴合原 `bar_composition-Diana.py` 的比例。最终默认字号的真实结果分别为 `runs/summary-bar-protein-20261016-021000-db3254c1`（55/407）和 `runs/summary-bar-acetyl-20261016-021001-bbc1b3f6`（11/1429），图像已目视核对；隐藏桌面窗口可在两种预处理结果页加载图像并启用文件按钮。
+
+源码对真实输入的 23/23 个图形模块回归均完成，并单独验证 14 pt Python PCA/Pearson/RSD、18 pt R 火山图/差异热图/联合柱图。最终便携 EXE 对同一组真实输入运行 23/23 个模块均成功，记录在 `dist/font-summary-20261016/verification/runs/package-graphs-20261016-021207-e211d337/verification.tsv`。新版便携 ZIP 位于 `dist/font-summary-20261016/ProMS-PASS-portable.zip`，8,002 个条目 CRC 检查无错误，含 EXE/Matplotlib 资源，不含运行结果或日志。旧版 `dist/ProMS PASS` 当时被进程占用，因此保留原位；本版在独立 `dist/font-summary-20261016/ProMS PASS` 发布。
+
+## 统一绘图入口与可缩放预览验证（2026-10-16）
+
+蛋白组和乙酰化组预处理结果页的旧版“默认火山图”按钮及重复的绘图表单已移除；火山图仍在统一“图形绘制”清单与预设批处理中。两种预处理结果页的上下调柱图、统一图形页的 PNG 预览均使用同一缩放组件，支持按钮、滚轮、拖动、适应窗口与 100% 查看，预览操作不改输出文件。
+
+40 项 Python 测试通过，包括可见区域渲染、缩放几何及 Tk 图片交互。隐藏桌面窗口加载真实柱图和 PCA PNG，分别经结果展示流程验证预览显示、放大和复位。新便携 EXE 正常启动且无启动错误日志；其 23/23 个图形模块真实数据自检全部通过，记录位于 `dist/zoom-preview-20261016/verification/runs/package-graphs-20261016-083716-e87eb4c0/verification.tsv`。交付 ZIP 为 `dist/zoom-preview-20261016/ProMS-PASS-portable.zip`，共 8,002 个条目，CRC 检查通过，不包含自检生成的 `runs/` 及日志。

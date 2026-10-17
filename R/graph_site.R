@@ -105,6 +105,7 @@ site_plot_settings <- function(path) {
                                                  inclusive_lower = TRUE)),
        width_in = config_number(x, "width_in", lower = 2, upper = 30),
        height_in = config_number(x, "height_in", lower = 2, upper = 30),
+       font_size = config_font_size(x),
        dpi = as.integer(config_number(x, "dpi", lower = 72, upper = 1200,
                                       inclusive_lower = TRUE)))
 }
@@ -155,12 +156,13 @@ site_volcano_plot <- function(data, settings) {
                                  labels = c(`FALSE` = "P > 0", `TRUE` = "P = 0")) +
     ggplot2::labs(title = settings$title, x = "log2(Site-count fold change)",
                   y = "-log10(P-value)", color = "Group", shape = "P status") +
-    ggplot2::theme_bw(base_size = 12) +
+    ggplot2::theme_bw(base_size = 12 * settings$font_size / 11) +
     ggplot2::theme(plot.title = ggplot2::element_text(hjust = 0.5,
                                                        face = "bold"))
   if (nrow(labels)) {
     chart <- chart + ggrepel::geom_text_repel(
-      data = labels, ggplot2::aes(label = gene), size = 3,
+      data = labels, ggplot2::aes(label = gene),
+      size = 3 * settings$font_size / 11,
       max.overlaps = 30, seed = 42)
   }
   list(plot = chart, data = points)

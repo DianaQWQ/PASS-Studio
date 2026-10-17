@@ -19,8 +19,12 @@ from app.presets import (
     load_presets,
     run_batch,
     save_preset,
+    stage_required_inputs,
+    DAVID_DEFAULTS,
+    ANNOTATION_DEFAULTS,
     STAGES,
 )
+from app.david_analysis import SPECIES_TAXIDS
 from app.graphs import catalog as graph_catalog
 from app.proteomics import CONFIG_DIR, PipelineError
 
@@ -32,10 +36,14 @@ CSV_FIELDS = (
     "label", "protein_file", "ace_file", "protein_centered_file",
     "preprocess_dir", "acetyl_dir", "site_dir", "external_file",
     "external_file_2", "enzyme_coverage_file", "enzyme_points_file",
+    "enrichment_path",
 )
 STAGE_LABELS = {key: spec.label for key, spec in STAGES.items()}
 STAGE_ORDER = tuple(STAGES)
 GRAPH_SPECS = {spec.key: spec for spec in graph_catalog()}
+DAVID_DATASETS = {"蛋白组": "protein", "乙酰化组": "acetyl"}
+DAVID_DIRECTIONS = {"上调": "up", "下调": "down"}
+DAVID_IDS = {"Official Gene Symbol": "OFFICIAL_GENE_SYMBOL", "NCBI GeneID": "ENTREZ_GENE_ID"}
 FIELD_LABELS = {
     "label": "样本名称",
     "protein_file": "蛋白组 Excel",
@@ -48,6 +56,9 @@ FIELD_LABELS = {
     "external_file_2": "第二份外部鉴定 Excel",
     "enzyme_coverage_file": "乙酰化酶家族计数 CSV",
     "enzyme_points_file": "乙酰化酶散点信息 Excel",
+    "enrichment_path": "DAVID 导出表或 GO 表格文件夹",
+    "go_enrichment_path": "本次 DAVID GO Chart",
+    "kegg_enrichment_path": "本次 DAVID KEGG Chart",
 }
 
 
@@ -64,6 +75,17 @@ class PresetPanel(tk.Frame):
             for stage in STAGE_ORDER
         }
         self.graph_settings: dict[str, dict[str, str]] = {}
+        self.david_vars = {
+            key: tk.StringVar(
+                master=app,
+                value="蛋白组" if key == "dataset" else
+                      "上调" if key == "direction" else "Official Gene Symbol" if key == "id_type" else value,
+            )
+            for key, value in DAVID_DEFAULTS.items()
+        }
+        self.david_email_var = tk.StringVar(master=app)
+        self.annotation_vars = {key: tk.StringVar(master=app, value="蛋白组" if key == "dataset" else value)
+                                for key, value in ANNOTATION_DEFAULTS.items()}
         self.info_var = tk.StringVar(master=app)
         self.count_var = tk.StringVar(master=app, value="共 0 组")
         self.status_var = tk.StringVar(master=app, value="等待添加数据")
@@ -101,9 +123,52 @@ class PresetPanel(tk.Frame):
                 choices, text=STAGE_LABELS[stage], variable=self.stage_vars[stage],
                 command=self._update_dependencies,
             ).pack(side="left", padx=(0, 17))
+        ttk.Checkbutton(choices, text="LOC 基因注释", variable=self.stage_vars["gene_annotation"],
+                        command=self._annotation_toggle).pack(side="left", padx=(0, 7))
+        ttk.Button(choices, text="注释参数…", command=self._annotation_settings).pack(side="left")
+
+        david_box = ttk.LabelFrame(preset_box, text="DAVID 富集分析 · 预处理后运行", padding=7)
+        david_box.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(6, 2))
+        ttk.Checkbutton(
+            david_box, text=STAGE_LABELS["david_enrichment"],
+            variable=self.stage_vars["david_enrichment"],
+            command=self._update_dependencies,
+        ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 5))
+        controls = (
+            ("数据", "dataset", tuple(DAVID_DATASETS)),
+            ("方向", "direction", tuple(DAVID_DIRECTIONS)),
+            ("物种", "species", tuple(SPECIES_TAXIDS)),
+        )
+        for index, (label, key, values) in enumerate(controls):
+            column = index * 2
+            ttk.Label(david_box, text=label).grid(row=1, column=column, sticky="w", padx=(0, 4))
+            chooser = ttk.Combobox(
+                david_box, textvariable=self.david_vars[key], values=values,
+                state="readonly" if key != "species" else "normal", width=19,
+            )
+            chooser.grid(row=1, column=column + 1, sticky="ew", padx=(0, 12))
+            chooser.bind("<<ComboboxSelected>>", lambda _event: self._update_dependencies())
+            if key == "species":
+                chooser.bind("<FocusOut>", lambda _event: self._update_dependencies())
+        ttk.Label(david_box, text="EASE 阈值").grid(row=2, column=0, sticky="w", pady=(5, 0))
+        ttk.Entry(david_box, textvariable=self.david_vars["ease_threshold"], width=12).grid(
+            row=2, column=1, sticky="w", pady=(5, 0))
+        ttk.Label(david_box, text="最小基因数").grid(row=2, column=2, sticky="w", pady=(5, 0))
+        ttk.Entry(david_box, textvariable=self.david_vars["min_count"], width=12).grid(
+            row=2, column=3, sticky="w", pady=(5, 0))
+        ttk.Label(david_box, text="注册邮箱").grid(row=2, column=4, sticky="w", pady=(5, 0))
+        ttk.Entry(david_box, textvariable=self.david_email_var, show="*", width=25).grid(
+            row=2, column=5, sticky="ew", pady=(5, 0))
+        ttk.Label(david_box, text="编号类型").grid(row=3, column=0, sticky="w", pady=(5, 0))
+        ttk.Combobox(david_box, textvariable=self.david_vars["id_type"], values=tuple(DAVID_IDS),
+                     state="readonly", width=22).grid(row=3, column=1, columnspan=3, sticky="w", pady=(5, 0))
+        ttk.Label(
+            david_box, text="邮箱仅用于本次联网运行，不写入预设、批次清单或结果记录。",
+            foreground="#63758d",
+        ).grid(row=4, column=0, columnspan=6, sticky="w", pady=(5, 0))
 
         graph_box = ttk.LabelFrame(preset_box, text="图形绘制 · 选择模块", padding=7)
-        graph_box.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(6, 2))
+        graph_box.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(6, 2))
         graph_box.grid_columnconfigure(0, weight=1)
         graph_canvas = tk.Canvas(graph_box, height=125, highlightthickness=0)
         graph_canvas.grid(row=0, column=0, sticky="ew")
@@ -128,9 +193,9 @@ class PresetPanel(tk.Frame):
         ttk.Label(
             preset_box, textvariable=self.info_var, foreground="#63758d",
             wraplength=910, justify="left",
-        ).grid(row=3, column=0, columnspan=3, sticky="w", pady=(4, 8))
+        ).grid(row=4, column=0, columnspan=3, sticky="w", pady=(4, 8))
         save_row = ttk.Frame(preset_box)
-        save_row.grid(row=4, column=0, columnspan=3, sticky="ew")
+        save_row.grid(row=5, column=0, columnspan=3, sticky="ew")
         save_row.grid_columnconfigure(1, weight=1)
         ttk.Label(save_row, text="另存为新预设").grid(row=0, column=0, padx=(0, 9))
         ttk.Entry(save_row, textvariable=self.name_var).grid(row=0, column=1, sticky="ew")
@@ -144,7 +209,7 @@ class PresetPanel(tk.Frame):
             preset_box,
             text="保存时会记录选定模块、各图参数、分析参数及样本设计路径。",
             foreground="#63758d", wraplength=910,
-        ).grid(row=5, column=0, columnspan=3, sticky="w", pady=(7, 0))
+        ).grid(row=6, column=0, columnspan=3, sticky="w", pady=(7, 0))
 
         data_box = ttk.LabelFrame(self, text="2  批量数据", padding=12)
         data_box.grid(row=1, column=0, sticky="nsew", pady=(14, 0))
@@ -181,6 +246,7 @@ class PresetPanel(tk.Frame):
             "site_dir": 260, "external_file": 260,
             "external_file_2": 260,
             "enzyme_coverage_file": 260, "enzyme_points_file": 260,
+            "enrichment_path": 300,
         }
         for column in columns:
             self.table.heading(column, text="状态" if column == "status" else FIELD_LABELS[column])
@@ -265,6 +331,22 @@ class PresetPanel(tk.Frame):
         self.graph_settings = {
             key: values.copy() for key, values in preset.graph_settings.items()
         }
+        for key, variable in self.david_vars.items():
+            value = preset.david_settings.get(key, DAVID_DEFAULTS[key])
+            if key == "dataset":
+                value = next((label for label, raw in DAVID_DATASETS.items()
+                              if raw == value), "蛋白组")
+            elif key == "direction":
+                value = next((label for label, raw in DAVID_DIRECTIONS.items()
+                              if raw == value), "上调")
+            elif key == "id_type":
+                value = next((label for label, raw in DAVID_IDS.items() if raw == value), "Official Gene Symbol")
+            variable.set(value)
+        for key, variable in self.annotation_vars.items():
+            value = preset.annotation_settings.get(key, ANNOTATION_DEFAULTS[key])
+            if key == "dataset":
+                value = next((label for label, raw in DAVID_DATASETS.items() if raw == value), "蛋白组")
+            variable.set(value)
         design = preset.design_file
         if design == "bundled:sample-design.csv":
             design = str(CONFIG_DIR / "sample-design.csv")
@@ -290,24 +372,77 @@ class PresetPanel(tk.Frame):
                          for key, var in self.app.acetyl_plot_vars.items()},
             graph_settings={key: value.copy()
                             for key, value in self.graph_settings.items()},
+            david_settings={key: (
+                DAVID_DATASETS.get(variable.get().strip(), "") if key == "dataset" else
+                DAVID_DIRECTIONS.get(variable.get().strip(), "") if key == "direction" else
+                DAVID_IDS.get(variable.get().strip(), "") if key == "id_type" else
+                variable.get().strip()
+            )
+                            for key, variable in self.david_vars.items()}
+            if "david_enrichment" in self._selected_stages() else {},
+            annotation_settings={key: (DAVID_DATASETS.get(variable.get().strip(), "") if key == "dataset" else variable.get().strip())
+                                 for key, variable in self.annotation_vars.items()}
+            if "gene_annotation" in self._selected_stages() else {},
         )
+
+    def _annotation_toggle(self) -> None:
+        if self.stage_vars["gene_annotation"].get():
+            self.david_vars["id_type"].set("NCBI GeneID")
+        self._update_dependencies()
+
+    def _annotation_settings(self) -> None:
+        dialog = tk.Toplevel(self.app)
+        dialog.title("LOC 基因注释参数")
+        dialog.geometry("620x360")
+        dialog.transient(self.app)
+        dialog.grab_set()
+        dialog.grid_columnconfigure(1, weight=1)
+        for row, (key, label) in enumerate((("dataset", "数据类型"), ("species", "物种学名"),
+                                           ("taxonomy_id", "NCBI Taxonomy ID"), ("reference_file", "本地参考（可留空）"))):
+            ttk.Label(dialog, text=label).grid(row=row, column=0, sticky="w", padx=12, pady=9)
+            if key == "dataset":
+                widget = ttk.Combobox(dialog, textvariable=self.annotation_vars[key], values=tuple(DAVID_DATASETS), state="readonly")
+            elif key == "species":
+                widget = ttk.Combobox(dialog, textvariable=self.annotation_vars[key], values=tuple(SPECIES_TAXIDS))
+                widget.bind("<<ComboboxSelected>>", lambda _event: self.annotation_vars["taxonomy_id"].set(SPECIES_TAXIDS.get(self.annotation_vars["species"].get(), "")))
+            else:
+                widget = ttk.Entry(dialog, textvariable=self.annotation_vars[key])
+            widget.grid(row=row, column=1, sticky="ew", padx=12, pady=9)
+        def browse():
+            selected = filedialog.askopenfilename(parent=dialog, filetypes=[("基因参考", "*.csv *.json *.jsonl *.zip")])
+            if selected:
+                self.annotation_vars["reference_file"].set(selected)
+        ttk.Button(dialog, text="选择本地参考…", command=browse).grid(row=4, column=1, sticky="w", padx=12)
+        ttk.Label(dialog, text="留空时下载所选物种的公开全量基因参考，在本地匹配。\n与 DAVID 联用时，两阶段的数据类型和物种须一致。", wraplength=570).grid(row=5, column=0, columnspan=2, sticky="w", padx=12, pady=12)
+        def finish():
+            if self.stage_vars["gene_annotation"].get():
+                self.david_vars["dataset"].set(self.annotation_vars["dataset"].get())
+                self.david_vars["species"].set(self.annotation_vars["species"].get())
+            self._update_dependencies()
+            dialog.destroy()
+        ttk.Button(dialog, text="完成", command=finish).grid(row=6, column=1, sticky="e", padx=12, pady=10)
 
     def _update_dependencies(self) -> None:
         selected = self._selected_stages()
         if not selected:
             text = "请选择至少一个模块。"
         else:
+            preset = self._snapshot("临时预设")
             produced: set[str] = set()
             required: list[str] = []
             for stage in selected:
                 spec = STAGES[stage]
-                required.extend(name for name in spec.required_inputs
+                required.extend(name for name in stage_required_inputs(spec, preset)
                                 if name not in produced and name not in required)
                 produced.update(spec.produced_inputs)
             text = "每组必填：" + "、".join(FIELD_LABELS.get(name, name)
                                            for name in required) + "。"
             if produced:
                 text += " 下游模块会使用本组新生成的预处理结果。"
+            if "david_enrichment" in selected:
+                text += " DAVID 物种及注册邮箱须在运行前填写。"
+            if "gene_annotation" in selected:
+                text += " 请在“注释参数”中填写物种和 Taxonomy ID。"
         self.info_var.set(text)
 
     def _edit_graph_settings(self) -> None:
@@ -523,11 +658,12 @@ class PresetPanel(tk.Frame):
             site_dir = current_source("site_dir") or site_dir
         external_file = current_source("external_file")
         external_file_2 = current_source("external_file_2")
+        enrichment_path = current_source("enrichment_path")
         enzyme_coverage = external_file if graph_key == "enzyme_coverage" else ""
         enzyme_points = external_file if graph_key.startswith("enzyme_scatter_") else ""
         if graph_key == "site_count" and external_file:
             ace = external_file
-        source = protein or ace or external_file
+        source = protein or ace or external_file or enrichment_path
         if not (source or centered or preprocess or acetyl_dir or site_dir):
             messagebox.showinfo(
                 "当前没有输入", "请先在模块页面选择文件，或使用「添加一组」。",
@@ -543,6 +679,7 @@ class PresetPanel(tk.Frame):
             external_file_2=external_file_2,
             enzyme_coverage_file=enzyme_coverage,
             enzyme_points_file=enzyme_points,
+            enrichment_path=enrichment_path,
         ))
 
     def _edit_row(self) -> None:
@@ -619,15 +756,15 @@ class PresetPanel(tk.Frame):
             return
         self.status_var.set(f"批次清单已导出：{path}")
 
-    def _row_warnings(self, stages: tuple[str, ...]) -> list[str]:
+    def _row_warnings(self, preset: WorkflowPreset) -> list[str]:
         warnings = []
         for index, iid in enumerate(self.table.get_children(), start=1):
             row = self.rows[iid]
             missing = []
             produced: set[str] = set()
-            for stage in stages:
+            for stage in preset.stages:
                 spec = STAGES[stage]
-                for key in spec.required_inputs:
+                for key in stage_required_inputs(spec, preset):
                     if key not in produced and not row.get(key) and key not in missing:
                         missing.append(key)
                 produced.update(spec.produced_inputs)
@@ -648,12 +785,23 @@ class PresetPanel(tk.Frame):
         if not row_ids:
             messagebox.showerror("缺少数据", "请添加至少一组数据。", parent=self.app)
             return
-        warnings = self._row_warnings(stages)
         current = self.presets.get(self.preset_var.get())
         preset = self._snapshot(current.name if current else "临时预设")
         if current is not None and preset != current:
             preset = self._snapshot(("临时修改 · " + current.name)[:80])
+        david_email = self.david_email_var.get().strip() if "david_enrichment" in stages else ""
+        if "david_enrichment" in stages:
+            if not preset.david_settings.get("species"):
+                messagebox.showerror("缺少物种", "请选择本次 DAVID 分析物种。", parent=self.app)
+                return
+            if not david_email:
+                messagebox.showerror(
+                    "缺少邮箱", "请填写已注册 DAVID Web Service 的邮箱。", parent=self.app,
+                )
+                return
+        warnings = self._row_warnings(preset)
         items = tuple(BatchItem(**self.rows[iid]) for iid in row_ids)
+        self.david_email_var.set("")
         self.app.running = True
         self.app.cancel_event = threading.Event()
         self.run_button.configure(state="disabled")
@@ -669,18 +817,20 @@ class PresetPanel(tk.Frame):
         for iid in row_ids:
             self.table.set(iid, "status", "等待")
         threading.Thread(
-            target=self._worker, args=(preset, items, self.app.cancel_event), daemon=True
+            target=self._worker,
+            args=(preset, items, self.app.cancel_event, david_email), daemon=True,
         ).start()
         self.poll_id = self.after(120, self._poll)
 
     def _worker(
         self, preset: WorkflowPreset, items: tuple[BatchItem, ...],
-        cancel_event: threading.Event,
+        cancel_event: threading.Event, david_email: str,
     ) -> None:
         try:
             result = run_batch(
                 preset, items, cancel_event=cancel_event,
                 progress=lambda progress: self.events.put(("progress", progress)),
+                david_email=david_email,
             )
         except Exception as exc:
             self.events.put(("error", exc))

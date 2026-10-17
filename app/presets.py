@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import csv
 import json
+import re
 import shutil
 import threading
 from dataclasses import asdict, dataclass, field
@@ -17,6 +18,8 @@ from typing import Callable, Iterable
 from uuid import uuid4
 
 from app.acetylation import run_acetyl_preprocess, run_acetyl_volcano
+from app.david_analysis import run_david_analysis
+from app.gene_annotation import run_gene_annotation
 from app.graphs import GraphSource, catalog as graph_catalog, run_graph
 from app.proteomics import (
     APP_DIR,
@@ -32,6 +35,12 @@ from app.proteomics import (
 PRESETS_DIR = APP_DIR / "presets"
 DEFAULT_DESIGN = "bundled:sample-design.csv"
 PRESET_SCHEMA_VERSION = 3
+DAVID_DEFAULTS = {
+    "dataset": "protein", "direction": "up", "species": "",
+    "ease_threshold": "1.0", "min_count": "2",
+    "id_type": "OFFICIAL_GENE_SYMBOL",
+}
+ANNOTATION_DEFAULTS = {"dataset": "protein", "species": "", "taxonomy_id": "", "reference_file": ""}
 
 
 @dataclass(frozen=True)
@@ -43,6 +52,8 @@ class WorkflowPreset:
     plot: dict[str, str]
     acetyl_plot: dict[str, str] = field(default_factory=dict)
     graph_settings: dict[str, dict[str, str]] = field(default_factory=dict)
+    david_settings: dict[str, str] = field(default_factory=dict)
+    annotation_settings: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -58,6 +69,7 @@ class BatchItem:
     external_file_2: str = ""
     enzyme_coverage_file: str = ""
     enzyme_points_file: str = ""
+    enrichment_path: str = ""
 
 
 @dataclass(frozen=True)
@@ -106,6 +118,7 @@ class _StageContext:
     inputs: dict[str, str]
     completed: dict[str, RunResult]
     cancel_event: threading.Event | None
+    david_email: str = ""
 
 
 def _run_preprocess_stage(context: _StageContext) -> RunResult:
@@ -144,6 +157,30 @@ def _run_acetyl_volcano_stage(context: _StageContext) -> RunResult:
     )
 
 
+def _run_david_stage(context: _StageContext) -> RunResult:
+    settings = {**DAVID_DEFAULTS, **context.preset.david_settings}
+    source_key = "gene_annotation_dir" if "gene_annotation" in context.preset.stages else "preprocess_dir" if settings["dataset"] == "protein" else "acetyl_dir"
+    try:
+        ease_threshold = float(settings["ease_threshold"])
+        min_count = int(settings["min_count"])
+    except ValueError as exc:
+        raise PipelineError("DAVID EASE 阈值和最小基因数须填写数字。") from exc
+    return run_david_analysis(
+        context.inputs[source_key], settings["dataset"], settings["direction"],
+        settings["species"], context.david_email,
+        ease_threshold=ease_threshold, min_count=min_count,
+        cancel_event=context.cancel_event,
+        **({"id_type": settings["id_type"]} if settings["id_type"] != "OFFICIAL_GENE_SYMBOL" else {}),
+    )
+
+
+def _run_annotation_stage(context: _StageContext) -> RunResult:
+    settings = {**ANNOTATION_DEFAULTS, **context.preset.annotation_settings}
+    source_key = "preprocess_dir" if settings["dataset"] == "protein" else "acetyl_dir"
+    return run_gene_annotation(context.inputs[source_key], settings["dataset"], settings["species"],
+                               settings["taxonomy_id"], settings["reference_file"], context.cancel_event)
+
+
 # Registration order controls execution order.  A future module only needs a
 # StageSpec and executor; the batch loop below is independent of module code.
 STAGES: dict[str, StageSpec] = {
@@ -162,6 +199,18 @@ STAGES: dict[str, StageSpec] = {
         {"acetyl_dir": lambda result: str(result.run_dir)},
         _run_acetyl_stage,
     ),
+    "gene_annotation": StageSpec(
+        "gene_annotation", "LOC 基因注释", (),
+        {"gene_annotation_dir": lambda result: str(result.run_dir)}, _run_annotation_stage,
+    ),
+    "david_enrichment": StageSpec(
+        "david_enrichment", "DAVID 在线 GO/KEGG 分析", (),
+        {
+            "go_enrichment_path": lambda result: str(result.files["GO Chart"]),
+            "kegg_enrichment_path": lambda result: str(result.files["KEGG Chart"]),
+        },
+        _run_david_stage,
+    ),
     "volcano": StageSpec(
         "volcano", "蛋白组火山图", ("preprocess_dir",), {},
         _run_volcano_stage,
@@ -174,6 +223,20 @@ STAGES: dict[str, StageSpec] = {
 
 
 def _run_catalog_graph(context: _StageContext, key: str) -> RunResult:
+    david_result = context.completed.get("david_enrichment")
+    enrichment_path = context.inputs.get("enrichment_path", "")
+    settings = context.preset.graph_settings.get(key, {}).copy()
+    if key in {"go_bubble", "kegg_bubble"} and "david_enrichment" in context.preset.stages:
+        path_key = "go_enrichment_path" if key == "go_bubble" else "kegg_enrichment_path"
+        enrichment_path = context.inputs.get(path_key, "")
+        if david_result is not None:
+            settings.update({
+                "species": david_result.metrics["species"],
+                "dataset": "蛋白组" if david_result.metrics["dataset"] == "protein" else "乙酰化组",
+                "direction": david_result.metrics["direction"].title(),
+                "background": "DAVID 默认背景",
+                "id_type": david_result.metrics.get("id_type", "OFFICIAL_GENE_SYMBOL"),
+            })
     source = GraphSource(
         protein_dir=context.inputs.get("preprocess_dir", ""),
         acetyl_dir=context.inputs.get("acetyl_dir", ""),
@@ -185,10 +248,25 @@ def _run_catalog_graph(context: _StageContext, key: str) -> RunResult:
             context.inputs.get("external_file", "")
         ),
         external_file_2=context.inputs.get("external_file_2", ""),
+        enrichment_path=enrichment_path,
     )
-    return run_graph(key, source,
-                     context.preset.graph_settings.get(key, {}),
+    return run_graph(key, source, settings,
                      cancel_event=context.cancel_event)
+
+
+def stage_required_inputs(spec: StageSpec, preset: WorkflowPreset) -> tuple[str, ...]:
+    """Resolve source-dependent inputs without changing the saved batch CSV."""
+    if spec.key == "gene_annotation":
+        dataset = {**ANNOTATION_DEFAULTS, **preset.annotation_settings}["dataset"]
+        return ("preprocess_dir",) if dataset == "protein" else ("acetyl_dir",)
+    if spec.key == "david_enrichment":
+        if "gene_annotation" in preset.stages:
+            return ("gene_annotation_dir",)
+        dataset = {**DAVID_DEFAULTS, **preset.david_settings}["dataset"]
+        return ("preprocess_dir",) if dataset == "protein" else ("acetyl_dir",)
+    if spec.key in {"go_bubble", "kegg_bubble"} and "david_enrichment" in preset.stages:
+        return ("go_enrichment_path",) if spec.key == "go_bubble" else ("kegg_enrichment_path",)
+    return spec.required_inputs
 
 
 def _graph_required_inputs(key: str, source_kind: str) -> tuple[str, ...]:
@@ -205,6 +283,7 @@ def _graph_required_inputs(key: str, source_kind: str) -> tuple[str, ...]:
         "site": ("site_dir",),
         "external": ("external_file",),
         "external_pair": ("external_file", "external_file_2"),
+        "enrichment": ("enrichment_path",),
     }[source_kind]
 
 
@@ -222,6 +301,7 @@ for _graph in graph_catalog():
     )
 
 INPUT_LABELS = {
+    "gene_annotation_dir": "已完成的 LOC 基因注释结果目录",
     "protein_file": "蛋白组输入 Excel",
     "preprocess_dir": "已完成的蛋白组前处理结果目录",
     "ace_file": "乙酰化位点 Excel",
@@ -232,11 +312,14 @@ INPUT_LABELS = {
     "external_file_2": "第二份外部输入文件",
     "enzyme_coverage_file": "乙酰化酶家族计数 CSV",
     "enzyme_points_file": "乙酰化酶散点信息 Excel",
+    "enrichment_path": "DAVID 导出表或 GO 表格目录",
+    "go_enrichment_path": "本次 DAVID GO Chart",
+    "kegg_enrichment_path": "本次 DAVID KEGG Chart",
 }
 
 
 def _validate_stage_inputs(context: _StageContext, spec: StageSpec) -> None:
-    for name in spec.required_inputs:
+    for name in stage_required_inputs(spec, context.preset):
         if not context.inputs.get(name, "").strip():
             raise PipelineError(f"该行缺少{INPUT_LABELS.get(name, name)}。")
 
@@ -303,6 +386,45 @@ def _validate_preset(
     acetyl_plot = preset.acetyl_plot or preset.plot
     if "acetyl_volcano" in stages and not acetyl_plot:
         raise PipelineError("乙酰化组火山图需要绘图参数。")
+    if not isinstance(preset.david_settings, dict):
+        raise PipelineError("DAVID 参数格式错误。")
+    unknown_david = set(preset.david_settings) - set(DAVID_DEFAULTS)
+    if unknown_david:
+        raise PipelineError("DAVID 参数包含未知字段：" + "、".join(sorted(unknown_david)))
+    david_settings = {**DAVID_DEFAULTS, **{
+        str(key): str(value).strip() for key, value in preset.david_settings.items()
+    }}
+    if not isinstance(preset.annotation_settings, dict) or set(preset.annotation_settings) - set(ANNOTATION_DEFAULTS):
+        raise PipelineError("基因注释参数格式或字段无效。")
+    annotation_settings = {**ANNOTATION_DEFAULTS, **{str(k): str(v).strip() for k,v in preset.annotation_settings.items()}}
+    if "gene_annotation" in stages:
+        if annotation_settings["dataset"] not in {"protein", "acetyl"}:
+            raise PipelineError("基因注释数据类型须为蛋白组或乙酰化组。")
+        if not annotation_settings["species"] or not annotation_settings["taxonomy_id"].isdigit() or int(annotation_settings["taxonomy_id"]) <= 0:
+            raise PipelineError("基因注释需要填写物种学名和正整数 Taxonomy ID。")
+        if "david_enrichment" in stages:
+            if not david_settings["species"]:
+                david_settings["species"] = annotation_settings["species"]
+            if david_settings["species"].casefold() != annotation_settings["species"].casefold() or david_settings["dataset"] != annotation_settings["dataset"]:
+                raise PipelineError("基因注释与 DAVID 的数据类型、物种必须一致。")
+            if "id_type" not in preset.david_settings:
+                david_settings["id_type"] = "ENTREZ_GENE_ID"
+    if "david_enrichment" in stages:
+        if david_settings["id_type"] not in {"OFFICIAL_GENE_SYMBOL", "ENTREZ_GENE_ID"}:
+            raise PipelineError("DAVID 编号类型无效。")
+        if david_settings["dataset"] not in {"protein", "acetyl"}:
+            raise PipelineError("DAVID 数据类型须为蛋白组或乙酰化组。")
+        if david_settings["direction"] not in {"up", "down"}:
+            raise PipelineError("DAVID 差异方向须为上调或下调。")
+        if not david_settings["species"]:
+            raise PipelineError("请选择本次 DAVID 分析物种。")
+        try:
+            ease_threshold = float(david_settings["ease_threshold"])
+            min_count = int(david_settings["min_count"])
+        except ValueError as exc:
+            raise PipelineError("DAVID EASE 阈值和最小基因数须填写数字。") from exc
+        if not 0 < ease_threshold <= 1 or not 1 <= min_count <= 100000:
+            raise PipelineError("DAVID EASE 阈值须在 (0,1]，最小基因数须在 1–100000。")
     graph_specs = {spec.key: spec for spec in graph_catalog()}
     graph_settings: dict[str, dict[str, str]] = {}
     for graph_key, values in preset.graph_settings.items():
@@ -323,6 +445,8 @@ def _validate_preset(
         plot={str(k): str(v) for k, v in preset.plot.items()},
         acetyl_plot={str(k): str(v) for k, v in acetyl_plot.items()},
         graph_settings=graph_settings,
+        david_settings=david_settings if "david_enrichment" in stages else {},
+        annotation_settings=annotation_settings if "gene_annotation" in stages else {},
     )
 
 
@@ -374,6 +498,8 @@ def load_presets() -> list[WorkflowPreset]:
                 plot=raw["plot"],
                 acetyl_plot=raw.get("acetyl_plot", {}),
                 graph_settings=raw.get("graph_settings", {}),
+                david_settings=raw.get("david_settings", {}),
+                annotation_settings=raw.get("annotation_settings", {}),
             ), legacy_v1=version == 1)
         except (
             OSError, ValueError, TypeError, AttributeError, KeyError, PipelineError
@@ -427,8 +553,16 @@ SUMMARY_FIELDS = (
     "protein_file", "ace_file", "protein_centered_file", "preprocess_dir",
     "acetyl_dir", "site_dir", "external_file", "external_file_2",
     "enzyme_coverage_file", "enzyme_points_file",
+    "enrichment_path",
     *(f"{stage}_run_dir" for stage in STAGES),
 )
+
+
+def _safe_message(value: object, david_email: str) -> str:
+    message = str(value)
+    if david_email:
+        message = re.sub(re.escape(david_email), "[邮箱已隐藏]", message, flags=re.I)
+    return re.sub(r"\b[^\s@]+@[^\s@]+\.[^\s@]+\b", "[邮箱已隐藏]", message)
 
 
 def _summary_row(item: BatchItem, result: BatchItemResult) -> dict[str, str]:
@@ -448,6 +582,7 @@ def _summary_row(item: BatchItem, result: BatchItemResult) -> dict[str, str]:
         "external_file_2": item.external_file_2,
         "enzyme_coverage_file": item.enzyme_coverage_file,
         "enzyme_points_file": item.enzyme_points_file,
+        "enrichment_path": item.enrichment_path,
     }
     for stage in STAGES:
         stage_result = result.stage_results.get(stage)
@@ -460,6 +595,7 @@ def run_batch(
     items: Iterable[BatchItem],
     cancel_event: threading.Event | None = None,
     progress: Callable[[BatchProgress], None] | None = None,
+    david_email: str = "",
 ) -> BatchResult:
     """Run selected modules for each row, retaining every failure in a summary.
 
@@ -514,10 +650,12 @@ def run_batch(
                     for key in ("protein_file", "ace_file", "protein_centered_file",
                                 "preprocess_dir", "acetyl_dir", "site_dir",
                                 "external_file", "external_file_2",
-                                "enzyme_coverage_file", "enzyme_points_file")
+                                "enzyme_coverage_file", "enzyme_points_file",
+                                "enrichment_path")
                 }
                 context = _StageContext(
-                    item, preset, design, inputs, completed, cancel_event
+                    item, preset, design, inputs, completed, cancel_event,
+                    david_email.strip(),
                 )
                 for stage in preset.stages:
                     if cancel_event is not None and cancel_event.is_set():
@@ -525,7 +663,9 @@ def run_batch(
                         failures.append((stage, "批量运行已取消。"))
                         break
                     spec = STAGES[stage]
-                    unavailable = blocked_inputs.intersection(spec.required_inputs)
+                    unavailable = blocked_inputs.intersection(
+                        stage_required_inputs(spec, preset)
+                    )
                     if unavailable:
                         reason = (
                             f"依赖的上游结果未生成（{', '.join(sorted(unavailable))}），"
@@ -548,7 +688,7 @@ def run_batch(
                             for key, accessor in spec.produced_inputs.items()
                         }
                     except Exception as exc:
-                        message = str(exc)
+                        message = _safe_message(exc, david_email)
                         failures.append((stage, message))
                         status = (
                             "cancelled" if cancel_event is not None
@@ -556,7 +696,7 @@ def run_batch(
                         )
                         blocked_inputs.update(spec.produced_inputs)
                         if isinstance(exc, PipelineError) and exc.log:
-                            log_lines.append(exc.log)
+                            log_lines.append(_safe_message(exc.log, david_email))
                         if progress is not None:
                             progress(BatchProgress(index, len(rows), label, stage,
                                                    status, message))

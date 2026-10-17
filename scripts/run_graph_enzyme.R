@@ -43,6 +43,7 @@ main <- function() {
   height <- config_number(settings, "height_in", lower = 2, upper = 30)
   dpi <- config_number(settings, "dpi", lower = 72, upper = 1200,
                        inclusive_lower = TRUE)
+  font_size <- config_font_size(settings)
   code <- c(file.path(project_dir, "R", c("config.R", "runner.R",
                                                 "graph_enzyme.R")), script_file)
   tracked <- c(input, setting_path, code)
@@ -50,7 +51,8 @@ main <- function() {
   if (anyNA(hashes)) stop("Cannot hash enzyme graph input/config/code")
   tab <- if (kind == "coverage") read_enzyme_coverage(input) else
     read_enzyme_points(input, kind)
-  graph <- enzyme_graph(tab, kind, settings[["title"]], up, down, p)
+  graph <- enzyme_graph(tab, kind, settings[["title"]], up, down, p,
+                        font_size)
   assert_module_hashes(tracked, hashes, "Enzyme graph input/config/code")
   root <- if ("runs-dir" %in% names(opts)) opts[["runs-dir"]] else
     file.path(project_dir, "runs")

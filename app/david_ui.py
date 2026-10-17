@@ -1,0 +1,441 @@
+"""Desktop controls for gene-list preparation and online DAVID enrichment."""
+
+from __future__ import annotations
+
+import queue
+import threading
+import tkinter as tk
+import webbrowser
+from pathlib import Path
+from tkinter import filedialog, messagebox, scrolledtext, ttk
+from typing import TYPE_CHECKING, Callable
+
+from app.david_analysis import run_david_analysis
+from app.proteomics import PipelineError, RUNS_DIR, RunResult
+
+if TYPE_CHECKING:
+    from app.main import ProMSApp
+
+
+Runner = Callable[..., RunResult]
+REGISTER_URL = "https://davidbioinformatics.nih.gov/webservice/register.htm"
+DATASETS = {"蛋白组": "protein", "乙酰化组": "acetyl"}
+DIRECTIONS = {"上调": "up", "下调": "down"}
+ID_CHOICES = {"Official Gene Symbol": "OFFICIAL_GENE_SYMBOL", "NCBI GeneID": "ENTREZ_GENE_ID"}
+COMMON_SPECIES = (
+    "Siniperca chuatsi", "Danio rerio", "Homo sapiens", "Mus musculus", "Rattus norvegicus",
+)
+
+
+class DavidPanel(tk.Frame):
+    """Connect a completed preprocessing run to GO/KEGG chart generation."""
+
+    def __init__(
+        self, parent: tk.Widget, app: ProMSApp, runner: Runner | None = None,
+    ) -> None:
+        super().__init__(parent, bg="#f3f6fa")
+        self.app = app
+        self.runner = runner
+        self.dataset_var = tk.StringVar(master=app, value="蛋白组")
+        self.direction_var = tk.StringVar(master=app, value="上调")
+        self.source_var = tk.StringVar(master=app, value=app.preprocess_dir_var.get())
+        self.species_var = tk.StringVar(master=app)
+        self.email_var = tk.StringVar(master=app)
+        self.ease_var = tk.StringVar(master=app, value="1.0")
+        self.count_var = tk.StringVar(master=app, value="2")
+        self.id_type_var = tk.StringVar(master=app, value="Official Gene Symbol")
+        self.status_var = tk.StringVar(
+            master=app, value="选择预处理或基因注释结果，准备基因列表或在线提交 DAVID。"
+        )
+        self.result: RunResult | None = None
+        self.events: queue.Queue[tuple[str, object]] = queue.Queue()
+        self.poll_id: str | None = None
+        self.running_mode = ""
+        self._build()
+
+    def _build(self) -> None:
+        self.grid_columnconfigure(0, minsize=455)
+        self.grid_columnconfigure(1, weight=1)
+        self.grid_rowconfigure(0, weight=1)
+
+        left = ttk.Frame(self)
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, 16))
+        left.grid_columnconfigure(0, weight=1)
+        left.grid_rowconfigure(0, weight=1)
+        canvas = tk.Canvas(left, bg="#f3f6fa", highlightthickness=0)
+        scrollbar = ttk.Scrollbar(left, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=scrollbar.set)
+        canvas.grid(row=0, column=0, sticky="nsew")
+        scrollbar.grid(row=0, column=1, sticky="ns")
+        form = ttk.Frame(canvas)
+        form_id = canvas.create_window((0, 0), window=form, anchor="nw")
+        form.bind(
+            "<Configure>",
+            lambda _event: canvas.configure(scrollregion=canvas.bbox("all")),
+        )
+        canvas.bind(
+            "<Configure>",
+            lambda event: canvas.itemconfigure(form_id, width=event.width),
+        )
+        form.grid_columnconfigure(0, weight=1)
+
+        source_box = ttk.LabelFrame(form, text="1  选择预处理或注释结果", padding=12)
+        source_box.grid(row=0, column=0, sticky="ew")
+        source_box.grid_columnconfigure(0, weight=1)
+        choices = ttk.Frame(source_box)
+        choices.grid(row=0, column=0, sticky="ew")
+        ttk.Label(choices, text="数据类型").pack(side="left", padx=(0, 8))
+        self.dataset_combo = ttk.Combobox(
+            choices, textvariable=self.dataset_var,
+            values=tuple(DATASETS), state="readonly", width=14,
+        )
+        self.dataset_combo.pack(side="left", padx=(0, 20))
+        self.dataset_combo.bind("<<ComboboxSelected>>", self._dataset_changed)
+        ttk.Label(choices, text="差异方向").pack(side="left", padx=(0, 8))
+        self.direction_combo = ttk.Combobox(
+            choices, textvariable=self.direction_var,
+            values=tuple(DIRECTIONS), state="readonly", width=12,
+        )
+        self.direction_combo.pack(side="left")
+        ttk.Label(source_box, text="已完成的预处理或基因注释结果文件夹").grid(
+            row=1, column=0, sticky="w", pady=(12, 4),
+        )
+        path_row = ttk.Frame(source_box)
+        path_row.grid(row=2, column=0, sticky="ew")
+        path_row.grid_columnconfigure(0, weight=1)
+        self.source_entry = ttk.Entry(path_row, textvariable=self.source_var)
+        self.source_entry.grid(row=0, column=0, sticky="ew")
+        self.browse_button = ttk.Button(
+            path_row, text="选择…", command=self._browse_source,
+        )
+        self.browse_button.grid(row=0, column=1, padx=(6, 0))
+        self.current_button = ttk.Button(
+            path_row, text="使用本次结果", command=self._use_current,
+        )
+        self.current_button.grid(row=0, column=2, padx=(6, 0))
+        ttk.Label(
+            source_box,
+            text="从上调或下调表提取所选编号类型；注释结果可使用已核验的 NCBI GeneID。",
+            foreground="#63758d", wraplength=410,
+        ).grid(row=3, column=0, sticky="w", pady=(9, 0))
+
+        david_box = ttk.LabelFrame(form, text="2  DAVID 在线分析", padding=12)
+        david_box.grid(row=1, column=0, sticky="ew", pady=(12, 0))
+        david_box.grid_columnconfigure(1, weight=1)
+        ttk.Label(david_box, text="研究物种").grid(
+            row=0, column=0, sticky="w", padx=(0, 10), pady=5,
+        )
+        self.species_combo = ttk.Combobox(
+            david_box, textvariable=self.species_var,
+            values=COMMON_SPECIES, state="normal",
+        )
+        self.species_combo.grid(row=0, column=1, sticky="ew", pady=5)
+        ttk.Label(
+            david_box, text="可选择常用学名，或填写完整学名；常见物种也支持 Taxonomy ID。",
+            foreground="#63758d", wraplength=410,
+        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 7))
+        ttk.Label(david_box, text="注册邮箱").grid(
+            row=2, column=0, sticky="w", padx=(0, 10), pady=5,
+        )
+        self.email_entry = ttk.Entry(david_box, textvariable=self.email_var)
+        self.email_entry.grid(row=2, column=1, sticky="ew", pady=5)
+        ttk.Label(
+            david_box, text="仅在线提交时需要；此页面不会保存邮箱到设置文件。",
+            foreground="#63758d", wraplength=410,
+        ).grid(row=3, column=0, columnspan=2, sticky="w", pady=(0, 7))
+        ttk.Label(david_box, text="EASE 上限").grid(
+            row=4, column=0, sticky="w", padx=(0, 10), pady=5,
+        )
+        self.ease_entry = ttk.Entry(david_box, textvariable=self.ease_var)
+        self.ease_entry.grid(row=4, column=1, sticky="ew", pady=5)
+        ttk.Label(david_box, text="最少基因数").grid(
+            row=5, column=0, sticky="w", padx=(0, 10), pady=5,
+        )
+        self.count_entry = ttk.Entry(david_box, textvariable=self.count_var)
+        self.count_entry.grid(row=5, column=1, sticky="ew", pady=5)
+        ttk.Label(
+            david_box,
+            text="默认 EASE 上限 1.0 保留 DAVID 返回的全部条目；绘图时再选展示范围。使用 DAVID 默认背景。",
+            foreground="#63758d", wraplength=410,
+        ).grid(row=6, column=0, columnspan=2, sticky="w", pady=(7, 0))
+        ttk.Label(
+            david_box,
+            text="在线接口尚待真实注册账号验证；首次使用请核对物种和结果表。",
+            foreground="#8a5a19", wraplength=410,
+        ).grid(row=7, column=0, columnspan=2, sticky="w", pady=(7, 0))
+        ttk.Button(
+            david_box, text="打开 DAVID Web Service 注册页",
+            command=lambda: webbrowser.open(REGISTER_URL),
+        ).grid(row=8, column=0, columnspan=2, sticky="w", pady=(11, 0))
+        ttk.Label(david_box, text="提交编号类型").grid(row=9, column=0, sticky="w", pady=(10, 0))
+        self.id_type_combo = ttk.Combobox(
+            david_box, textvariable=self.id_type_var, values=tuple(ID_CHOICES), state="readonly",
+        )
+        self.id_type_combo.grid(row=9, column=1, sticky="ew", pady=(10, 0))
+        ttk.Label(david_box, text="LOC 补注结果可选择 NCBI GeneID；仅提交参考已核验的编号。",
+                  foreground="#63758d", wraplength=410).grid(row=10, column=0, columnspan=2, sticky="w", pady=(5, 0))
+
+        actions = ttk.Frame(form)
+        actions.grid(row=2, column=0, sticky="ew", pady=(16, 0))
+        self.prepare_button = ttk.Button(
+            actions, text="先准备基因列表", command=lambda: self._start(True),
+        )
+        self.prepare_button.pack(side="left")
+        self.run_button = ttk.Button(
+            actions, text="在线获取 GO / KEGG", style="Run.TButton",
+            command=lambda: self._start(False),
+        )
+        self.run_button.pack(side="left", padx=(8, 0))
+        self.cancel_button = ttk.Button(
+            actions, text="取消", state="disabled", command=self.request_cancel,
+        )
+        self.cancel_button.pack(side="left", padx=(8, 0))
+        self.progress = ttk.Progressbar(actions, mode="indeterminate", length=90)
+        self.progress.pack(side="left", padx=(10, 0))
+
+        right = ttk.LabelFrame(self, text="运行结果", padding=12)
+        right.grid(row=0, column=1, sticky="nsew")
+        right.grid_columnconfigure(0, weight=1)
+        right.grid_rowconfigure(2, weight=1)
+        ttk.Label(
+            right, textvariable=self.status_var, wraplength=520,
+            foreground="#172b49",
+        ).grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        ttk.Label(
+            right,
+            text="分析完成后可直接打开 GO / KEGG 结果，或进入图形绘制。每次运行独立保存。",
+            foreground="#63758d", wraplength=520,
+        ).grid(row=1, column=0, sticky="ew", pady=(0, 10))
+        self.log_text = scrolledtext.ScrolledText(
+            right, height=12, wrap="word", font=("Consolas", 9),
+            background="white", foreground="#172b49", state="disabled",
+        )
+        self.log_text.grid(row=2, column=0, sticky="nsew")
+        self.file_actions = ttk.Frame(right)
+        self.file_actions.grid(row=3, column=0, sticky="ew", pady=(10, 0))
+        self.graph_actions = ttk.Frame(right)
+        self.graph_actions.grid(row=4, column=0, sticky="ew", pady=(10, 0))
+
+    def _dataset_changed(self, _event: object = None) -> None:
+        self.source_var.set(self._current_source())
+
+    def _current_source(self) -> str:
+        selected = DATASETS.get(self.dataset_var.get())
+        variable = (
+            self.app.preprocess_dir_var if selected == "protein"
+            else self.app.acetyl_preprocess_dir_var
+        )
+        return variable.get().strip()
+
+    def _use_current(self) -> None:
+        current = self._current_source()
+        if current:
+            self.source_var.set(current)
+        else:
+            messagebox.showinfo(
+                "当前没有结果", "请先完成对应的数据预处理，或手动选择结果文件夹。",
+                parent=self.app,
+            )
+
+    def _browse_source(self) -> None:
+        current = self.source_var.get().strip()
+        initial = Path(current).parent if current else RUNS_DIR
+        if not initial.is_dir():
+            initial = Path.home()
+        selected = filedialog.askdirectory(
+            parent=self.app, initialdir=str(initial),
+        )
+        if selected:
+            self.source_var.set(selected)
+
+    def _start(self, prepare_only: bool) -> None:
+        if self.app.running:
+            return
+        source = self.source_var.get().strip()
+        species = self.species_var.get().strip()
+        email = self.email_var.get().strip()
+        if not source:
+            messagebox.showerror(
+                "缺少输入", "请选择已完成的预处理或基因注释结果文件夹。", parent=self.app,
+            )
+            return
+        if not species:
+            messagebox.showerror("缺少物种", "请选择或填写研究物种。", parent=self.app)
+            return
+        if not prepare_only and (not email or "@" not in email):
+            messagebox.showerror(
+                "缺少注册邮箱", "在线分析需要填写已注册的 DAVID Web Service 邮箱。",
+                parent=self.app,
+            )
+            return
+        try:
+            ease = float(self.ease_var.get().strip())
+            count = int(self.count_var.get().strip())
+        except ValueError:
+            messagebox.showerror(
+                "参数错误", "EASE 上限应为数字，最少基因数应为整数。", parent=self.app,
+            )
+            return
+        if not (0 < ease <= 1) or count < 1:
+            messagebox.showerror(
+                "参数错误", "EASE 上限应在 0 到 1 之间，最少基因数至少为 1。",
+                parent=self.app,
+            )
+            return
+        dataset = DATASETS[self.dataset_var.get()]
+        direction = DIRECTIONS[self.direction_var.get()]
+        id_type = ID_CHOICES[self.id_type_var.get()]
+        self.app.running = True
+        self.app.cancel_event = threading.Event()
+        self.running_mode = "prepare" if prepare_only else "online"
+        self._set_running(True)
+        self.status_var.set(
+            "正在准备基因列表…" if prepare_only else
+            "正在提交 DAVID 并获取 GO / KEGG 结果；请保持网络连接。"
+        )
+        self._set_log("正在读取分析结果…\n")
+        threading.Thread(
+            target=self._worker,
+            args=(source, dataset, direction, species, email, ease, count,
+                  self.app.cancel_event, prepare_only, id_type),
+            daemon=True,
+        ).start()
+        self._schedule_poll()
+
+    def _worker(
+        self, source: str, dataset: str, direction: str, species: str,
+        email: str, ease: float, count: int, cancel_event: threading.Event,
+        prepare_only: bool, id_type: str,
+    ) -> None:
+        try:
+            runner = self.runner or run_david_analysis
+            result = runner(
+                source, dataset, direction, species, email,
+                ease_threshold=ease, min_count=count,
+                cancel_event=cancel_event, prepare_only=prepare_only,
+                **({"id_type": id_type} if id_type != "OFFICIAL_GENE_SYMBOL" else {}),
+            )
+        except Exception as exc:
+            self.events.put(("error", exc))
+        else:
+            self.events.put(("complete", result))
+
+    def _set_running(self, running: bool) -> None:
+        state = "disabled" if running else "normal"
+        self.dataset_combo.configure(state="disabled" if running else "readonly")
+        self.direction_combo.configure(state="disabled" if running else "readonly")
+        self.id_type_combo.configure(state="disabled" if running else "readonly")
+        self.species_combo.configure(state=state)
+        for widget in (
+            self.source_entry, self.browse_button, self.current_button,
+            self.email_entry, self.ease_entry, self.count_entry,
+            self.prepare_button, self.run_button,
+        ):
+            widget.configure(state=state)
+        self.cancel_button.configure(state="normal" if running else "disabled")
+        if running:
+            self.progress.start(12)
+        else:
+            self.progress.stop()
+
+    def _schedule_poll(self) -> None:
+        if self.poll_id is None:
+            self.poll_id = self.after(150, self._poll)
+
+    def _poll(self) -> None:
+        self.poll_id = None
+        try:
+            kind, payload = self.events.get_nowait()
+        except queue.Empty:
+            if self.running_mode:
+                self._schedule_poll()
+            return
+        mode = self.running_mode
+        self.running_mode = ""
+        self.app.running = False
+        self._set_running(False)
+        if self.app.close_after_cancel:
+            self.app.destroy()
+            return
+        if kind == "complete" and isinstance(payload, RunResult):
+            self._show_result(payload, mode)
+        else:
+            error = payload
+            self.status_var.set(f"运行失败：{error}")
+            log = error.log if isinstance(error, PipelineError) else ""
+            self._set_log(log or str(error))
+
+    def _show_result(self, result: RunResult, mode: str) -> None:
+        self.result = result
+        if mode == "prepare":
+            self.status_var.set("基因列表已准备完成；填写注册邮箱后可在线获取 GO / KEGG。")
+        else:
+            self.status_var.set(f"DAVID 分析完成：{result.run_dir.name}")
+        self._set_log(result.log + f"\n结果目录：{result.run_dir}\n")
+        for container in (self.file_actions, self.graph_actions):
+            for child in container.winfo_children():
+                child.destroy()
+        ttk.Button(
+            self.file_actions, text="打开结果目录",
+            command=lambda path=result.run_dir: self.app._open_path(path),
+        ).pack(side="left", padx=(0, 7), pady=3)
+        for label, path in result.files.items():
+            ttk.Button(
+                self.file_actions, text=label,
+                command=lambda output=path: self.app._open_path(output),
+            ).pack(side="left", padx=(0, 7), pady=3)
+        for key, label, button_text in (
+            ("go_bubble", "GO Chart", "绘制 GO 图"),
+            ("kegg_bubble", "KEGG Chart", "绘制 KEGG 图"),
+        ):
+            path = result.files.get(label)
+            term_key = "go_terms" if key == "go_bubble" else "kegg_terms"
+            if (
+                path is not None and path.is_file()
+                and int(result.metrics.get(term_key, "0")) > 0
+            ):
+                ttk.Button(
+                    self.graph_actions, text=button_text,
+                    command=lambda module=key, output=path: self._open_graph(module, output),
+                ).pack(side="left", padx=(0, 8), pady=3)
+
+    def _open_graph(self, module_key: str, source: Path) -> None:
+        if not source.is_file():
+            messagebox.showerror(
+                "结果文件不存在", f"找不到结果文件：{source}", parent=self.app,
+            )
+            return
+        self.app._show_page("gallery")
+        panel = self.app.graph_panel
+        if panel is not None:
+            metrics = self.result.metrics if self.result is not None else {}
+            dataset = "乙酰化组" if metrics.get("dataset") == "acetyl" else "蛋白组"
+            direction = "Down" if metrics.get("direction") == "down" else "Up"
+            panel.select_module(
+                module_key, source_values={"enrichment_path": str(source)},
+                parameter_values={
+                    "species": metrics.get("species", ""),
+                    "dataset": dataset,
+                    "direction": direction,
+                    "background": "DAVID 默认背景",
+                    "id_type": metrics.get("id_type", "OFFICIAL_GENE_SYMBOL"),
+                },
+            )
+
+    def _set_log(self, content: str) -> None:
+        self.log_text.configure(state="normal")
+        self.log_text.delete("1.0", "end")
+        self.log_text.insert("end", content)
+        self.log_text.configure(state="disabled")
+
+    def request_cancel(self) -> None:
+        if self.running_mode and not self.app.cancel_event.is_set():
+            self.app.cancel_event.set()
+            self.cancel_button.configure(state="disabled")
+            self.status_var.set("正在取消 DAVID 分析…")
+
+    def destroy(self) -> None:
+        if self.poll_id is not None:
+            self.after_cancel(self.poll_id)
+            self.poll_id = None
+        super().destroy()

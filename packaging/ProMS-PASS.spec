@@ -27,6 +27,13 @@ a = Analysis(
     hiddenimports=[
         "app.graphs", "app.graph_ui", "app.graph_matrix", "app.graph_joint",
         "app.graph_site", "app.graph_external_venn", "app.graph_enzyme",
+        "app.enrichment", "app.enrichment_r", "app.david_analysis", "app.david_ui",
+        "app.gene_annotation", "app.gene_reference", "app.gene_annotation_ui",
+        "app.pca_compute", "app.pca_style", "app.rsd_compute", "app.rsd_style",
+        "app.pearson_compute", "app.pearson_style", "app.preprocess_summary",
+        "app.zoom_preview", "PIL.ImageTk",
+        "matplotlib.backends.backend_agg", "matplotlib.backends.backend_pdf",
+        "matplotlib.backends.backend_svg",
     ],
     hookspath=[],
     hooksconfig={},

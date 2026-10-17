@@ -7,7 +7,7 @@ The catalog holds only user-facing choices; calculations live in their modules.
 from __future__ import annotations
 
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from app.proteomics import CONFIG_DIR, PipelineError, RunResult, read_settings
 
@@ -37,6 +37,7 @@ class GraphSource:
     external_file: str = ""
     external_file_2: str = ""
     site_dir: str = ""
+    enrichment_path: str = ""
 
 
 TOP_N = GraphParameter("top_n", "每侧差异蛋白数量", "25")
@@ -83,13 +84,13 @@ def _joint_style(title: str, width: str, height: str) -> tuple[GraphParameter, .
 
 def catalog() -> tuple[GraphSpec, ...]:
     matrix = (
-        ("pca", "PCA 主成分图", "保留蛋白的六样本矩阵；log2 后按行均值填补，再进行 PCA。",
+        ("pca", "PCA 主成分图", "Python 根据六样本矩阵计算 PCA，并按原精修版样式绘图。",
          "Principal component analysis", "5", "4.3",
-         (GraphParameter("ellipse_level", "椭圆置信水平", "0.85"),)),
-        ("pearson", "Pearson 相关热图", "六样本两两 Pearson 相关系数。",
-         "Pearson correlation", "5", "4.5", ()),
-        ("rsd", "RSD 箱线图", "每组三个重复均为正数时计算标准差 / 均值。",
-         "RSD boxplot", "5", "4.2", ()),
+         (GraphParameter("ellipse_level", "椭圆范围（0.85 为原图大小）", "0.85"),)),
+        ("pearson", "Pearson 相关热图", "Python 计算六样本 Pearson 相关系数并按原分组注释热图绘制。",
+         "Pearson correlation", "3.1496", "2.7559", ()),
+        ("rsd", "RSD 箱线图", "Python 计算每组正值三重复的 RSD，并按原双面板样式绘图。",
+         "RSD boxplot", "4.2", "3.8", ()),
         ("heatmap_six", "差异热图 · 六样本", "差异行上下调各取前 N，逐行标准化。",
          "Differential six-sample heatmap", "22", "6", (TOP_N,)),
         ("heatmap_mean", "差异热图 · 组均值", "差异行上下调各取前 N，展示两组均值。",
@@ -106,12 +107,17 @@ def catalog() -> tuple[GraphSpec, ...]:
             ), category="差异表达",
         ))
         for key, name, description, english, width, height, parameters in matrix:
+            default_title = (
+                f"PCA of {'Proteomics Data' if dataset == 'protein' else 'Acetylproteomics'} — SCRaV vs Con"
+                if key == "pca" else
+                "" if key in ("pearson", "rsd") else
+                f"{'Proteome' if dataset == 'protein' else 'Acetylome'} — {english}"
+            )
             style = (
-                GraphParameter("title", "图标题",
-                               f"{'Proteome' if dataset == 'protein' else 'Acetylome'} — {english}"),
+                GraphParameter("title", "图标题", default_title),
                 GraphParameter("width_in", "宽度（英寸）", width),
                 GraphParameter("height_in", "高度（英寸）", height),
-                GraphParameter("dpi", "PNG 分辨率", "300"),
+                GraphParameter("dpi", "PNG 分辨率", "600" if key == "pearson" else "300"),
             )
             specs.append(GraphSpec(
                 key=f"{dataset}_{key}", label=f"{label} · {name}",
@@ -119,6 +125,42 @@ def catalog() -> tuple[GraphSpec, ...]:
                 parameters=style + parameters, category="样本质量与差异",
             ))
     specs.extend((
+        GraphSpec("go_bubble", "GO 富集气泡图", "enrichment",
+                  "导入 DAVID GO Chart（单个导出表或 BP/CC/MF 文件夹），保存完整结果并使用 R 原版样式绘图。", (
+                      GraphParameter("species", "本次分析物种", ""),
+                      GraphParameter("id_type", "原分析编号类型", "OFFICIAL_GENE_SYMBOL", ("OFFICIAL_GENE_SYMBOL", "ENTREZ_GENE_ID")),
+                      GraphParameter("dataset", "数据类型", "蛋白组", ("蛋白组", "乙酰化组", "联合", "其他")),
+                      GraphParameter("direction", "差异方向", "Up", ("Up", "Down", "All")),
+                      GraphParameter("background", "原分析背景", "DAVID 默认背景",
+                                     ("DAVID 默认背景", "自定义背景", "未知（旧表）")),
+                      GraphParameter("selection_mode", "选图方式", "Benjamini 阈值",
+                                     ("Benjamini 阈值", "每类前 N", "指定通路 ID")),
+                      GraphParameter("benjamini_threshold", "Benjamini 最大值", "0.05"),
+                      GraphParameter("top_n", "每类最多条目", "10"),
+                      GraphParameter("term_ids", "指定通路 ID（逗号分隔）", ""),
+                      GraphParameter("title", "图标题", "GO Enrichment"),
+                      GraphParameter("width_in", "宽度（英寸）", "10.4"),
+                      GraphParameter("height_in", "高度（英寸）", "8"),
+                      GraphParameter("dpi", "PNG 分辨率", "300"),
+                  ), "富集分析"),
+        GraphSpec("kegg_bubble", "KEGG 富集气泡图", "enrichment",
+                  "导入 DAVID KEGG Chart，保存完整结果并使用 R 原版样式绘图。", (
+                      GraphParameter("species", "本次分析物种", ""),
+                      GraphParameter("id_type", "原分析编号类型", "OFFICIAL_GENE_SYMBOL", ("OFFICIAL_GENE_SYMBOL", "ENTREZ_GENE_ID")),
+                      GraphParameter("dataset", "数据类型", "蛋白组", ("蛋白组", "乙酰化组", "联合", "其他")),
+                      GraphParameter("direction", "差异方向", "Up", ("Up", "Down", "All")),
+                      GraphParameter("background", "原分析背景", "DAVID 默认背景",
+                                     ("DAVID 默认背景", "自定义背景", "未知（旧表）")),
+                      GraphParameter("selection_mode", "选图方式", "Benjamini 阈值",
+                                     ("Benjamini 阈值", "每类前 N", "指定通路 ID")),
+                      GraphParameter("benjamini_threshold", "Benjamini 最大值", "0.05"),
+                      GraphParameter("top_n", "每类最多条目", "10"),
+                      GraphParameter("term_ids", "指定通路 ID（逗号分隔）", ""),
+                      GraphParameter("title", "图标题", "KEGG Enrichment"),
+                      GraphParameter("width_in", "宽度（英寸）", "8"),
+                      GraphParameter("height_in", "高度（英寸）", "5"),
+                      GraphParameter("dpi", "PNG 分辨率", "300"),
+                  ), "富集分析"),
         GraphSpec("nine_quadrant", "蛋白 × 乙酰化 · 九象限散点", "protein+acetyl",
                   "按共同基因动态联表，并记录蛋白重复基因的代表行规则。",
                   (UP_FC, DOWN_FC, P_THRESHOLD, LABEL_COUNT) +
@@ -192,7 +234,24 @@ def catalog() -> tuple[GraphSpec, ...]:
                       GraphParameter("dpi", "PNG 分辨率", "300"),
                   ), "乙酰化酶"),
     ))
-    return tuple(specs)
+    # Keep font size in the shared graph catalog so the desktop form and saved
+    # presets expose the same setting for every renderer.  site_count only
+    # prepares data and does not draw a figure.
+    def font_default(key: str) -> str:
+        if key in ("go_bubble", "kegg_bubble"):
+            return "12"
+        if key.endswith(("_pca", "_pearson")):
+            return "8"
+        if key.endswith("_rsd"):
+            return "10"
+        return "11"
+
+    return tuple(
+        replace(spec, parameters=spec.parameters + (
+            GraphParameter("font_size", "字体大小（pt）", font_default(spec.key)),
+        )) if spec.key != "site_count" else spec
+        for spec in specs
+    )
 
 
 def run_graph(spec_key: str, source: GraphSource,
@@ -223,6 +282,10 @@ def run_graph(spec_key: str, source: GraphSource,
         from app.graph_external_venn import run_external_venn
         return run_external_venn(source.external_file, source.external_file_2,
                                  values, cancel_event)
+    if spec_key in {"go_bubble", "kegg_bubble"}:
+        from app.enrichment import run_enrichment_graph
+        return run_enrichment_graph(spec_key.split("_")[0], source.enrichment_path,
+                                    values, cancel_event)
     if spec_key.startswith("enzyme_"):
         from app.graph_enzyme import run_enzyme_graph
         return run_enzyme_graph(spec_key[len("enzyme_"):], source.external_file,

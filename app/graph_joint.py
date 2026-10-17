@@ -43,7 +43,7 @@ DEFAULT_SETTINGS = {
     "p_threshold": "0.05",
     "label_count": "3",
 }
-OPTIONAL_SETTINGS = {"title", "width_in", "height_in", "dpi"}
+OPTIONAL_SETTINGS = {"title", "width_in", "height_in", "dpi", "font_size"}
 
 
 def _md5(path: Path) -> str:
@@ -89,6 +89,13 @@ def _settings(values: dict[str, str]) -> dict[str, str]:
             raise PipelineError("dpi 必须是数字。") from exc
         if dpi != int(dpi) or not 72 <= dpi <= 1200:
             raise PipelineError("dpi 必须是 72 到 1200 的整数。")
+    if "font_size" in values:
+        try:
+            font_size = float(values["font_size"])
+        except ValueError as exc:
+            raise PipelineError("font_size 必须是数字。") from exc
+        if not 6 <= font_size <= 36:
+            raise PipelineError("font_size 必须在 6 到 36 pt 之间。")
     selected.update({key: str(value).strip() for key, value in values.items()
                      if key in OPTIONAL_SETTINGS})
     return selected

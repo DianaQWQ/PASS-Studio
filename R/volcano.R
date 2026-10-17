@@ -32,6 +32,7 @@ read_plot_config <- function(path) {
                                    inclusive_upper = TRUE),
        label_top_each = as.integer(labels),
        font_family = values[["font_family"]],
+       font_size = config_font_size(values),
        legend_position = legend)
 }
 
@@ -97,15 +98,18 @@ make_protein_volcano <- function(result, analysis, preset) {
     ggplot2::scale_color_manual(values = colors, drop = FALSE) +
     ggplot2::labs(title = preset$title, x = "log2(Fold Change)",
                   y = "-log10(P-value)", color = "Group") +
-    ggplot2::theme_bw(base_family = preset$font_family) +
+    ggplot2::theme_bw(base_family = preset$font_family,
+                      base_size = preset$font_size) +
     ggplot2::theme(plot.title = ggplot2::element_text(
-                     hjust = 0.5, size = 14, face = "bold"),
-                   axis.title = ggplot2::element_text(size = 12),
+                     hjust = 0.5, size = 14 * preset$font_size / 11,
+                     face = "bold"),
+                   axis.title = ggplot2::element_text(
+                     size = 12 * preset$font_size / 11),
                    legend.position = preset$legend_position)
   if (nrow(labels)) {
     plot <- plot + ggrepel::geom_text_repel(
       data = labels, ggplot2::aes(label = gene),
-      size = 3, color = "black", box.padding = 0.5,
+      size = 3 * preset$font_size / 11, color = "black", box.padding = 0.5,
       point.padding = 0.3, segment.color = "grey50",
       segment.size = 0.3, max.overlaps = 20, seed = 1)
   }

@@ -25,3 +25,10 @@ config_number <- function(values, key, lower = -Inf, upper = Inf,
   }
   x
 }
+
+# A single control scales text while font_size = 11 keeps existing plot styles.
+config_font_size <- function(values, default = 11) {
+  if (!"font_size" %in% names(values)) return(default)
+  config_number(values, "font_size", lower = 6, upper = 36,
+                inclusive_lower = TRUE)
+}

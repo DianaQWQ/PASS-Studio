@@ -124,6 +124,7 @@ main <- function(args) {
     down_fc = parsed$down_fc,
     p_threshold = parsed$p_threshold,
     label_count = parsed$label_count,
+    font_size = parsed$font_size,
     title = if (nzchar(parsed$title)) parsed$title else "default",
     width_in = result$width, height_in = result$height, dpi = parsed$dpi,
     representative_protein_rule =

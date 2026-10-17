@@ -33,6 +33,7 @@ external_venn_settings <- function(path) {
   result$header_row_a <- row_a
   result$header_row_b <- row_b
   result$dpi <- dpi
+  result$font_size <- config_font_size(values)
   result
 }
 
@@ -45,6 +46,7 @@ draw_external_venn <- function(path, counts, settings, type = "pdf") {
   }
   on.exit(grDevices::dev.off())
   graphics::par(mar = c(2.5, 0.5, 3.2, 0.5))
+  font_scale <- settings$font_size / 11
   graphics::plot.new()
   graphics::plot.window(xlim = c(-1.5, 1.5), ylim = c(-1.5, 1.2), asp = 1)
   graphics::symbols(0.18, 0, circles = 0.95, inches = FALSE,
@@ -53,14 +55,15 @@ draw_external_venn <- function(path, counts, settings, type = "pdf") {
   graphics::symbols(-0.18, 0, circles = 0.95, inches = FALSE,
                     add = TRUE, fg = NA,
                     bg = grDevices::adjustcolor("#4878D1", alpha.f = 0.55))
-  graphics::text(-1.00, 0, counts[["only_a"]], cex = 1.2, font = 2)
-  graphics::text(0, 0, counts[["both"]], cex = 1.2, font = 2)
-  graphics::text(1.00, 0, counts[["only_b"]], cex = 1.2, font = 2)
+  graphics::text(-1.00, 0, counts[["only_a"]], cex = 1.2 * font_scale, font = 2)
+  graphics::text(0, 0, counts[["both"]], cex = 1.2 * font_scale, font = 2)
+  graphics::text(1.00, 0, counts[["only_b"]], cex = 1.2 * font_scale, font = 2)
   graphics::text(-0.9, -1.17,
                  sprintf("%s (n=%d)", settings$label_a, counts[["total_a"]]),
-                 cex = 0.85)
+                 cex = 0.85 * font_scale)
   graphics::text(0.9, -1.17,
                  sprintf("%s (n=%d)", settings$label_b, counts[["total_b"]]),
-                 cex = 0.85)
-  graphics::title(main = settings$title, cex.main = 1.05, font.main = 2)
+                 cex = 0.85 * font_scale)
+  graphics::title(main = settings$title, cex.main = 1.05 * font_scale,
+                  font.main = 2)
 }

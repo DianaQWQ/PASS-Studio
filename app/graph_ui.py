@@ -14,6 +14,7 @@ from tkinter import filedialog, messagebox, scrolledtext, ttk
 from typing import TYPE_CHECKING, Callable, Iterable, Protocol
 
 from app.proteomics import PipelineError, RUNS_DIR, RunResult
+from app.zoom_preview import ZoomImagePreview
 
 if TYPE_CHECKING:
     from app.main import ProMSApp
@@ -44,6 +45,7 @@ SOURCE_FIELDS = {
     "external": ("external_file",),
     "external_pair": ("external_file", "external_file_2"),
     "protein+acetyl": ("protein_dir", "acetyl_dir"),
+    "enrichment": ("enrichment_path",),
 }
 SOURCE_LABELS = {
     "protein_dir": "蛋白组预处理结果目录",
@@ -51,6 +53,7 @@ SOURCE_LABELS = {
     "site_dir": "乙酰化位点数预处理结果目录",
     "external_file": "独立输入文件",
     "external_file_2": "第二份输入文件",
+    "enrichment_path": "DAVID Chart 导出表、在线结果 CSV 或同一组 GO 表格文件夹",
 }
 
 
@@ -92,6 +95,7 @@ class GraphPanel(tk.Frame):
             "site_dir": tk.StringVar(master=app, value=app.site_dir_var.get()),
             "external_file": tk.StringVar(master=app),
             "external_file_2": tk.StringVar(master=app),
+            "enrichment_path": tk.StringVar(master=app),
         }
         self.parameter_vars: dict[str, tk.StringVar] = {}
         self.saved_settings: dict[str, dict[str, str]] = {}
@@ -99,7 +103,6 @@ class GraphPanel(tk.Frame):
         self.active_key = ""
         self.running_key = ""
         self.result: RunResult | None = None
-        self.photo: tk.PhotoImage | None = None
         self.events: queue.Queue[tuple[str, object]] = queue.Queue()
         self.poll_id: str | None = None
         self._build()
@@ -163,7 +166,12 @@ class GraphPanel(tk.Frame):
             ttk.Button(
                 row, text="选择…", command=lambda field=key: self._choose_source(field)
             ).grid(row=1, column=1, padx=(6, 0))
-            if key not in ("external_file", "external_file_2"):
+            if key == "enrichment_path":
+                ttk.Button(
+                    row, text="选择文件夹…",
+                    command=lambda field=key: self._choose_source(field, directory=True),
+                ).grid(row=1, column=2, padx=(6, 0))
+            elif key not in ("external_file", "external_file_2"):
                 ttk.Button(
                     row, text="使用本次结果",
                     command=lambda field=key: self._use_current(field),
@@ -200,9 +208,8 @@ class GraphPanel(tk.Frame):
             right, textvariable=self.status_var, wraplength=550,
             foreground="#172b49",
         ).grid(row=0, column=0, sticky="ew", pady=(0, 8))
-        self.preview = tk.Label(
-            right, text="生成后在此预览 PNG；PDF 和数据文件可从下方打开。",
-            bg="white", fg="#63758d", height=12,
+        self.preview = ZoomImagePreview(
+            right, initial_text="生成后在此预览 PNG；PDF 和数据文件可从下方打开。",
         )
         self.preview.grid(row=1, column=0, sticky="nsew")
         self.file_actions = ttk.Frame(right)
@@ -243,8 +250,9 @@ class GraphPanel(tk.Frame):
 
     def select_module(
         self, key: str, *, source_values: dict[str, str] | None = None,
+        parameter_values: dict[str, str] | None = None,
     ) -> bool:
-        """Select a graph by its stable key, optionally filling its input fields."""
+        """Select a graph and optionally fill its source and settings."""
         spec = next((item for item in self.modules.values() if item.key == key), None)
         if spec is None:
             self.status_var.set(f"图形模块尚未接入：{key}")
@@ -256,6 +264,12 @@ class GraphPanel(tk.Frame):
                 self.source_vars[field].set(value)
         self.module_var.set(spec.label)
         self._select_module()
+        if parameter_values:
+            for name, value in parameter_values.items():
+                if name not in self.parameter_vars:
+                    raise KeyError(f"未知图形参数：{name}")
+                self.parameter_vars[name].set(value)
+            self._remember_settings()
         return True
 
     def _remember_settings(self) -> None:
@@ -313,12 +327,12 @@ class GraphPanel(tk.Frame):
                 self.settings_box, text="此图形使用内置参数。", foreground="#63758d",
             ).grid(row=0, column=0, sticky="w")
 
-    def _choose_source(self, field: str) -> None:
+    def _choose_source(self, field: str, *, directory: bool = False) -> None:
         current = self.source_vars[field].get().strip()
         initial = Path(current).parent if current else Path.home()
         if not initial.is_dir():
             initial = Path.home()
-        if field in ("external_file", "external_file_2"):
+        if field in ("external_file", "external_file_2", "enrichment_path") and not directory:
             chosen = filedialog.askopenfilename(
                 parent=self.app, initialdir=str(initial),
                 filetypes=[
@@ -451,20 +465,12 @@ class GraphPanel(tk.Frame):
         png = next((path for path in result.files.values()
                     if path.suffix.lower() == ".png"), None)
         if png is None:
-            self.photo = None
-            self.preview.configure(image="", text="已生成结果，请在下方打开文件。")
+            self.preview.clear("已生成结果，请在下方打开文件。")
             return
         try:
-            original = tk.PhotoImage(file=str(png))
-            width = max(100, self.preview.winfo_width() - 20)
-            height = max(100, self.preview.winfo_height() - 20)
-            factor = max(1, (original.width() + width - 1) // width,
-                         (original.height() + height - 1) // height)
-            self.photo = original.subsample(factor) if factor > 1 else original
-            self.preview.configure(image=self.photo, text="")
-        except tk.TclError as exc:
-            self.photo = None
-            self.preview.configure(image="", text=f"PNG 预览失败：{exc}")
+            self.preview.set_image(png)
+        except (OSError, ValueError, tk.TclError) as exc:
+            self.preview.clear(f"PNG 预览失败：{exc}")
 
     def _set_log(self, content: str) -> None:
         self.log_text.configure(state="normal")

@@ -14,14 +14,16 @@ graph_joint_settings <- function(settings) {
     up_fc = number("up_fc", 1.5),
     down_fc = number("down_fc", 0.667),
     p_threshold = number("p_threshold", 0.05),
-    label_count = number("label_count", 3)
+    label_count = number("label_count", 3),
+    font_size = number("font_size", 11)
   )
   if (out$up_fc <= 1 || out$down_fc <= 0 || out$down_fc >= 1 ||
       out$p_threshold <= 0 || out$p_threshold >= 1 ||
       out$label_count < 0 || out$label_count > 10 ||
-      out$label_count != floor(out$label_count)) {
+      out$label_count != floor(out$label_count) ||
+      out$font_size < 6 || out$font_size > 36) {
     stop("Graph thresholds must satisfy up_fc > 1, 0 < down_fc < 1, ",
-         "0 < p_threshold < 1, and label_count in 0..10")
+         "0 < p_threshold < 1, label_count in 0..10 and font_size in 6..36")
   }
   out$title <- if ("title" %in% names(settings)) settings[["title"]] else ""
   out$width_in <- if ("width_in" %in% names(settings))
@@ -35,6 +37,10 @@ graph_joint_settings <- function(settings) {
     stop("Invalid joint graph size or DPI")
   }
   out
+}
+
+graph_joint_font_size <- function(settings) {
+  if (is.null(settings$font_size)) 11 else settings$font_size
 }
 
 graph_joint_keys <- function(values) {
@@ -145,7 +151,7 @@ graph_joint_summary <- function(values) {
              stringsAsFactors = FALSE)
 }
 
-graph_joint_venn_plot <- function(counts, title) {
+graph_joint_venn_plot <- function(counts, title, font_size = 11) {
   if (!all(c("panel", "pro_total", "ace_total", "overlap") %in% names(counts))) {
     stop("Incomplete Venn count table")
   }
@@ -206,26 +212,30 @@ graph_joint_venn_plot <- function(counts, title) {
     ggplot2::geom_text(
       data = numbers,
       ggplot2::aes(x = x, y = y, label = label),
-      size = 4.8, colour = "#202020") +
+      size = 4.8 * font_size / 11, colour = "#202020") +
     ggplot2::geom_text(
       data = labels,
       ggplot2::aes(x = x, y = y, label = label),
-      size = 3.4, lineheight = 0.95, colour = "#333333") +
+      size = 3.4 * font_size / 11, lineheight = 0.95,
+      colour = "#333333") +
     ggplot2::facet_wrap(~panel, nrow = 1) +
     ggplot2::scale_fill_manual(
       values = c(Proteomics = "#4B78CA", Acetylomics = "#E36F73")) +
     ggplot2::coord_fixed(xlim = c(-1.65, 1.65), ylim = c(-1.25, 1.05),
                          clip = "off") +
     ggplot2::labs(title = title) +
-    ggplot2::theme_void(base_family = "Arial") +
+    ggplot2::theme_void(base_family = "Arial", base_size = font_size) +
     ggplot2::theme(
-      plot.title = ggplot2::element_text(hjust = 0.5, face = "bold", size = 16),
-      strip.text = ggplot2::element_text(face = "bold", size = 12),
+      plot.title = ggplot2::element_text(hjust = 0.5, face = "bold",
+                                         size = 16 * font_size / 11),
+      strip.text = ggplot2::element_text(face = "bold",
+                                         size = 12 * font_size / 11),
       legend.position = "none",
       plot.margin = ggplot2::margin(18, 18, 14, 18))
 }
 
 graph_joint_nine_quadrant <- function(shared, settings) {
+  font_size <- graph_joint_font_size(settings)
   data <- shared$joint
   usable <- is.finite(data$pro_fc) & data$pro_fc > 0 &
     is.finite(data$ace_fc) & data$ace_fc > 0
@@ -291,20 +301,23 @@ graph_joint_nine_quadrant <- function(shared, settings) {
                          r, nrow(data)),
       x = "log2(acetylation corrected FC)",
       y = "log2(protein FC)", colour = "Protein_Acetyl") +
-    ggplot2::theme_bw(base_family = "Arial", base_size = 10) +
+    ggplot2::theme_bw(base_family = "Arial",
+                      base_size = 10 * font_size / 11) +
     ggplot2::theme(panel.grid.minor = ggplot2::element_blank(),
                    plot.title = ggplot2::element_text(face = "bold"))
   if (any(nzchar(data$label))) {
     if (requireNamespace("ggrepel", quietly = TRUE)) {
       plot <- plot + ggrepel::geom_text_repel(
         data = data[nzchar(data$label), , drop = FALSE],
-        ggplot2::aes(label = label), size = 2.6, colour = "#263238",
+        ggplot2::aes(label = label), size = 2.6 * font_size / 11,
+        colour = "#263238",
         max.overlaps = Inf, box.padding = 0.3, seed = 17,
         show.legend = FALSE)
     } else {
       plot <- plot + ggplot2::geom_text(
         data = data[nzchar(data$label), , drop = FALSE],
-        ggplot2::aes(label = label), size = 2.6, colour = "#263238",
+        ggplot2::aes(label = label), size = 2.6 * font_size / 11,
+        colour = "#263238",
         vjust = -0.5, check_overlap = TRUE, show.legend = FALSE)
     }
   }
@@ -318,7 +331,7 @@ graph_joint_nine_quadrant <- function(shared, settings) {
        plot = plot, width = 8.5, height = 7.5)
 }
 
-graph_joint_gene_venn <- function(inputs) {
+graph_joint_gene_venn <- function(inputs, settings) {
   pro <- graph_joint_unique(inputs$pro_centered[["Gene name"]])
   ace <- graph_joint_unique(inputs$ace_all[["Gene name"]])
   genes <- sort(union(pro, ace))
@@ -338,7 +351,8 @@ graph_joint_gene_venn <- function(inputs) {
               acetylomics_only = counts$ace_total - counts$overlap)
   list(data = data, summary = graph_joint_summary(values),
        plot = graph_joint_venn_plot(counts,
-                 "Proteomics vs Acetylomics: identified genes"),
+                 "Proteomics vs Acetylomics: identified genes",
+                 graph_joint_font_size(settings)),
        width = 6.8, height = 5.0)
 }
 
@@ -371,7 +385,8 @@ graph_joint_ace_raw <- function(acetyl_dir) {
   raw
 }
 
-graph_joint_composition <- function(inputs, acetyl_dir) {
+graph_joint_composition <- function(inputs, acetyl_dir, settings) {
+  font_size <- graph_joint_font_size(settings)
   pro <- inputs$pro_centered
   ace <- inputs$ace_all
   ace_raw <- graph_joint_ace_raw(acetyl_dir)
@@ -396,13 +411,13 @@ graph_joint_composition <- function(inputs, acetyl_dir) {
                       width = 0.68) +
     ggplot2::geom_text(ggplot2::aes(label = format(count, big.mark = ",")),
                        position = ggplot2::position_dodge(width = 0.75),
-                       vjust = -0.3, size = 3.7) +
+                       vjust = -0.3, size = 3.7 * font_size / 11) +
     ggplot2::scale_fill_manual(values = c(
       Proteomics = "#78A6D6", Acetylomics = "#E9696B")) +
     ggplot2::scale_y_continuous(expand = ggplot2::expansion(mult = c(0, 0.15))) +
     ggplot2::labs(title = "Proteomics vs Acetylomics: dataset composition",
                   x = NULL, y = "Count", fill = NULL) +
-    ggplot2::theme_classic(base_family = "Arial", base_size = 11) +
+    ggplot2::theme_classic(base_family = "Arial", base_size = font_size) +
     ggplot2::theme(plot.title = ggplot2::element_text(
       hjust = 0.5, face = "bold"), legend.position = "top")
   values <- stats::setNames(data$count,
@@ -446,6 +461,7 @@ graph_joint_de_sets <- function(shared, settings) {
 }
 
 graph_joint_de_bar <- function(shared, settings) {
+  font_size <- graph_joint_font_size(settings)
   sets <- graph_joint_de_sets(shared, settings)
   data <- data.frame(
     omics = rep(c("Proteomics", "Acetylomics (corrected)"), each = 2L),
@@ -463,14 +479,16 @@ graph_joint_de_bar <- function(shared, settings) {
                       width = 0.66) +
     ggplot2::geom_text(ggplot2::aes(label = count),
                        position = ggplot2::position_dodge(width = 0.76),
-                       vjust = -0.25, size = 5, fontface = "bold",
+                       vjust = -0.25, size = 5 * font_size / 11,
+                       fontface = "bold",
                        colour = "#4B5A52") +
     ggplot2::scale_y_continuous(expand = ggplot2::expansion(mult = c(0, 0.12))) +
     ggplot2::scale_fill_manual(values = c(
       "Up-regulated" = "#8FBFA4", "Down-regulated" = "#C9E1CF")) +
     ggplot2::labs(title = "Differential genes", x = NULL,
                   y = "Number of genes", fill = NULL) +
-    ggplot2::theme_classic(base_family = "Arial", base_size = 13) +
+    ggplot2::theme_classic(base_family = "Arial",
+                           base_size = 13 * font_size / 11) +
     ggplot2::theme(plot.title = ggplot2::element_text(
       hjust = 0.5, face = "bold"), legend.position = "top")
   values <- c(protein_up = length(sets$pro_up),
@@ -524,7 +542,8 @@ graph_joint_de_venn <- function(shared, settings) {
       counts$overlap[[1L]] - counts$overlap[[2L]])
   list(data = data, summary = graph_joint_summary(values),
        plot = graph_joint_venn_plot(
-         counts, "Proteomics vs Acetylomics: DE gene overlap"),
+         counts, "Proteomics vs Acetylomics: DE gene overlap",
+         graph_joint_font_size(settings)),
        width = 15.0, height = 5.2)
 }
 
@@ -532,10 +551,10 @@ graph_joint_build <- function(kind, protein_dir, acetyl_dir, settings) {
   inputs <- graph_joint_read(protein_dir, acetyl_dir)
   parsed <- graph_joint_settings(settings)
   if (identical(kind, "gene_venn")) {
-    return(graph_joint_gene_venn(inputs))
+    return(graph_joint_gene_venn(inputs, parsed))
   }
   if (identical(kind, "composition")) {
-    return(graph_joint_composition(inputs, acetyl_dir))
+    return(graph_joint_composition(inputs, acetyl_dir, parsed))
   }
   shared <- graph_joint_shared(inputs, parsed)
   if (identical(kind, "nine_quadrant")) {

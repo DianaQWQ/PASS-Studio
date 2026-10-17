@@ -10,4 +10,5 @@ point_size,1.2
 point_alpha,0.7
 label_top_each,5
 font_family,
+font_size,11
 legend_position,right

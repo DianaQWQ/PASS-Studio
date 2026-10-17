@@ -1,5 +1,7 @@
 # ProMS PASS
 
+**LOC 基因注释**可承接蛋白组或乙酰化组预处理结果，也可读取独立差异 Excel；按实际物种下载公开参考并在本地匹配，保留原列，追加现行名称、NCBI GeneID、证据状态和功能描述。无法确认名称的 LOC 保留编号；后续 DAVID 可选择已核验 GeneID。支持预设组合，详见 [LOC 基因注释](docs/gene-annotation.md)。
+
 面向蛋白质组、乙酰化组和乙酰化位点分析的可扩展批量出图项目。
 
 ## 当前状态
@@ -8,17 +10,29 @@
 
 **乙酰化组预处理**读取 `ace.xlsx` 和蛋白组 `pro_centered.xlsx`，按基因汇总位点、匹配丰度最高的蛋白异构体、计算矫正值和差异结果。每次运行新建 `runs/acetyl-*`；输出的 FC、P 值是 Excel 数值或空值，并分别记录乙酰化来源 accession 与实际用于矫正的蛋白 accession。**乙酰化组火山图**也在「图形绘制」页面选择，从已完成的乙酰化组预处理结果独立绘图，使用其原始 P 值和固定差异阈值；调整样式不重新计算矫正数据。该预处理流程按提供的 2026-10-14 修正版脚本迁移；核对数据与结果见 docs/validation.md。
 
-「图形绘制」统一列出 23 个图形与统计模块：原有的蛋白组、乙酰化组火山图；两组各自的 PCA、Pearson 相关热图、RSD 箱线图、六样本差异热图、组均值差异热图；两组联合九象限图、基因 Venn、数据组成柱图、差异上下调柱图、差异基因 Venn；乙酰化位点数量统计与火山图；两份外部鉴定表的蛋白 Venn；乙酰化酶家族覆盖柱图及两种表达散点图。选择模块后再填写它需要的结果目录或外部文件，设置参数并运行。模块输入、计算口径与文件清单见 [图形模块说明](docs/graph-modules.md)。本轮不包含 GO/KEGG，以及用户指定先跳过的实验设计图、Figure 拼版、PDB 模型和代谢通路图。
+「图形绘制」统一列出 25 个图形与统计模块：原有的蛋白组、乙酰化组火山图；两组各自的 PCA、Pearson 相关热图、RSD 箱线图、六样本差异热图、组均值差异热图；两组联合九象限图、基因 Venn、数据组成柱图、差异上下调柱图、差异基因 Venn；乙酰化位点数量统计与火山图；两份外部鉴定表的蛋白 Venn；乙酰化酶家族覆盖柱图及两种表达散点图；DAVID GO/KEGG 富集气泡图。选择模块后再填写它需要的结果目录或外部文件，设置参数并运行。模块输入、计算口径与文件清单见 [图形模块说明](docs/graph-modules.md)。侧栏新增“DAVID 富集分析”：从预处理结果准备基因列表，可用已注册的机构邮箱在线获取 GO/KEGG Chart 并进入绘图。在线接口已通过模拟服务测试，真实账号联调仍待完成。实验设计图、Figure 拼版、PDB 模型和代谢通路图按用户要求先跳过。
 
-上述模块均可加入「预设批处理」并对多组输入逐条运行。组合时先运行蛋白组和乙酰化组预处理，再进入各自和联合绘图；蛋白组中心化结果会自动传给乙酰化组预处理。config/plot-starter.csv 是原有火山图的起始预设，后续可以继续调整论文风格。
+上述模块均可加入「预设批处理」并对多组输入逐条运行。组合时先运行蛋白组和乙酰化组预处理，再选择 DAVID 富集分析与各自、联合绘图；蛋白组中心化结果会自动传给乙酰化组预处理，DAVID 生成的 GO/KEGG Chart 自动传给对应绘图模块。DAVID 注册邮箱只在本次运行时填写，不写入预设。每个预设目前选择一类数据的一个差异方向。config/plot-starter.csv 是原有火山图的起始预设，后续可以继续调整论文风格。
+
+两组 PCA 的输入筛选、主成分计算和成图均由 Python 完成。图像采用 `figure/PCA/redraw_pca.py` 精修版的颜色、字体、填充椭圆和散点样式，输出 PNG/PDF/SVG，并保留本次得分 CSV；新运行不生成 R 版 PCA 图，也不覆盖原始文件或已有运行结果。详见 [图形模块说明](docs/graph-modules.md)。
+
+两组 RSD 的逐行计算和箱线图也由 Python 完成。默认复刻 `figure/box plots` 中无标题的双面板参考图：蓝色 SCRaV、红色 Con、样本数与四分位数标注；每次独立生成一套 PNG/PDF/SVG、逐行 RSD CSV 和来源校验记录。原始参考脚本及图片保持只读。
+
+两组 Pearson 相关系数及热图由 Python 计算和绘制。默认依照 `figure/pearson hot/pearson_heatmap.R` 的 8×7 cm、600 DPI 无标题参考图，保留分组色条、格内相关系数与色标；每次生成独立 PNG/PDF/SVG、36 行成对相关数据和来源校验记录。原始参考文件只读。
+
+GO 和 KEGG 气泡图统一使用 R/ggplot2，复用原 GO/KEGG R 代码的样式，输出 PNG/PDF/SVG。Python 继续负责 DAVID Chart 的只读解析和条目筛选，默认 `Benjamini ≤ 0.05`、每类最多 10 项。手工导入的单个 Chart、GO 的 BP/CC/MF 文件夹、在线结果与预设批处理共用同一 R 成图流程；新版 Chart 的 `Full Term` 列用于保留条目 ID。界面保留标题、图幅、DPI 与字号设置，GO/KEGG 基准字号默认 12 pt，可调 4–36 pt。2026-10-17 实测 DAVID 邮箱认证仍超时，真实在线富集未验证；已有 Chart 的导入绘图无需在线认证。
+
+两种预处理完成后，结果页会显示 Python 上下调柱状图：上调红色、下调蓝色，可在预处理页面设置字体大小。统计量直接读取已完成预处理的运行记录，图像和 CSV 保存到新的 `runs/summary-bar-*` 目录；预处理表和原始输入保持不变。「图形绘制」中每种出图模块都有“字体大小（pt）”设置，修改后重新出图即可，不必重新预处理。预处理页不再提供旧版直接绘制火山图的按钮，火山图与其他图统一从「图形绘制」选择。
+
+图形完成后，可在预览区使用放大、缩小和适合窗口按钮，也可用鼠标滚轮缩放、按住鼠标拖动画面；预处理结果页的上下调柱图支持相同操作。缩放只影响界面预览，导出的图像保持原尺寸。
 
 ## 运行打包版（Windows）
 
-打包完成后，双击 [dist/ProMS PASS/ProMS PASS.exe](dist/ProMS%20PASS/ProMS%20PASS.exe) 打开桌面界面。它是便携的**单目录程序**：复制或移动时须保留整个 dist/ProMS PASS/ 文件夹，不能只取出 EXE。随包的 _internal/ 包含 Python 运行环境、R 运行环境、所需 R 包、分析脚本和默认配置；运行打包版不需要另外安装 Python 或 R。请将整个文件夹放在有写入权限的位置。
+便携版请双击交付目录 `dist/ProMS PASS/ProMS PASS.exe` 打开桌面界面，具体交付目录以本次任务提供的链接为准。它是便携的**单目录程序**：复制或移动时须保留整个 `ProMS PASS` 文件夹，不能只取出 EXE。随包的 `_internal/` 包含 Python 运行环境、R 运行环境、所需 R 包、分析脚本和默认配置；运行打包版不需要另外安装 Python 或 R。请将整个文件夹放在有写入权限的位置。
 
-交付用压缩包为 dist/ProMS-PASS-portable.zip，解压后双击文件夹内的 EXE。需要重新生成压缩包时运行 `python packaging/make_portable_zip.py`；压缩包不包含本机的 runs/ 结果和 logs/ 诊断文件。
+交付压缩包为本次交付目录中的 `ProMS-PASS-portable.zip`，解压后双击文件夹内的 EXE；压缩包不包含本机的 `runs/` 结果和 `logs/` 诊断文件。项目自带的 `python packaging/make_portable_zip.py` 针对项目默认 `dist/ProMS PASS` 路径，适用于按 `packaging/build.ps1` 进行常规重打包。
 
-在「数据预处理 → 蛋白组预处理」中选取蛋白组 .xlsx，保留默认样本设计或选择自己的 .csv，调整分析阈值后运行。完成后进入「图形绘制」，选择「蛋白组火山图」并使用本次结果，或选择已有的 `preprocess-*` 文件夹。每次处理生成独立的 `runs/preprocess-*`，每次绘图生成独立的 `runs/volcano-*`。改 FC/P 阈值需要重新前处理，改标题、颜色、尺寸等只需重新绘图。界面提供结果文件入口、运行日志、图形预览和取消按钮。若启动失败，可查看 EXE 同级 `logs/startup-*.txt`。
+在「数据预处理 → 蛋白组预处理」中选取蛋白组 .xlsx，保留默认样本设计或选择自己的 .csv，调整分析阈值后运行。完成后从侧栏进入「图形绘制」，选择「蛋白组火山图」并使用本次结果，或选择已有的 `preprocess-*` 文件夹。每次处理生成独立的 `runs/preprocess-*`，每次绘图生成独立的 `runs/volcano-*`。改 FC/P 阈值需要重新前处理，改标题、颜色、尺寸等只需重新绘图。界面提供结果文件入口、运行日志、图形预览和取消按钮。若启动失败，可查看 EXE 同级 `logs/startup-*.txt`。
 
 在「数据预处理 → 乙酰化组预处理」选择乙酰化原始表和蛋白组中心化表，运行后得到 `ace_pro_merged.xlsx` 与 `acetyl_results.csv`。可在「图形绘制」选择「乙酰化组火山图」并使用本次结果，或选择已有的 `acetyl-*` 文件夹重新调整图形样式。蛋白组和乙酰化组各有独立的火山图参数。
 
@@ -26,7 +40,7 @@
 
 ## 从源码运行与重新打包
 
-在项目根目录双击 [Start-ProMS-PASS.cmd](Start-ProMS-PASS.cmd) 是源码运行方式，需要 Python 3（含 Tkinter）以及 R、readxl、writexl、ggplot2、ggrepel、pheatmap、gtable。项目 .Rlib/ 中的 writexl 不纳入 Git；源码入口会将该目录加入 R 包搜索路径。
+在项目根目录双击 [Start-ProMS-PASS.cmd](Start-ProMS-PASS.cmd) 是源码运行方式，需要 Python 3（含 Tkinter、Pillow、NumPy、openpyxl、Matplotlib）以及 R、readxl、writexl、ggplot2、ggrepel、pheatmap、gtable。项目 .Rlib/ 中的 writexl 不纳入 Git；源码入口会将该目录加入 R 包搜索路径。
 
 重新构建 Windows 便携包时，构建机需要 Python 3、已安装且包含上述 R 包的 64 位 R，以及项目 .Rlib/ 中的 writexl。在 PowerShell 中执行：
 

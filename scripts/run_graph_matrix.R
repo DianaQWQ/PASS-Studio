@@ -10,7 +10,7 @@ project_dir <- normalizePath(file.path(dirname(script_file), ".."),
                              winslash = "/", mustWork = TRUE)
 project_lib <- file.path(project_dir, ".Rlib")
 if (dir.exists(project_lib)) .libPaths(c(project_lib, .libPaths()))
-for (package in c("readxl", "ggplot2", "ggrepel", "pheatmap", "gtable")) {
+for (package in c("readxl", "pheatmap", "gtable")) {
   if (!requireNamespace(package, quietly = TRUE)) {
     stop("Missing R package: ", package)
   }
@@ -24,7 +24,7 @@ source(file.path(project_dir, "R", "graph_matrix.R"), encoding = "UTF-8")
 main <- function() {
   usage <- paste(
     "Usage: Rscript scripts/run_graph_matrix.R",
-    "--kind pca|pearson|rsd|heatmap_six|heatmap_mean",
+    "--kind heatmap_six|heatmap_mean",
     "--dataset protein|acetyl --source-dir completed-preprocess-run",
     "--settings settings.csv [--runs-dir runs]")
   options <- parse_module_args(commandArgs(trailingOnly = TRUE),
@@ -81,6 +81,7 @@ main <- function() {
     source_sample_columns = paste(source_run$intensity, collapse = "|"),
     plot_sample_columns = paste(source_run$normalized, collapse = "|"),
     settings_md5 = settings_hash,
+    font_size = settings$font_size,
     config_code_md5 = unname(tools::md5sum(code_files[[1L]])),
     proteomics_code_md5 = unname(tools::md5sum(code_files[[2L]])),
     runner_code_md5 = unname(tools::md5sum(code_files[[3L]])),
@@ -89,7 +90,6 @@ main <- function() {
     script_code_md5 = unname(tools::md5sum(code_files[[6L]])),
     r_version = as.character(getRversion()),
     readxl_version = module_package_version("readxl"),
-    ggplot2_version = module_package_version("ggplot2"),
     pheatmap_version = module_package_version("pheatmap"),
     settings_copy_md5 = output_hashes[[1L]],
     plot_data_md5 = output_hashes[[2L]],

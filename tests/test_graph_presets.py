@@ -10,10 +10,22 @@ from unittest.mock import patch
 
 from app import presets
 from app.graphs import catalog
+from app.graph_joint import _settings as joint_settings
+from app.graph_matrix import run_matrix_graph
 from app.proteomics import RunResult
 
 
 class GraphPresetTests(unittest.TestCase):
+    def test_font_size_reaches_joint_and_matrix_bridges(self) -> None:
+        self.assertEqual(joint_settings({"font_size": "18"})["font_size"], "18")
+        with self.assertRaisesRegex(Exception, "font_size"):
+            joint_settings({"font_size": "37"})
+        with (patch("app.graph_matrix.load_preprocess_result") as loader,
+              patch("app.graph_matrix._run_python_pca") as renderer):
+            run_matrix_graph("pca", "source", "protein", {"font_size": "14"})
+            renderer.assert_called_once()
+            self.assertEqual(renderer.call_args.args[2]["font_size"], "14")
+
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory(prefix="proms-graph-preset-")
         self.addCleanup(self.temp.cleanup)

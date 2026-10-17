@@ -1,6 +1,6 @@
 # Matrix-derived figures. All calculations use verified preprocessing outputs.
 
-gm_kinds <- c("pca", "pearson", "rsd", "heatmap_six", "heatmap_mean")
+gm_kinds <- c("heatmap_six", "heatmap_mean")
 gm_datasets <- c("protein", "acetyl")
 
 gm_numeric <- function(df, columns, nonnegative = FALSE) {
@@ -46,9 +46,8 @@ gm_read_source <- function(dataset, source_dir, kind) {
         !all(design$group %in% c(case, control))) {
       stop("Matrix figures require three case and three control protein samples")
     }
-    workbook <- file.path(source_dir, if (kind %in% c("pca", "pearson", "rsd"))
-      "pro_centered.xlsx" else "pro_DE.xlsx")
-    sheet <- if (kind %in% c("pca", "pearson", "rsd")) "Normalized_FC_Pval" else "All"
+    workbook <- file.path(source_dir, "pro_DE.xlsx")
+    sheet <- "All"
     samples <- sub("^LFQ intensity[[:space:]]+", "", design$column,
                    ignore.case = TRUE)
     intensity <- design$column
@@ -63,7 +62,7 @@ gm_read_source <- function(dataset, source_dir, kind) {
   } else {
     checked <- read_acetyl_plot_source(source_dir)
     workbook <- file.path(source_dir, "ace_pro_merged.xlsx")
-    sheet <- if (kind == "pca") "All_Filtered" else "Merged_Data"
+    sheet <- "Merged_Data"
     samples <- c("SCRaV_1", "SCRaV_2", "SCRaV_3", "Con_1", "Con_2", "Con_3")
     groups <- c(rep("SCRaV", 3L), rep("Con", 3L))
     case <- "SCRaV"
@@ -99,21 +98,21 @@ gm_read_source <- function(dataset, source_dir, kind) {
 }
 
 gm_read_settings <- function(path, kind, dataset) {
+  if (!kind %in% gm_kinds) stop("Unsupported matrix graph kind")
   raw <- utils::read.csv(path, check.names = FALSE,
                          stringsAsFactors = FALSE, fileEncoding = "UTF-8-BOM",
                          na.strings = character())
   if (!identical(names(raw), c("key", "value")) || anyDuplicated(raw$key) ||
       any(!nzchar(raw$key))) stop("Matrix settings need unique key,value rows")
-  allowed <- c("title", "top_n", "dpi", "width_in", "height_in", "ellipse_level")
+  allowed <- c("title", "top_n", "dpi", "width_in", "height_in",
+               "font_size")
   if (length(setdiff(raw$key, allowed))) {
     stop("Unknown matrix settings: ", paste(setdiff(raw$key, allowed), collapse = ", "))
   }
   values <- stats::setNames(raw$value, raw$key)
-  labels <- c(pca = "PCA", pearson = "Pearson correlation", rsd = "RSD",
-              heatmap_six = "Differential six-sample heatmap",
+  labels <- c(heatmap_six = "Differential six-sample heatmap",
               heatmap_mean = "Differential group-mean heatmap")
   defaults <- switch(kind,
-    pca = c(5, 4.3), pearson = c(5, 4.5), rsd = c(5, 4.2),
     heatmap_six = c(22, 6), heatmap_mean = c(22, 6.5))
   number <- function(key, default, lower, upper, integer = FALSE) {
     value <- if (key %in% names(values)) suppressWarnings(as.numeric(values[[key]])) else default
@@ -129,154 +128,7 @@ gm_read_settings <- function(path, kind, dataset) {
        dpi = as.integer(number("dpi", 300, 72, 600, TRUE)),
        width = number("width_in", defaults[[1L]], 2, 30),
        height = number("height_in", defaults[[2L]], 2, 30),
-       ellipse = number("ellipse_level", 0.85, 0.5, 0.99))
-}
-
-gm_pca <- function(source, settings) {
-  mat <- gm_numeric(source$data, source$intensity, nonnegative = TRUE)
-  case_idx <- which(source$groups == source$case)
-  control_idx <- which(source$groups == source$control)
-  retained <- rowSums(mat[, case_idx, drop = FALSE] > 0, na.rm = TRUE) >= 2L |
-    rowSums(mat[, control_idx, drop = FALSE] > 0, na.rm = TRUE) >= 2L
-  mat <- mat[retained, , drop = FALSE]
-  if (nrow(mat) < 2L) stop("Too few features with two detected replicates for PCA")
-  mat[!is.finite(mat) | mat <= 0] <- NA_real_
-  mat <- log2(mat)
-  row_mean <- rowMeans(mat, na.rm = TRUE)
-  good <- is.finite(row_mean)
-  mat <- mat[good, , drop = FALSE]
-  row_mean <- row_mean[good]
-  if (!nrow(mat)) stop("No finite log2 abundances for PCA")
-  missing <- which(is.na(mat), arr.ind = TRUE)
-  if (nrow(missing)) mat[missing] <- row_mean[missing[, 1L]]
-  variance <- apply(mat, 1L, stats::sd)
-  mat <- mat[is.finite(variance) & variance > 0, , drop = FALSE]
-  if (nrow(mat) < 2L) stop("Too few variable features for PCA")
-  pca <- stats::prcomp(t(mat), center = TRUE, scale. = TRUE)
-  explained <- summary(pca)$importance[2L, 1:2] * 100
-  data <- data.frame(sample = source$samples, group = source$groups,
-                     PC1 = pca$x[, 1L], PC2 = pca$x[, 2L],
-                     variance_pc1_percent = explained[[1L]],
-                     variance_pc2_percent = explained[[2L]],
-                     features_used = nrow(mat), check.names = FALSE)
-  data$group <- factor(data$group, levels = c(source$case, source$control))
-  colors <- stats::setNames(c("#2a78d6", "#e34948"),
-                            c(source$case, source$control))
-  # ggplot2's stat_ellipse declines to draw with exactly three replicates.
-  # Draw the two-dimensional normal confidence contour explicitly instead.
-  ellipse_data <- do.call(rbind, lapply(c(source$case, source$control), function(group) {
-    xy <- as.matrix(data[data$group == group, c("PC1", "PC2")])
-    decomposition <- eigen(stats::cov(xy), symmetric = TRUE)
-    angle <- seq(0, 2 * pi, length.out = 121L)
-    circle <- rbind(cos(angle), sin(angle))
-    transform <- decomposition$vectors %*%
-      diag(sqrt(pmax(decomposition$values, 0)), 2L)
-    contour <- t(transform %*% circle) * sqrt(stats::qchisq(settings$ellipse, 2L))
-    center <- colMeans(xy)
-    data.frame(PC1 = contour[, 1L] + center[[1L]],
-               PC2 = contour[, 2L] + center[[2L]], group = group)
-  }))
-  ellipse_data$group <- factor(ellipse_data$group,
-                               levels = c(source$case, source$control))
-  plot <- ggplot2::ggplot(data, ggplot2::aes(x = PC1, y = PC2,
-                                             color = group, label = sample)) +
-    ggplot2::geom_path(
-      data = ellipse_data,
-      ggplot2::aes(x = PC1, y = PC2, color = group, group = group),
-      inherit.aes = FALSE, linewidth = 0.5) +
-    ggplot2::geom_point(size = 3) +
-    ggrepel::geom_text_repel(size = 3, max.overlaps = Inf, seed = 1) +
-    ggplot2::scale_color_manual(values = colors) +
-    ggplot2::labs(title = settings$title,
-                  x = sprintf("PC1 (%.1f%%)", explained[[1L]]),
-                  y = sprintf("PC2 (%.1f%%)", explained[[2L]]), color = "Group") +
-    ggplot2::theme_minimal(base_size = 9) +
-    ggplot2::theme(plot.title = ggplot2::element_text(face = "bold"),
-                   panel.grid = ggplot2::element_line(color = "#e1e0d9"),
-                   plot.background = ggplot2::element_rect(fill = "#fcfcfb", color = NA))
-  list(plot = plot, data = data, features = nrow(mat), dropped = sum(retained) - nrow(mat))
-}
-
-gm_pearson <- function(source, settings) {
-  mat <- gm_numeric(source$data, source$intensity, nonnegative = TRUE)
-  correlation <- suppressWarnings(stats::cor(mat, method = "pearson",
-                                            use = "pairwise.complete.obs"))
-  if (any(!is.finite(correlation))) stop("Pearson matrix contains undefined sample correlations")
-  indices <- expand.grid(row = seq_along(source$samples),
-                         column = seq_along(source$samples))
-  data <- data.frame(
-    sample_y = source$samples[indices$row],
-    sample_x = source$samples[indices$column],
-    group_y = source$groups[indices$row],
-    group_x = source$groups[indices$column],
-    pearson_r = correlation[cbind(indices$row, indices$column)],
-    complete_pairs = vapply(seq_len(nrow(indices)), function(i) {
-      sum(is.finite(mat[, indices$row[[i]]]) &
-            is.finite(mat[, indices$column[[i]]]))
-    }, integer(1L)), check.names = FALSE)
-  data$sample_x <- factor(data$sample_x, levels = source$samples)
-  data$sample_y <- factor(data$sample_y, levels = rev(source$samples))
-  mid <- mean(range(data$pearson_r))
-  plot <- ggplot2::ggplot(data, ggplot2::aes(x = sample_x, y = sample_y,
-                                             fill = pearson_r)) +
-    ggplot2::geom_tile(color = "#D0D0D0", linewidth = 0.25) +
-    ggplot2::geom_text(ggplot2::aes(label = sprintf("%.2f", pearson_r)),
-                       size = 3) +
-    ggplot2::scale_fill_gradient2(low = "#78B6C5", mid = "#F7F7F7",
-                                  high = "#D89494", midpoint = mid) +
-    ggplot2::coord_equal() +
-    ggplot2::labs(title = settings$title, x = NULL, y = NULL, fill = "Pearson r") +
-    ggplot2::theme_minimal(base_size = 9) +
-    ggplot2::theme(panel.grid = ggplot2::element_blank(),
-                   axis.text.x = ggplot2::element_text(angle = 90, hjust = 1),
-                   plot.title = ggplot2::element_text(face = "bold"))
-  list(plot = plot, data = data, features = nrow(mat), dropped = 0L)
-}
-
-gm_rsd <- function(source, settings) {
-  mat <- gm_numeric(source$data, source$intensity, nonnegative = TRUE)
-  groups <- c(source$case, source$control)
-  rows <- lapply(groups, function(group) {
-    cols <- which(source$groups == group)
-    three <- mat[, cols, drop = FALSE]
-    valid <- rowSums(is.finite(three) & three > 0) == 3L
-    value <- rep(NA_real_, nrow(mat))
-    if (any(valid)) {
-      selected <- three[valid, , drop = FALSE]
-      value[valid] <- apply(selected, 1L, stats::sd) / rowMeans(selected) * 100
-    }
-    data.frame(feature_id = source$ids, gene = source$genes,
-               group = group, RSD_percent = value, check.names = FALSE)
-  })
-  data <- do.call(rbind, rows)
-  data <- data[is.finite(data$RSD_percent), , drop = FALSE]
-  if (!nrow(data) || !all(groups %in% data$group)) {
-    stop("Both groups need complete positive triplicates for RSD")
-  }
-  data$group <- factor(data$group, levels = groups)
-  colors <- stats::setNames(c("#2166AC", "#D6604D"), groups)
-  annotation <- data.frame(
-    group = factor(groups, levels = groups),
-    label = vapply(groups, function(group) {
-      values <- data$RSD_percent[data$group == group]
-      sprintf("n=%d; median=%.2f%%", length(values), stats::median(values))
-    }, character(1L)))
-  ymax <- as.numeric(stats::quantile(data$RSD_percent, 0.98)) * 1.12
-  plot <- ggplot2::ggplot(data, ggplot2::aes(x = group, y = RSD_percent, fill = group)) +
-    ggplot2::geom_boxplot(width = 0.5, outlier.alpha = 0.2,
-                          outlier.size = 0.5, color = "#444444") +
-    ggplot2::facet_wrap(~ group, nrow = 1, scales = "free_x") +
-    ggplot2::geom_label(data = annotation,
-                        ggplot2::aes(x = group, y = ymax, label = label),
-                        inherit.aes = FALSE, size = 3, fill = "white",
-                        label.size = 0, alpha = 0.95) +
-    ggplot2::scale_fill_manual(values = colors, guide = "none") +
-    ggplot2::coord_cartesian(ylim = c(0, ymax * 1.05)) +
-    ggplot2::labs(title = settings$title, x = NULL, y = "RSD (%)") +
-    ggplot2::theme_classic(base_size = 9) +
-    ggplot2::theme(plot.title = ggplot2::element_text(face = "bold"))
-  list(plot = plot, data = data, features = length(unique(data$feature_id)),
-       dropped = nrow(mat) * 2L - nrow(data))
+       font_size = number("font_size", 11, 6, 36))
 }
 
 gm_select_de <- function(source, top_n) {
@@ -362,6 +214,7 @@ gm_heatmap <- function(source, settings, kind) {
   heat <- pheatmap::pheatmap(
     display,
     main = settings$title,
+    fontsize = 10 * settings$font_size / 11,
     color = grDevices::colorRampPalette(c("blue", "white", "red"))(100),
     cluster_rows = row_cluster,
     cluster_cols = column_cluster,
@@ -369,8 +222,9 @@ gm_heatmap <- function(source, settings, kind) {
     border_color = NA,
     cellwidth = 14,
     cellheight = if (kind == "heatmap_six") 24 else 30,
-    fontsize_row = if (kind == "heatmap_six") 14 else 16,
-    fontsize_col = 9,
+    fontsize_row = (if (kind == "heatmap_six") 14 else 16) *
+      settings$font_size / 11,
+    fontsize_col = 9 * settings$font_size / 11,
     angle_col = if (kind == "heatmap_six") 90 else 270,
     silent = TRUE)
   gt <- heat$gtable
@@ -390,7 +244,8 @@ gm_heatmap <- function(source, settings, kind) {
                      gp = grid::gpar(fill = colors, col = NA)),
       grid::textGrob(label = runs$values, x = run_x,
                      y = grid::unit(0.15, "npc"),
-                     gp = grid::gpar(fontsize = 9, fontface = "bold",
+                     gp = grid::gpar(fontsize = 9 * settings$font_size / 11,
+                                     fontface = "bold",
                                      col = "#1F2937")))
     gt <- gtable::gtable_add_rows(gt, grid::unit(0.28, "inches"), pos = 5L)
     gt <- gtable::gtable_add_grob(gt, grob,
@@ -402,10 +257,8 @@ gm_heatmap <- function(source, settings, kind) {
 }
 
 gm_make <- function(source, settings, kind) {
+  if (!kind %in% gm_kinds) stop("Unsupported matrix graph kind")
   switch(kind,
-         pca = gm_pca(source, settings),
-         pearson = gm_pearson(source, settings),
-         rsd = gm_rsd(source, settings),
          heatmap_six = gm_heatmap(source, settings, kind),
          heatmap_mean = gm_heatmap(source, settings, kind))
 }
@@ -414,21 +267,16 @@ gm_save <- function(result, settings, run_dir) {
   for (extension in c("pdf", "png")) {
     path <- file.path(run_dir, paste0("graph.", extension))
     if (file.exists(path)) stop("Refusing to overwrite graph output: ", path)
-    if (!is.null(result$plot)) {
-      ggplot2::ggsave(path, result$plot, width = settings$width,
-                      height = settings$height, units = "in", dpi = settings$dpi)
+    if (extension == "pdf") {
+      grDevices::pdf(path, width = settings$width, height = settings$height,
+                     useDingbats = FALSE)
     } else {
-      if (extension == "pdf") {
-        grDevices::pdf(path, width = settings$width, height = settings$height,
-                       useDingbats = FALSE)
-      } else {
-        grDevices::png(path, width = settings$width, height = settings$height,
-                       units = "in", res = settings$dpi)
-      }
-      tryCatch({
-        grid::grid.newpage()
-        grid::grid.draw(result$gtable)
-      }, finally = grDevices::dev.off())
+      grDevices::png(path, width = settings$width, height = settings$height,
+                     units = "in", res = settings$dpi)
     }
+    tryCatch({
+      grid::grid.newpage()
+      grid::grid.draw(result$gtable)
+    }, finally = grDevices::dev.off())
   }
 }

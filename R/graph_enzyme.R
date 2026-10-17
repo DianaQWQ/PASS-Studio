@@ -49,7 +49,8 @@ read_enzyme_points <- function(path, kind) {
   tab
 }
 
-enzyme_graph <- function(tab, kind, title, up_fc, down_fc, p_threshold) {
+enzyme_graph <- function(tab, kind, title, up_fc, down_fc, p_threshold,
+                         font_size = 11) {
   if (!requireNamespace("ggplot2", quietly = TRUE) ||
       !requireNamespace("ggrepel", quietly = TRUE)) {
     stop("Install ggplot2 and ggrepel")
@@ -60,11 +61,11 @@ enzyme_graph <- function(tab, kind, title, up_fc, down_fc, p_threshold) {
                              ggplot2::aes(x = family, y = detected, fill = class)) +
       ggplot2::geom_col(width = 0.63) +
       ggplot2::geom_text(ggplot2::aes(label = detected), vjust = -0.4,
-                         size = 3.5) +
+                         size = 3.5 * font_size / 11) +
       ggplot2::scale_fill_manual(values = c(Writer = "#8DBAF0",
                                             Eraser = "#497FBA")) +
       ggplot2::labs(title = title, x = NULL, y = "Detected enzymes", fill = NULL) +
-      ggplot2::theme_classic(base_size = 11) +
+      ggplot2::theme_classic(base_size = font_size) +
       ggplot2::theme(axis.text.x = ggplot2::element_text(angle = 45,
                                                          hjust = 1))
     return(graph)
@@ -86,13 +87,13 @@ enzyme_graph <- function(tab, kind, title, up_fc, down_fc, p_threshold) {
     ggplot2::scale_color_manual(values = colors) +
     ggplot2::labs(title = title, x = "log2(Fold change)",
                   y = "P-value (log scale)", color = NULL) +
-    ggplot2::theme_classic(base_size = 11) +
+    ggplot2::theme_classic(base_size = font_size) +
     ggplot2::theme(plot.title = ggplot2::element_text(hjust = 0.5,
                                                        face = "bold"))
   if (nrow(highlighted)) {
     graph <- graph + ggrepel::geom_text_repel(
       data = highlighted, ggplot2::aes(label = label),
-      size = 3, max.overlaps = Inf, seed = 42)
+      size = 3 * font_size / 11, max.overlaps = Inf, seed = 42)
   }
   graph
 }

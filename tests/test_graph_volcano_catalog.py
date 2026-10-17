@@ -11,6 +11,21 @@ from app.proteomics import CONFIG_DIR, PipelineError, read_settings
 
 
 class VolcanoCatalogTests(unittest.TestCase):
+    def test_every_figure_exposes_font_size(self) -> None:
+        specs = {spec.key: spec for spec in catalog()}
+        self.assertNotIn("font_size", {p.key for p in specs["site_count"].parameters})
+        for key, spec in specs.items():
+            if key == "site_count":
+                continue
+            with self.subTest(key=key):
+                parameters = {p.key: p.default for p in spec.parameters}
+                self.assertIn("font_size", parameters)
+                self.assertEqual(len(parameters), len(spec.parameters))
+                if spec.key in {"go_bubble", "kegg_bubble"}:
+                    self.assertEqual(parameters["font_size"], "12")
+                else:
+                    self.assertIn(parameters["font_size"], {"8", "10", "11"})
+
     def test_both_volcanoes_expose_the_original_plot_settings(self) -> None:
         specs = {spec.key: spec for spec in catalog()}
         self.assertEqual(len(specs), len(catalog()))
