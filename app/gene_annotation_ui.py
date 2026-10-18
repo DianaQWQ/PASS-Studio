@@ -135,6 +135,9 @@ class GeneAnnotationPanel(tk.Frame):
             messagebox.showerror("输入未完成", "请选择输入，填写物种学名和正整数 Taxonomy ID。", parent=self.app)
             return
         self.app.running = self.running = True
+        capture = getattr(self.app, "capture_project", None)
+        self._history_project = capture() if callable(capture) else None
+        self._history_dataset = DATASETS[self.dataset_var.get()]
         self.result = None
         self.app.cancel_event = threading.Event()
         self._set_running(True)
@@ -159,6 +162,19 @@ class GeneAnnotationPanel(tk.Frame):
             return
         self.app.running = self.running = False
         self._set_running(False)
+        release = getattr(self.app, "_set_project_controls", None)
+        if callable(release):
+            release(False)
+        if state == "complete":
+            record = getattr(self.app, "record_result", None)
+            if callable(record):
+                try:
+                    record(result, dataset=getattr(self, "_history_dataset", result.metrics.get("dataset", "other")),
+                           title="LOC 基因注释", label="基因注释结果",
+                           project=getattr(self, "_history_project", None),
+                           task_key=f"gene-annotation:{result.run_dir}")
+                except Exception:
+                    pass  # The original completed result remains usable.
         if self.app.close_after_cancel:
             self.app.destroy()
             return

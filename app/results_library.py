@@ -1,0 +1,610 @@
+"""Human-readable result folders, preserving the immutable technical runs.
+
+Constructing or importing this module never writes to disk. Each published
+task.json is authoritative; index.json is a replaceable convenience index.
+"""
+
+from __future__ import annotations
+
+import csv
+import hashlib
+import html
+import json
+import os
+import re
+import shutil
+import threading
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import TYPE_CHECKING, Sequence
+from urllib.parse import quote
+
+if TYPE_CHECKING:
+    from app.proteomics import RunResult
+
+_LOCKS: dict[str, threading.RLock] = {}
+_LOCKS_GUARD = threading.Lock()
+_IMAGES = {".png": "PNG", ".pdf": "PDF", ".svg": "SVG"}
+_DATA = {".csv", ".tsv", ".xlsx", ".xls", ".json", ".txt", ".log"}
+_RECORDS = {
+    "run_info.tsv", "settings.csv", "analysis.csv", "plot.csv",
+    "analysis_settings.csv", "plot_settings.csv", "plot-settings.csv",
+    "plot_parameters.json", "batch_summary.json", "batch_summary.csv",
+    "batch_index.csv", "batch.log",
+}
+_SOURCE_NAMES = {"source", "sources", "input", "inputs", "raw", "original", "source_snapshot"}
+_RESERVED = re.compile(r"^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)", re.I)
+_DATASET_LABELS = {"protein": "蛋白组", "acetyl": "乙酰化组", "joint": "联合分析",
+                   "other": "其他", "batch": "批处理", "site": "乙酰化位点"}
+_DATASET_ALIASES = {label: key for key, label in _DATASET_LABELS.items()}
+_DATASET_ALIASES.update({"蛋白质组": "protein", "proteomics": "protein", "acetylomics": "acetyl",
+                         "乙酰化蛋白组": "acetyl", "联合": "joint", "批量处理": "batch", "批量": "batch"})
+
+
+def _dataset_key(value: str) -> str:
+    original = str(value)
+    folded = original.strip().casefold()
+    return _DATASET_ALIASES.get(folded, folded if folded in _DATASET_LABELS else original)
+
+
+class _NativePath(type(Path())):
+    """Use extended Windows paths for I/O while displaying ordinary paths.
+
+    A deeply nested user-selected library must work even when Windows has not
+    enabled long paths for the current Python process. Path operations retain
+    this subclass, so descendants and atomic temporary files are covered too.
+    """
+    def __fspath__(self) -> str:
+        value = str(self)
+        if os.name == "nt" and self.is_absolute() and not value.startswith("\\\\?\\"):
+            return "\\\\?\\UNC\\" + value[2:] if value.startswith("\\\\") else "\\\\?\\" + value
+        return value
+
+
+def _path(value: str | Path) -> Path:
+    value = str(value)
+    if value.startswith("\\\\?\\UNC\\"):
+        value = "\\\\" + value[8:]
+    elif value.startswith("\\\\?\\"):
+        value = value[4:]
+    return _NativePath(str(Path(value).expanduser().resolve()))
+
+
+def native_path(path: str | Path) -> Path:
+    """Return a readable Path with Windows long-path I/O support for previews.
+
+    Keep this Path object when opening or checking archived files; converting
+    it back to a plain Path discards the extra Windows filesystem support.
+    str(path) remains a normal absolute path suitable for display.
+    """
+    return _path(path)
+
+
+def _identity(value: str | Path) -> str:
+    return os.path.normcase(str(_path(value))).casefold()
+
+
+def _component(value: object, default: str = "未命名", limit: int = 64) -> str:
+    """Keep Chinese names; retain a digest when sanitization loses information."""
+    original = str(value).strip() or default
+    clean = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", original).strip(" .") or default
+    if _RESERVED.match(clean):
+        clean = "_" + clean
+    changed = clean != original or len(clean) > limit
+    clean = clean[:limit].rstrip(" .")
+    if changed:
+        clean += "~" + hashlib.sha256(original.encode("utf-8")).hexdigest()[:8]
+    return clean
+
+
+def _jsonable(value):
+    if isinstance(value, dict):
+        return {str(key): _jsonable(item) for key, item in value.items()}
+    if isinstance(value, (tuple, list)):
+        return [_jsonable(item) for item in value]
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    return str(value)
+
+
+def _write_json(path: Path, value: object) -> None:
+    temporary = path.with_name(".write-" + uuid.uuid4().hex[:12])
+    try:
+        with temporary.open("x", encoding="utf-8") as handle:
+            json.dump(value, handle, ensure_ascii=False, indent=2, allow_nan=False)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _manifest(path: Path) -> dict[str, str]:
+    with path.open(encoding="utf-8-sig", newline="") as handle:
+        reader = csv.DictReader(handle, delimiter="\t")
+        if reader.fieldnames != ["key", "value"]:
+            raise ValueError("运行记录应包含 key、value 两列")
+        result = {}
+        for row in reader:
+            if not row.get("key") or row.get("value") is None:
+                raise ValueError("运行记录包含不完整的行")
+            result[row["key"]] = row["value"]
+        return result
+
+
+def _graph_label(label: str, fallback: str) -> str:
+    return re.sub(r"\s*[-_·]?\s*(PNG|PDF|SVG)\s*$", "", label, flags=re.I).strip() or fallback
+
+
+def _is_source(path: Path, run_dir: Path, metrics: dict) -> bool:
+    """Never copy raw snapshots or original inputs, including declared inputs."""
+    try:
+        relative = path.relative_to(run_dir)
+    except ValueError:
+        return True
+    if any(part.casefold() in _SOURCE_NAMES for part in relative.parts[:-1]):
+        return True
+    if path.stem.casefold() in _SOURCE_NAMES or re.match(r"^(source|original|raw)[_-]", path.name, re.I):
+        return True
+    for key, value in metrics.items():
+        if not isinstance(value, (str, Path)) or not value:
+            continue
+        key = str(key).casefold()
+        if key.endswith("_input") or key in {"input_file", "input_path", "source_file", "source_snapshot", "workbook", "ace_file", "pro_file"}:
+            candidate = Path(value)
+            if not candidate.is_absolute():
+                candidate = run_dir / candidate
+            if _identity(candidate) == _identity(path):
+                return True
+    return False
+
+
+def _fresh_name(folder: Path, stem: str, suffix: str) -> Path:
+    used = {entry.name.casefold() for entry in folder.iterdir()}
+    name = _component(stem, "结果图")
+    candidate = folder / (name + suffix)
+    index = 2
+    while candidate.name.casefold() in used:
+        candidate = folder / f"{name}_{index}{suffix}"
+        index += 1
+    return candidate
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _image_folder(images: list[str], fallback: Path) -> str:
+    for extension in (".png", ".pdf", ".svg"):
+        for image in images:
+            if Path(image).suffix.lower() == extension:
+                return str(Path(image).parent)
+    return str(fallback)
+
+
+def _report(task: dict, destination: Path) -> None:
+    esc = lambda value: html.escape(str(value), quote=True)
+    images = []
+    for filename in task["images"]:
+        path = Path(filename)
+        try:
+            href = quote(path.relative_to(Path(task["folder"])).as_posix(), safe="/") if not task["legacy"] else path.as_uri()
+        except ValueError:
+            href = path.as_uri()
+        link = f'<a href="{esc(href)}">{esc(path.name)}</a>'
+        if path.suffix.lower() == ".png":
+            link += f'<br><img loading="lazy" src="{esc(href)}" alt="{esc(path.stem)}">'
+        images.append(f"<li>{link}</li>")
+    warnings = "".join(f"<li>{esc(value)}</li>" for value in task["warnings"])
+    sources = "".join(f"<li>{esc(value)}</li>" for value in task["source_dirs"])
+    body = (
+        '<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
+        f'<title>{esc(task["title"])}</title>'
+        '<style>body{font:16px Arial,sans-serif;max-width:1100px;margin:32px auto;padding:0 24px;line-height:1.65}'
+        'img{max-width:100%;max-height:700px}code{overflow-wrap:anywhere}li{margin:12px 0}</style>'
+        f'<h1>{esc(task["title"])}</h1><p>项目：{esc(task["project"])}　数据集：{esc(task["dataset"])}</p>'
+        f'<p>时间：{esc(task["created_at"])}　状态：{esc(task["status"])}</p>'
+        f'<h2>结果图片</h2><ul>{"".join(images) or "<li>本次没有图片。</li>"}</ul>'
+        '<h2>数据与参数</h2><p>详细文件、原始名称、复制校验值与运行参数记录在 '
+        '<a href="task.json">task.json</a> 中。技术运行目录保留来源链。</p>'
+        f'<h2>技术运行目录</h2><ul>{sources}</ul>'
+        + (f'<h2>提示</h2><ul>{warnings}</ul>' if warnings else "")
+        + '</html>'
+    )
+    destination.write_text(body, encoding="utf-8")
+
+
+class ResultsLibrary:
+    def __init__(self, root: Path):
+        self.root = _path(root)
+        with _LOCKS_GUARD:
+            self._lock = _LOCKS.setdefault(_identity(self.root), threading.RLock())
+
+    def project_folder(self, project: str) -> Path:
+        """Return the safe project path without creating it."""
+        return self.root / _component(project, "默认项目")
+
+    def _load_tasks(self) -> list[dict]:
+        if not self.root.is_dir():
+            return []
+        tasks = []
+        for path in self.root.glob("*/*/*/task.json"):
+            if any(part.startswith(".pending-") for part in path.relative_to(self.root).parts):
+                continue
+            try:
+                task = json.loads(path.read_text(encoding="utf-8"))
+                required = {"id", "project", "dataset", "title", "created_at", "status", "folder", "images", "source_dirs", "legacy", "warnings"}
+                if not isinstance(task, dict) or not required.issubset(task):
+                    continue
+                if not all(isinstance(task[key], str) for key in ("id", "project", "dataset", "title", "created_at", "status", "folder")):
+                    continue
+                if not all(isinstance(task[key], list) for key in ("images", "source_dirs", "warnings")):
+                    continue
+                if not all(isinstance(value, str) for key in ("images", "source_dirs", "warnings") for value in task[key]):
+                    continue
+                task["dataset"] = _dataset_key(task["dataset"])
+                if not task["legacy"]:
+                    # A library can be moved or copied as a whole. Resolve its
+                    # archived outputs against this actual task.json location;
+                    # technical runs and input references retain their origins.
+                    old_folder = Path(task["folder"])
+                    def relocate(value):
+                        try:
+                            return str(path.parent / Path(value).relative_to(old_folder))
+                        except (TypeError, ValueError):
+                            return value
+                    task["images"] = [relocate(value) for value in task["images"]]
+                    if "image_folder" in task:
+                        task["image_folder"] = relocate(task["image_folder"])
+                    for record in task.get("records", []):
+                        if not isinstance(record, dict):
+                            continue
+                        for file in record.get("files", []):
+                            if isinstance(file, dict) and file.get("copied") and "path" in file:
+                                file["path"] = relocate(file["path"])
+                    task["folder"] = str(path.parent)
+                task["metadata_folder"] = str(path.parent)
+                task.setdefault("image_folder", _image_folder(task["images"], Path(task["folder"])))
+                tasks.append(task)
+            except (OSError, ValueError, TypeError):
+                continue
+        return tasks
+
+    def _index(self) -> None:
+        _write_json(self.root / "index.json", {"schema_version": 1, "tasks": self._load_tasks()})
+
+    def _existing(self, task_key: str | None) -> dict | None:
+        if task_key is not None:
+            for task in self._load_tasks():
+                if task.get("task_key") == task_key:
+                    return task
+        return None
+
+    def archive_result(self, result: RunResult, *, project: str, dataset: str,
+                       title: str, label: str = "", status: str = "complete",
+                       task_key: str | None = None) -> dict:
+        return self.archive_results([(label, result)], project=project, dataset=dataset,
+                                    title=title, status=status, task_key=task_key)
+
+    def archive_results(self, results: Sequence[tuple[str, RunResult]], *, project: str,
+                        dataset: str, title: str, status: str = "complete",
+                        task_key: str | None = None) -> dict:
+        results = list(results)
+        if not results:
+            raise ValueError("没有可保存的运行结果。")
+        with self._lock:
+            existing = self._existing(task_key)
+            if existing is not None:
+                return self._refresh(existing)
+            task, temporary, final = self._prepare(project, dataset, title, status, task_key)
+            try:
+                for label, result in results:
+                    self._copy_result(task, temporary, final, str(label), result)
+                self._finish_status(task)
+                self._publish(task, temporary, final)
+                return self._refresh(task)
+            except BaseException:
+                shutil.rmtree(temporary, ignore_errors=True)
+                raise
+
+    def _prepare(self, project: str, dataset: str, title: str, status: str,
+                 task_key: str | None, *, legacy: bool = False,
+                 created_at: str | None = None) -> tuple[dict, Path, Path]:
+        now = datetime.now(timezone.utc).astimezone()
+        task_id = uuid.uuid4().hex
+        dataset_key = _dataset_key(dataset)
+        parent = self.project_folder(project) / _component(_DATASET_LABELS.get(dataset_key, dataset_key), "未分类数据")
+        parent.mkdir(parents=True, exist_ok=True)
+        final = parent / f'{now:%Y%m%d_%H%M%S}_{_component(title, "分析结果", 48)}_{task_id[:8]}'
+        temporary = parent / (".pending-" + task_id)
+        temporary.mkdir()
+        task = {
+            "schema_version": 1, "id": task_id, "task_key": task_key,
+            "project": str(project), "dataset": dataset_key, "title": str(title),
+            "created_at": created_at or now.isoformat(timespec="microseconds"),
+            "status": str(status), "folder": str(final),
+            "metadata_folder": str(final), "image_folder": str(final / "图片" / "PNG"),
+            "images": [], "source_dirs": [], "legacy": legacy, "warnings": [],
+            "records": [], "name_mapping": {"project": str(project), "dataset": str(dataset), "title": str(title)},
+        }
+        if not legacy:
+            for name in ("图片/PNG", "图片/PDF", "图片/SVG", "数据与参数"):
+                (temporary / name).mkdir(parents=True)
+        return task, temporary, final
+
+    def _copy_result(self, task: dict, temporary: Path, final: Path, label: str,
+                     result: RunResult) -> None:
+        run_dir = _path(result.run_dir)
+        if str(run_dir) not in task["source_dirs"]:
+            task["source_dirs"].append(str(run_dir))
+        metrics = _jsonable(result.metrics)
+        record = {"label": label, "source_dir": str(run_dir), "metrics": metrics,
+                  "files": [], "warnings": []}
+        task["records"].append(record)
+        if not run_dir.is_dir():
+            task["warnings"].append(f"技术运行目录缺失：{run_dir}")
+        declared = []
+        for key, value in result.files.items():
+            candidate = Path(value)
+            declared.append((str(key), _path(candidate if candidate.is_absolute() else run_dir / candidate)))
+        existing_paths = {_identity(path) for _, path in declared}
+        for name in sorted(_RECORDS):
+            path = run_dir / name
+            if path.is_file() and _identity(path) not in existing_paths:
+                declared.append((name, path))
+        seen = set()
+        for file_label, source in declared:
+            identity = _identity(source)
+            if identity in seen:
+                continue
+            seen.add(identity)
+            extension = source.suffix.lower()
+            if extension not in _IMAGES and extension not in _DATA:
+                continue
+            if _is_source(source, run_dir, metrics):
+                record["files"].append({"label": file_label, "source": str(source), "copied": False,
+                                        "reason": "原始输入或来源快照，保留在原位置"})
+                continue
+            if not source.is_file():
+                warning = f"结果文件缺失：{file_label}（{source}）"
+                task["warnings"].append(warning)
+                record["warnings"].append(warning)
+                continue
+            image = extension in _IMAGES
+            folder = temporary / "图片" / _IMAGES[extension] if image else temporary / "数据与参数"
+            name = _graph_label(label or file_label, source.stem) if image else (f"{label} · {file_label}" if label else file_label)
+            destination = _fresh_name(folder, name, extension)
+            # Copy first, then check the bytes in both locations before publishing.
+            shutil.copyfile(source, destination)
+            digest = _sha256(source)
+            if _sha256(destination) != digest:
+                raise OSError(f"结果复制校验失败：{source}")
+            archived = final / destination.relative_to(temporary)
+            record["files"].append({"label": file_label, "source": str(source),
+                                    "path": str(archived), "sha256": digest, "copied": True})
+            if image:
+                task["images"].append(str(archived))
+        task["image_folder"] = _image_folder(task["images"], final / "图片" / "PNG")
+
+    @staticmethod
+    def _finish_status(task: dict) -> None:
+        if task["warnings"] and task["status"] == "complete":
+            task["status"] = "partial" if any(file.get("path") for record in task["records"] for file in record["files"]) else "missing"
+
+    def _publish(self, task: dict, temporary: Path, final: Path, *, update_index: bool = True) -> None:
+        _write_json(temporary / "task.json", task)
+        _report(task, temporary / "结果说明.html")
+        # A fresh UUID path and rename publish the whole task at once.
+        temporary.rename(final)
+        if not update_index:
+            return
+        try:
+            self._index()
+        except OSError as exc:
+            # The durable task still exists and will be found by a subsequent scan.
+            task["warnings"].append(f"汇总索引暂未更新，可从任务记录恢复：{exc}")
+            _write_json(final / "task.json", task)
+
+    @staticmethod
+    def _refresh(task: dict) -> dict:
+        task = json.loads(json.dumps(task, ensure_ascii=False))
+        missing = [image for image in task["images"] if not _path(image).is_file()]
+        for image in missing:
+            warning = f"图片文件缺失：{image}"
+            if warning not in task["warnings"]:
+                task["warnings"].append(warning)
+        for source in task["source_dirs"]:
+            if not _path(source).is_dir():
+                warning = f"技术运行目录缺失：{source}"
+                if warning not in task["warnings"]:
+                    task["warnings"].append(warning)
+        if missing and task["status"] == "complete":
+            task["status"] = "partial" if len(missing) < len(task["images"]) else "missing"
+        if task["legacy"] and task["source_dirs"] and not any(_path(value).is_dir() for value in task["source_dirs"]):
+            task["status"] = "missing"
+        return task
+
+    def list_tasks(self, project: str | None = None, dataset: str | None = None,
+                   query: str = "") -> list[dict]:
+        with self._lock:
+            tasks = self._load_tasks()
+        needle = query.casefold().strip()
+        selected_dataset = _dataset_key(dataset) if dataset is not None else None
+        selected = []
+        for task in tasks:
+            if project is not None and task["project"] != project:
+                continue
+            if selected_dataset is not None and task["dataset"] != selected_dataset:
+                continue
+            if needle and needle not in " ".join(str(task.get(key, "")) for key in ("project", "dataset", "title", "source_dirs", "records")).casefold():
+                continue
+            selected.append(self._refresh(task))
+        return sorted(selected, key=lambda task: (task["created_at"], task["id"]), reverse=True)
+
+    def find_source(self, run_dir: str | Path) -> dict | None:
+        source = _identity(run_dir)
+        for task in self.list_tasks():
+            if any(_identity(value) == source for value in task["source_dirs"]):
+                return task
+        return None
+
+    def import_legacy(self, root: Path) -> int:
+        """Index immediate marked runs and marked batch references; never move data."""
+        root = _path(root)
+        if not root.is_dir():
+            return 0
+        with self._lock:
+            base = root / "runs" if (root / "runs").is_dir() and not self._marked(root) else root
+            candidates = [base] if self._marked(base) else [path for path in base.iterdir() if path.is_dir() and not path.is_symlink() and self._marked(path)]
+            existing = self._load_tasks()
+            known_sources = {_identity(value) for task in existing for value in task["source_dirs"]}
+            known_keys = {task.get("task_key") for task in existing}
+            # A multi-chart archive records its renderer folders as sources
+            # and its batch folder as task_key. Both are already organized.
+            known_sources.update(_identity(key) for key in known_keys
+                                 if isinstance(key, str) and Path(key).is_absolute())
+            imported = 0
+            for run_dir in sorted(candidates):
+                if _identity(run_dir) in known_sources:
+                    continue
+                task_key = "legacy:" + hashlib.sha256(_identity(run_dir).encode("utf-8")).hexdigest()
+                if task_key in known_keys:
+                    continue
+                metrics, warnings = {}, []
+                manifest = run_dir / "run_info.tsv"
+                if manifest.is_file():
+                    try:
+                        metrics = _manifest(manifest)
+                    except (OSError, ValueError, UnicodeError) as exc:
+                        warnings.append(f"运行记录无法读取：{manifest}（{exc}）")
+                batch = None
+                summary = run_dir / "batch_summary.json"
+                if summary.is_file():
+                    try:
+                        batch = json.loads(summary.read_text(encoding="utf-8-sig"))
+                        if not isinstance(batch, dict) or not isinstance(batch.get("items", []), list):
+                            raise ValueError("批次记录结构不正确")
+                    except (OSError, ValueError, UnicodeError) as exc:
+                        warnings.append(f"批次记录无法读取：{summary}（{exc}）")
+                        batch = None
+                dataset = self._legacy_dataset({**metrics, **(batch or {})}, run_dir.name)
+                title = metrics.get("title") or metrics.get("preset_name") or self._legacy_title(metrics, run_dir.name)
+                created = self._legacy_time(metrics.get("created_at") or (batch or {}).get("created_at"), run_dir)
+                status = str((batch or {}).get("status") or metrics.get("status") or "missing")
+                task, temporary, final = self._prepare("历史结果", dataset, title, status, task_key, legacy=True, created_at=created)
+                try:
+                    task["folder"] = str(run_dir)
+                    task["warnings"].extend(warnings)
+                    self._legacy_record(task, run_dir, title, metrics)
+                    for item in (batch or {}).get("items", []):
+                        if not isinstance(item, dict):
+                            task["warnings"].append("跳过结构不正确的批次条目。")
+                            continue
+                        result = item.get("result")
+                        if not isinstance(result, dict) or not result.get("run_dir"):
+                            task["warnings"].append(f'批次条目 {item.get("chart_key", "未知图形")} 缺少结果目录：{item.get("status", "missing")} {item.get("error", "")}')
+                            continue
+                        if not isinstance(result["run_dir"], str):
+                            task["warnings"].append("跳过结果目录格式不正确的批次条目。")
+                            continue
+                        linked = Path(result["run_dir"])
+                        if not linked.is_absolute():
+                            linked = run_dir / linked
+                        linked = _path(linked)
+                        if not linked.is_relative_to(base):
+                            task["warnings"].append(f"跳过指定导入目录之外的运行引用：{linked}")
+                            continue
+                        self._legacy_record(task, linked, str(item.get("chart_key", "图形")), result.get("metrics") or {}, result.get("files"))
+                    if warnings:
+                        task["status"] = "missing"
+                    elif task["warnings"] and status == "complete":
+                        task["status"] = "partial" if task["images"] else "missing"
+                    task["image_folder"] = _image_folder(task["images"], run_dir)
+                    self._publish(task, temporary, final, update_index=False)
+                    known_sources.update(_identity(value) for value in task["source_dirs"])
+                    known_keys.add(task_key)
+                    imported += 1
+                except BaseException:
+                    shutil.rmtree(temporary, ignore_errors=True)
+                    raise
+            if imported:
+                try:
+                    self._index()
+                except OSError as exc:
+                    task["warnings"].append(f"汇总索引暂未更新，可从任务记录恢复：{exc}")
+                    _write_json(final / "task.json", task)
+            return imported
+
+    @staticmethod
+    def _marked(path: Path) -> bool:
+        return (path / "run_info.tsv").is_file() or (path / "batch_summary.json").is_file()
+
+    @staticmethod
+    def _legacy_time(value: object, run_dir: Path) -> str:
+        try:
+            return datetime.fromisoformat(str(value).replace("Z", "+00:00")).astimezone().isoformat()
+        except ValueError:
+            return datetime.fromtimestamp(run_dir.stat().st_mtime, timezone.utc).astimezone().isoformat()
+
+    @staticmethod
+    def _legacy_dataset(metrics: dict, name: str) -> str:
+        value = str(metrics.get("dataset_key") or metrics.get("dataset") or "").casefold()
+        if value:
+            return _dataset_key(value)
+        text = " ".join(str(metrics.get(key, "")) for key in ("module", "stage", "graph")) + " " + name
+        text = text.casefold()
+        if any(key in text for key in ("joint", "quadrant", "composition", "de-venn", "gene-venn")):
+            return "joint"
+        if "site" in text:
+            return "site"
+        if "acetyl" in text:
+            return "acetyl"
+        if any(key in text for key in ("protein", "proteomics", "preprocess", "volcano")):
+            return "protein"
+        return "unknown"
+
+    @staticmethod
+    def _legacy_title(metrics: dict, fallback: str) -> str:
+        stage = str(metrics.get("graph") or metrics.get("stage") or metrics.get("module") or "")
+        labels = {"preprocess": "蛋白组预处理", "acetyl": "乙酰化组预处理", "plot_batch": "批量绘图", "batch": "批量分析",
+                  "pca": "PCA 主成分图", "pearson": "Pearson 相关热图", "rsd": "RSD 箱线图", "volcano": "火山图",
+                  "gene_annotation": "基因注释", "david": "DAVID 富集分析"}
+        return labels.get(stage, stage or fallback)
+
+    @staticmethod
+    def _legacy_record(task: dict, run_dir: Path, label: str, metrics: dict,
+                       declared: dict | None = None) -> None:
+        if str(run_dir) in task["source_dirs"]:
+            return
+        task["source_dirs"].append(str(run_dir))
+        record = {"label": label, "source_dir": str(run_dir), "metrics": _jsonable(metrics), "files": []}
+        task["records"].append(record)
+        if not run_dir.is_dir():
+            task["warnings"].append(f"批次运行目录缺失：{run_dir}")
+            return
+        if not ResultsLibrary._marked(run_dir):
+            task["warnings"].append(f"批次引用的运行记录缺失：{run_dir}")
+        if isinstance(declared, dict):
+            for file_label, value in declared.items():
+                if not isinstance(value, str):
+                    task["warnings"].append(f"批次结果路径格式不正确：{file_label}")
+                    continue
+                candidate = Path(value)
+                if not candidate.is_absolute():
+                    candidate = run_dir / candidate
+                candidate = _path(candidate)
+                if not candidate.is_relative_to(run_dir):
+                    task["warnings"].append(f"跳过运行目录之外的结果引用：{file_label}")
+                elif not candidate.is_file():
+                    task["warnings"].append(f"批次结果文件缺失：{file_label}（{candidate}）")
+        for path in sorted(run_dir.iterdir()):
+            if path.is_file() and not path.is_symlink() and (path.suffix.lower() in _IMAGES or path.name in _RECORDS):
+                record["files"].append({"label": path.name, "source": str(path), "path": str(path), "copied": False})
+                if path.suffix.lower() in _IMAGES:
+                    task["images"].append(str(path))

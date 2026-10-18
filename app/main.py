@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import json
 import queue
 import subprocess
 import threading
@@ -20,8 +21,11 @@ from app.david_ui import DavidPanel
 from app.gene_annotation_ui import GeneAnnotationPanel
 from app.preset_ui import PresetPanel
 from app.zoom_preview import ZoomImagePreview
+from app.results_library import ResultsLibrary, native_path
+from app.results_history_ui import ResultsHistoryPanel
 from app.proteomics import (
     CONFIG_DIR,
+    FROZEN,
     RUNS_DIR,
     PREPROCESS_FILES,
     PipelineError,
@@ -62,6 +66,22 @@ ACETYL_METRICS = [
 ]
 
 
+def _workspace_paths(
+    runs_dir: Path, *, frozen: bool, home: Path | None = None,
+    local_appdata: Path | None = None,
+) -> tuple[Path, Path]:
+    """Compute preference and default library paths without touching disk."""
+    if not frozen:
+        return runs_dir.parent / "workspace-settings.json", runs_dir.parent / "项目结果"
+    user_home = home if home is not None else Path.home()
+    local = local_appdata
+    if local is None:
+        configured = os.environ.get("LOCALAPPDATA")
+        local = Path(configured) if configured else user_home / "AppData" / "Local"
+    return (local / "ProMS PASS" / "workspace-settings.json",
+            user_home / "Documents" / "ProMS PASS 结果")
+
+
 class ProMSApp(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
@@ -70,7 +90,22 @@ class ProMSApp(tk.Tk):
         self.minsize(1200, 720)
         self.configure(bg=PAGE_BG)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
-        RUNS_DIR.mkdir(parents=True, exist_ok=True)
+        # Executables share stable user folders across versions; source runs
+        # and patched tests stay beside RUNS_DIR. Initialization only reads.
+        self.runs_dir = Path(RUNS_DIR)
+        self.workspace_settings_path, default_results_root = _workspace_paths(
+            self.runs_dir, frozen=FROZEN)
+        self._workspace_settings = self._read_workspace_settings()
+        self.project_name_var = tk.StringVar(
+            value=str(self._workspace_settings.get("project_name") or "默认项目"))
+        self.active_project_name: str | None = None
+        self.workspace_notice_var = tk.StringVar(value="")
+        configured_root = self._workspace_settings.get("results_root")
+        results_root = (Path(configured_root).expanduser()
+                        if isinstance(configured_root, str) and configured_root.strip()
+                        else default_results_root)
+        self.results_library = ResultsLibrary(results_root)
+        self._history_imported_roots: set[str] = set()
 
         self.analysis_vars = {
             key: tk.StringVar(value=value)
@@ -120,10 +155,12 @@ class ProMSApp(tk.Tk):
             "acetyl": tk.StringVar(value="9"),
         }
         self.current_page = ""
+        self.preparation_var = tk.StringVar(value="蛋白组")
         self.preset_panel: PresetPanel | None = None
         self.graph_panel: GraphPanel | None = None
         self.david_panel: DavidPanel | None = None
         self.annotation_panel: GeneAnnotationPanel | None = None
+        self.history_panel: ResultsHistoryPanel | None = None
 
         self._configure_style()
         self._build_shell()
@@ -154,10 +191,10 @@ class ProMSApp(tk.Tk):
         nav.pack_propagate(False)
         tk.Label(nav, text="ProMS PASS", fg="white", bg=NAV_BG,
                  font=("Segoe UI", 19, "bold"), anchor="w").pack(
-                     fill="x", padx=22, pady=(28, 3))
+                     fill="x", padx=22, pady=(16, 3))
         tk.Label(nav, text="科研数据 · 分析 · 出图", fg="#a9bfdc", bg=NAV_BG,
                  font=("Segoe UI", 9), anchor="w").pack(
-                     fill="x", padx=23, pady=(0, 31))
+                     fill="x", padx=23, pady=(0, 12))
 
         self.nav_buttons: dict[str, tk.Button] = {}
 
@@ -166,7 +203,7 @@ class ProMSApp(tk.Tk):
                 nav, text=label, anchor="w", relief="flat",
                 bg=NAV_BG, fg="#dce8f7", activebackground=NAV_ACTIVE,
                 activeforeground="white", bd=0,
-                padx=34 if child else 23, pady=8 if child else 11,
+                padx=34 if child else 23, pady=5,
                 font=("Segoe UI", 10 if child else 11),
                 command=lambda target=page: self._show_page(target),
             )
@@ -176,28 +213,42 @@ class ProMSApp(tk.Tk):
         def add_group(label: str) -> None:
             tk.Label(
                 nav, text=label, anchor="w", bg=NAV_BG, fg="#9bb0cb",
-                font=("Segoe UI", 10, "bold"), padx=23, pady=8,
-            ).pack(fill="x", padx=8, pady=(11, 0))
+                font=("Segoe UI", 10, "bold"), padx=23, pady=4,
+            ).pack(fill="x", padx=8, pady=(7, 0))
 
         add_navigation("overview", "概览")
-        add_group("数据预处理")
-        add_navigation("preprocess", "蛋白组预处理", child=True)
-        add_navigation("acetyl", "乙酰化组预处理", child=True)
-        add_navigation("annotation", "LOC 基因注释", child=True)
+        add_group("数据处理")
+        add_navigation("preparation", "数据预处理")
+        add_navigation("annotation", "LOC 基因注释")
         add_navigation("david", "DAVID 富集分析")
-        add_navigation("gallery", "图形绘制")
+        add_group("绘图与流程")
+        add_navigation("gallery", "绘图工作台")
         add_navigation("presets", "预设批处理")
+        add_navigation("history", "结果与历史")
+
+        project = tk.Frame(nav, bg=NAV_BG)
+        project.pack(fill="x", padx=20, pady=(8, 0))
+        tk.Label(project, text="当前项目", anchor="w", bg=NAV_BG,
+                 fg="#9bb0cb", font=("Segoe UI", 10)).pack(fill="x")
+        self.project_name_entry = ttk.Entry(project, textvariable=self.project_name_var)
+        self.project_name_entry.pack(fill="x", pady=(4, 4))
+        self.project_name_entry.bind("<Return>", lambda _event: self._save_project())
+        self.save_project_button = ttk.Button(project, text="保存项目名称", command=self._save_project)
+        self.save_project_button.pack(fill="x")
+        tk.Label(project, textvariable=self.workspace_notice_var, anchor="w",
+                 justify="left", wraplength=176, height=2, bg=NAV_BG, fg="#a9bfdc",
+                 font=("Segoe UI", 9)).pack(fill="x", pady=(5, 0))
 
         tk.Label(nav, text="原始输入只读\n每次运行独立保存",
                  fg="#9bb0cb", bg=NAV_BG, justify="left",
                  font=("Segoe UI", 9)).pack(
-                     side="bottom", fill="x", padx=23, pady=14)
+                     side="bottom", fill="x", padx=23, pady=10)
         tk.Button(
-            nav, text="打开全部运行目录", anchor="w", relief="flat",
+            nav, text="打开当前项目结果", anchor="w", relief="flat",
             bg=NAV_BG, fg="#dce8f7", activebackground=NAV_ACTIVE,
-            activeforeground="white", bd=0, padx=23, pady=9,
+            activeforeground="white", bd=0, padx=23, pady=7,
             font=("Segoe UI", 10),
-            command=lambda: self._open_path(RUNS_DIR),
+            command=self._open_current_project_results,
         ).pack(side="bottom", fill="x", padx=8)
 
         self.content = tk.Frame(shell, bg=PAGE_BG)
@@ -223,21 +274,26 @@ class ProMSApp(tk.Tk):
     def _show_page(self, page: str) -> None:
         if self.running:
             return
+        if page == "preparation":
+            page = "acetyl" if self.preparation_var.get() == "乙酰化组" else "preprocess"
+        if page in {"preprocess", "acetyl"}:
+            self.preparation_var.set("乙酰化组" if page == "acetyl" else "蛋白组")
         self.current_page = page
         for item in self.page_body.winfo_children():
-            if item in (self.preset_panel, self.graph_panel, self.david_panel, self.annotation_panel):
+            if item in (self.preset_panel, self.graph_panel, self.david_panel, self.annotation_panel, self.history_panel):
                 item.pack_forget()
             else:
                 item.destroy()
+        navigation_page = "preparation" if page in {"preprocess", "acetyl"} else page
         for name, button in self.nav_buttons.items():
-            button.configure(bg=NAV_ACTIVE if name == page else NAV_BG)
+            button.configure(bg=NAV_ACTIVE if name == navigation_page else NAV_BG)
         if page == "preprocess":
-            self.title_label.configure(text="蛋白组预处理")
+            self.title_label.configure(text="数据预处理")
             self.subtitle_label.configure(
-                text="蛋白组 Excel → 校验 → 中心化 → 差异分析 → 蛋白组图形")
+                text="选择处理方式生成数据结果，再到绘图工作台自由组合图形")
             self._build_work_page("preprocess")
         elif page == "acetyl":
-            self.title_label.configure(text="乙酰化组预处理")
+            self.title_label.configure(text="数据预处理")
             self.subtitle_label.configure(
                 text="乙酰化位点 Excel + 蛋白组中心化结果 → 丰度矫正 → 乙酰化组图形")
             self._build_work_page("acetyl")
@@ -261,13 +317,22 @@ class ProMSApp(tk.Tk):
             if self.preset_panel is None or not self.preset_panel.winfo_exists():
                 self.preset_panel = PresetPanel(self.page_body, self)
             self.preset_panel.pack(fill="both", expand=True)
+        elif page == "history":
+            self.title_label.configure(text="结果与历史")
+            self.subtitle_label.configure(text="按项目找回任务，预览图片并打开保存位置")
+            if self.history_panel is None or not self.history_panel.winfo_exists():
+                self.history_panel = ResultsHistoryPanel(self.page_body, self)
+            self.history_panel.pack(fill="both", expand=True)
+            root_key = str(self.results_library.root)
+            self.history_panel.refresh(import_legacy=root_key not in self._history_imported_roots)
+            self._history_imported_roots.add(root_key)
         elif page == "overview":
             self.title_label.configure(text="工作台概览")
             self.subtitle_label.configure(text="本地运行 · 原始材料只读 · 结果可追溯")
             self._build_overview()
         elif page == "gallery":
-            self.title_label.configure(text="图形绘制")
-            self.subtitle_label.configure(text="火山图、质量评估、差异热图与联合分析统一从这里选择")
+            self.title_label.configure(text="绘图工作台")
+            self.subtitle_label.configure(text="先选择数据集，再勾选图形；每张图的参数与结果独立保存")
             if self.graph_panel is None or not self.graph_panel.winfo_exists():
                 self.graph_panel = GraphPanel(self.page_body, self)
             self.graph_panel.pack(fill="both", expand=True)
@@ -279,15 +344,15 @@ class ProMSApp(tk.Tk):
     def _build_overview(self) -> None:
         box = tk.Frame(self.page_body, bg="white", padx=32, pady=30)
         box.pack(fill="x")
-        tk.Label(box, text="蛋白组、乙酰化组与批量分析", bg="white", fg=TEXT,
+        tk.Label(box, text="选择数据，自由组合图形", bg="white", fg=TEXT,
                  font=("Segoe UI", 17, "bold")).pack(anchor="w")
         tk.Label(
-            box, text="分别预处理蛋白组与乙酰化组数据，再用各自的结果绘图。",
+            box, text="数据预处理 → 选择数据集 → 勾选火山图、PCA 等图形 → 运行与预览",
             bg="white", fg=MUTED, font=("Segoe UI", 11)
         ).pack(anchor="w", pady=(9, 22))
-        ttk.Button(box, text="开始蛋白组预处理",
-                   command=lambda: self._show_page("preprocess")).pack(anchor="w")
-        ttk.Button(box, text="进入图形绘制",
+        ttk.Button(box, text="选择数据预处理方式",
+                   command=lambda: self._show_page("preparation")).pack(anchor="w")
+        ttk.Button(box, text="进入绘图工作台",
                    command=lambda: self._show_page("gallery")).pack(anchor="w", pady=(9, 0))
         ttk.Button(box, text="进入 DAVID 富集分析",
                    command=lambda: self._show_page("david")).pack(anchor="w", pady=(9, 0))
@@ -297,7 +362,7 @@ class ProMSApp(tk.Tk):
             ("已接入 · 蛋白组预处理", "输入校验、中心化、差异分析与独立运行记录"),
             ("已接入 · 乙酰化组预处理", "合并乙酰化位点，按蛋白组丰度矫正并生成差异结果"),
             ("已接入 · DAVID 富集分析", "从差异结果准备基因列表，选择物种并获取 GO / KEGG 结果"),
-            ("已接入 · 图形绘制", "集中选择火山图、PCA、相关性、热图、联合统计等图形"),
+            ("已接入 · 绘图工作台", "数据和图形独立选择，支持同时生成多张图与切换预览"),
             ("已接入 · 预设批处理", "保存模块组合与参数，为多组数据顺序运行并汇总结果"),
         ]:
             card = tk.Frame(self.page_body, bg="white", padx=28, pady=18)
@@ -323,11 +388,27 @@ class ProMSApp(tk.Tk):
             fields = ACETYL_METRICS if stage == "acetyl" else METRICS
             for key, _ in fields:
                 self.metric_vars[key].set("—")
-        self.page_body.grid_columnconfigure(0, minsize=465)
-        self.page_body.grid_columnconfigure(1, weight=1)
-        self.page_body.grid_rowconfigure(0, weight=1)
-        left = tk.Frame(self.page_body, bg=PAGE_BG)
-        right = tk.Frame(self.page_body, bg=PAGE_BG)
+        self.page_body.grid_columnconfigure(0, weight=1, minsize=0)
+        self.page_body.grid_columnconfigure(1, weight=0, minsize=0)
+        self.page_body.grid_rowconfigure(0, weight=0)
+        self.page_body.grid_rowconfigure(1, weight=1)
+        selection = ttk.Frame(self.page_body)
+        selection.grid(row=0, column=0, sticky="ew", pady=(0, 12))
+        ttk.Label(selection, text="数据预处理方式").pack(side="left", padx=(0, 10))
+        self.preparation_combo = ttk.Combobox(
+            selection, textvariable=self.preparation_var,
+            values=("蛋白组", "乙酰化组"), state="readonly", width=22,
+        )
+        self.preparation_combo.pack(side="left")
+        self.preparation_combo.bind("<<ComboboxSelected>>", lambda _event: self._show_page("preparation"))
+        ttk.Label(selection, text="处理完成后，可单独选择图形，无需重复计算。", foreground=MUTED).pack(side="left", padx=15)
+        work = tk.Frame(self.page_body, bg=PAGE_BG)
+        work.grid(row=1, column=0, sticky="nsew")
+        work.grid_columnconfigure(0, minsize=465)
+        work.grid_columnconfigure(1, weight=1)
+        work.grid_rowconfigure(0, weight=1)
+        left = tk.Frame(work, bg=PAGE_BG)
+        right = tk.Frame(work, bg=PAGE_BG)
         left.grid(row=0, column=0, sticky="nsew", padx=(0, 16))
         right.grid(row=0, column=1, sticky="nsew")
         if stage == "preprocess":
@@ -588,11 +669,16 @@ class ProMSApp(tk.Tk):
             self.summary_dir_button.grid(row=index // 3, column=index % 3,
                                          sticky="ew", padx=3, pady=3)
 
+        self.plot_workspace_button = ttk.Button(
+            results, text="用本次结果选择图形", state="disabled",
+            command=lambda kind=stage: self._open_graphs_from_preprocess(kind),
+        )
+        self.plot_workspace_button.pack(anchor="w", pady=(11, 0))
         self.enrichment_button = ttk.Button(
             results, text="用本次结果进入 DAVID 富集分析", state="disabled",
             command=lambda kind=stage: self._open_david_from_preprocess(kind),
         )
-        self.enrichment_button.pack(anchor="w", pady=(11, 0))
+        self.enrichment_button.pack(anchor="w", pady=(6, 0))
         self.annotation_button = ttk.Button(
             results, text="用本次结果补全 LOC 基因注释", state="disabled",
             command=lambda kind=stage: self._open_annotation_from_preprocess(kind),
@@ -639,9 +725,14 @@ class ProMSApp(tk.Tk):
         self._start_task("acetyl", (ace_file, protein_file, font_size))
 
     def _start_task(self, stage: str, args: tuple[object, ...]) -> None:
+        self.capture_project()
+        self.active_task_title = ("蛋白组预处理" if stage == "preprocess" else "乙酰化组预处理")
+        if args:
+            self.active_task_title += f" · {Path(str(args[0])).stem}"
         self.running = True
         self.cancel_event = threading.Event()
         self.run_button.configure(state="disabled")
+        self.preparation_combo.configure(state="disabled")
         self.cancel_button.configure(state="normal")
         self.progress.start(12)
         task_name = {
@@ -705,12 +796,11 @@ class ProMSApp(tk.Tk):
             while True:
                 stage, kind, payload = self.events.get_nowait()
                 self.running = False
+                self._set_project_controls(False)
                 self.progress.stop()
                 self.run_button.configure(state="normal")
+                self.preparation_combo.configure(state="readonly")
                 self.cancel_button.configure(state="disabled")
-                if self.close_after_cancel:
-                    self.destroy()
-                    return
                 if kind == "complete":
                     result = payload
                     assert isinstance(payload, tuple) and len(payload) == 2
@@ -728,11 +818,24 @@ class ProMSApp(tk.Tk):
                     elif stage == "acetyl":
                         self.acetyl_preprocess_dir_var.set(str(result.run_dir))
                     self._display_result(result, stage)
+                    archived = [("预处理数据", result)]
+                    if isinstance(summary, RunResult):
+                        archived.append(("上下调柱状图", summary))
+                    self.record_results(
+                        archived, dataset="protein" if stage == "preprocess" else "acetyl",
+                        title=getattr(self, "active_task_title", "数据预处理"),
+                        project=self.active_project_name,
+                        status="partial" if isinstance(summary, Exception) else "complete",
+                        task_key=f"{stage}:{result.run_dir}",
+                    )
                 else:
                     error = payload
                     log = error.log if isinstance(error, PipelineError) else ""
                     self.status_label.configure(text=f"运行失败：{error}", fg="#b4233a")
                     self._set_log(log or str(error))
+                if self.close_after_cancel:
+                    self.destroy()
+                    return
         except queue.Empty:
             pass
         self.poll_after_id = self.after(150, self._poll_events)
@@ -763,6 +866,7 @@ class ProMSApp(tk.Tk):
             self.summary_dir_button.configure(state=state)
         self.enrichment_button.configure(state="normal")
         self.annotation_button.configure(state="normal")
+        self.plot_workspace_button.configure(state="normal")
         log = result.log + f"\n结果目录：{result.run_dir}\n"
         if summary is not None:
             log += f"上下调柱状图：{summary.run_dir}\n"
@@ -783,10 +887,130 @@ class ProMSApp(tk.Tk):
         self.log_text.configure(state="disabled")
         self.log_text.see("end")
 
+    def _read_workspace_settings(self) -> dict:
+        try:
+            settings = json.loads(self.workspace_settings_path.read_text(encoding="utf-8"))
+            return settings if isinstance(settings, dict) else {}
+        except (OSError, ValueError, TypeError):
+            return {}
+
+    def _write_workspace_settings(self, **changes: str) -> None:
+        settings = {**self._workspace_settings, **changes}
+        self.workspace_settings_path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = self.workspace_settings_path.with_suffix(".json.tmp")
+        temporary.write_text(json.dumps(settings, ensure_ascii=False, indent=2) + "\n",
+                             encoding="utf-8")
+        temporary.replace(self.workspace_settings_path)
+        self._workspace_settings = settings
+
+    def _set_project_controls(self, busy: bool) -> None:
+        state = "disabled" if busy else "normal"
+        self.project_name_entry.configure(state=state)
+        self.save_project_button.configure(state=state)
+
+    def capture_project(self) -> str:
+        """Freeze the project at task start so later UI edits cannot move it."""
+        self.active_project_name = self.project_name_var.get().strip() or "默认项目"
+        self.project_name_var.set(self.active_project_name)
+        self._set_project_controls(True)
+        try:
+            self._write_workspace_settings(project_name=self.active_project_name)
+        except OSError as exc:
+            self.workspace_notice_var.set(f"项目名称未保存，任务仍会继续：{exc}")
+        return self.active_project_name
+
+    def _save_project(self) -> bool:
+        if self.running:
+            self.workspace_notice_var.set("任务运行中，完成后可保存项目名称。")
+            return False
+        name = self.project_name_var.get().strip() or "默认项目"
+        try:
+            self._write_workspace_settings(project_name=name)
+        except OSError as exc:
+            self.workspace_notice_var.set(f"项目名称未保存：{exc}")
+            return False
+        self.project_name_var.set(name)
+        self.active_project_name = None
+        self.workspace_notice_var.set(f"当前项目：{name}")
+        self._set_project_controls(False)
+        if self.history_panel is not None and self.history_panel.winfo_exists():
+            self.history_panel.refresh()
+        return True
+
+    def choose_results_root(self) -> bool:
+        if self.running:
+            self.workspace_notice_var.set("任务运行中，完成后可更改成果库位置。")
+            return False
+        folder = filedialog.askdirectory(
+            title="选择成果库保存位置", initialdir=str(self.results_library.root), parent=self)
+        if not folder:
+            return False
+        root = Path(folder).expanduser().resolve()
+        library = ResultsLibrary(root)
+        try:
+            self._write_workspace_settings(results_root=str(root))
+        except OSError as exc:
+            self.workspace_notice_var.set(f"成果库位置未保存：{exc}")
+            return False
+        self.results_library = library
+        self.workspace_notice_var.set("成果库位置已保存；新任务会保存至此。")
+        return True
+
+    def record_result(self, result: RunResult, *, dataset: str, title: str,
+                      label: str = "", task_key: str | None = None,
+                      status: str = "complete", project: str | None = None) -> dict | None:
+        return self.record_results([(label, result)], dataset=dataset, title=title,
+                                   task_key=task_key, status=status, project=project)
+
+    def record_results(self, results: list[tuple[str, RunResult]], *, dataset: str,
+                       title: str, status: str = "complete", task_key: str | None = None,
+                       project: str | None = None) -> dict | None:
+        """Preserve successful calculations even when a separate archive fails."""
+        if not results:
+            return None
+        project_name = project or self.active_project_name or self.project_name_var.get().strip() or "默认项目"
+        try:
+            entry = self.results_library.archive_results(
+                results, project=project_name, dataset=dataset, title=title,
+                status=status, task_key=task_key,
+            )
+        except Exception as exc:
+            text = f"计算结果已保留，成果库保存失败：{exc}"
+            self.workspace_notice_var.set(text)
+            if hasattr(self, "status_label") and self.status_label.winfo_exists():
+                self.status_label.configure(text=text, fg="#b4233a")
+            return None
+        self.workspace_notice_var.set(f"已保存到项目：{project_name}")
+        if self.history_panel is not None and self.history_panel.winfo_exists():
+            self.history_panel.refresh()
+        return entry
+
+    def _open_current_project_results(self) -> None:
+        project = self.project_name_var.get().strip() or "默认项目"
+        folder = self.results_library.project_folder(project)
+        if folder.is_dir():
+            self._open_raw_path(folder)
+        else:
+            self._show_page("history")
+
     def _open_path(self, path: Path) -> None:
+        path = native_path(path)
+        if path.is_dir():
+            try:
+                entry = self.results_library.find_source(path)
+            except Exception:
+                entry = None
+            if entry:
+                image_folder = native_path(entry.get("image_folder") or entry["folder"])
+                folder = native_path(entry["folder"])
+                path = image_folder if image_folder.is_dir() else folder
+        self._open_raw_path(path)
+
+    def _open_raw_path(self, path: Path) -> None:
         try:
             if os.name == "nt":
-                os.startfile(str(path))
+                value = os.fspath(native_path(path)) if len(str(path)) >= 248 else str(path)
+                os.startfile(value)
             else:
                 subprocess.Popen(["xdg-open", str(path)])
         except OSError as exc:
@@ -822,6 +1046,16 @@ class ProMSApp(tk.Tk):
                 "蛋白组" if stage == "preprocess" else "乙酰化组"
             )
             self.david_panel.source_var.set(str(result.run_dir))
+
+    def _open_graphs_from_preprocess(self, stage: str) -> None:
+        result = self.results.get(stage)
+        if result is None:
+            return
+        self._show_page("gallery")
+        if self.graph_panel is not None:
+            self.graph_panel.select_dataset(
+                "protein" if stage == "preprocess" else "acetyl", str(result.run_dir),
+            )
 
     def _open_annotation_from_preprocess(self, stage: str) -> None:
         result = self.results.get(stage)

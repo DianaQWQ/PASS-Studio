@@ -25,8 +25,19 @@ from app.presets import (
     STAGES,
 )
 from app.david_analysis import SPECIES_TAXIDS
+from app.data_workflow import (
+    chart_catalog,
+    dataset_catalog,
+    dataset_from_legacy_graph,
+    resolve_graph_key,
+    special_chart_catalog,
+)
 from app.graphs import catalog as graph_catalog
-from app.proteomics import CONFIG_DIR, PipelineError
+from app.proteomics import CONFIG_DIR, PipelineError, RunResult
+from app.graph_ui import (
+    _image_folder, _open_raw_path, _project_snapshot, _release_project,
+    _result_dataset, _save_result_entry,
+)
 
 if TYPE_CHECKING:
     from app.main import ProMSApp
@@ -75,6 +86,14 @@ class PresetPanel(tk.Frame):
             for stage in STAGE_ORDER
         }
         self.graph_settings: dict[str, dict[str, str]] = {}
+        self.dataset_specs = dataset_catalog()
+        self.graph_dataset_var = tk.StringVar(
+            master=app, value=self.dataset_specs[0].label if self.dataset_specs else ""
+        )
+        self.graph_summary_var = tk.StringVar(master=app)
+        self.graph_dataset_info_var = tk.StringVar(master=app)
+        self.dataset_graph_keys: tuple[str, ...] = ()
+        self.dataset_graph_buttons: dict[str, ttk.Checkbutton] = {}
         self.david_vars = {
             key: tk.StringVar(
                 master=app,
@@ -94,6 +113,9 @@ class PresetPanel(tk.Frame):
         self.events: queue.Queue[tuple[str, object]] = queue.Queue()
         self.poll_id: str | None = None
         self.batch_result: BatchResult | None = None
+        self.batch_entry: dict | None = None
+        self._run_project: str | None = None
+        self._run_preset: WorkflowPreset | None = None
         self._build()
         self._reload_presets()
         self._update_dependencies()
@@ -115,25 +137,27 @@ class PresetPanel(tk.Frame):
             row=0, column=2, padx=(9, 0)
         )
 
-        choices = ttk.Frame(preset_box)
+        choices = ttk.LabelFrame(preset_box, text="数据预处理 · 可独立选择", padding=7)
         choices.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(10, 2))
-        ttk.Label(choices, text="数据预处理", width=12).pack(side="left", padx=(0, 12))
         for stage in ("preprocess", "acetyl"):
             ttk.Checkbutton(
                 choices, text=STAGE_LABELS[stage], variable=self.stage_vars[stage],
                 command=self._update_dependencies,
             ).pack(side="left", padx=(0, 17))
-        ttk.Checkbutton(choices, text="LOC 基因注释", variable=self.stage_vars["gene_annotation"],
-                        command=self._annotation_toggle).pack(side="left", padx=(0, 7))
-        ttk.Button(choices, text="注释参数…", command=self._annotation_settings).pack(side="left")
+        ttk.Label(choices, text="单独绘图可直接使用已有预处理结果。",
+                  foreground="#63758d").pack(side="left", padx=(6, 0))
 
-        david_box = ttk.LabelFrame(preset_box, text="DAVID 富集分析 · 预处理后运行", padding=7)
+        david_box = ttk.LabelFrame(preset_box, text="可选分析 · 仅勾选后运行", padding=7)
         david_box.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(6, 2))
+        ttk.Checkbutton(david_box, text="LOC 基因注释", variable=self.stage_vars["gene_annotation"],
+                        command=self._annotation_toggle).grid(row=0, column=0, sticky="w")
+        ttk.Button(david_box, text="注释参数…", command=self._annotation_settings).grid(
+            row=0, column=1, sticky="w", pady=(0, 5))
         ttk.Checkbutton(
             david_box, text=STAGE_LABELS["david_enrichment"],
             variable=self.stage_vars["david_enrichment"],
             command=self._update_dependencies,
-        ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 5))
+        ).grid(row=0, column=2, columnspan=4, sticky="w", pady=(0, 5))
         controls = (
             ("数据", "dataset", tuple(DAVID_DATASETS)),
             ("方向", "direction", tuple(DAVID_DIRECTIONS)),
@@ -167,28 +191,62 @@ class PresetPanel(tk.Frame):
             foreground="#63758d",
         ).grid(row=4, column=0, columnspan=6, sticky="w", pady=(5, 0))
 
-        graph_box = ttk.LabelFrame(preset_box, text="图形绘制 · 选择模块", padding=7)
+        graph_box = ttk.LabelFrame(preset_box, text="图形绘制 · 数据集与图形自由组合", padding=7)
         graph_box.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(6, 2))
         graph_box.grid_columnconfigure(0, weight=1)
-        graph_canvas = tk.Canvas(graph_box, height=125, highlightthickness=0)
+        self.graph_tabs = ttk.Notebook(graph_box)
+        self.graph_tabs.grid(row=0, column=0, sticky="ew")
+        common_tab = ttk.Frame(self.graph_tabs, padding=7)
+        common_tab.grid_columnconfigure(1, weight=1)
+        self.graph_tabs.add(common_tab, text="通用图形")
+        ttk.Label(common_tab, text="数据集").grid(row=0, column=0, sticky="w", padx=(0, 9))
+        self.graph_dataset_combo = ttk.Combobox(
+            common_tab, textvariable=self.graph_dataset_var,
+            values=tuple(spec.label for spec in self.dataset_specs), state="readonly",
+        )
+        self.graph_dataset_combo.grid(row=0, column=1, sticky="ew")
+        self.graph_dataset_combo.bind("<<ComboboxSelected>>", self._switch_graph_dataset)
+        ttk.Button(common_tab, text="当前数据集图形参数…",
+                   command=self._edit_dataset_graph_settings).grid(
+                       row=0, column=2, padx=(9, 0))
+        ttk.Label(common_tab, textvariable=self.graph_dataset_info_var,
+                  foreground="#63758d", wraplength=850, justify="left").grid(
+                      row=1, column=0, columnspan=3, sticky="w", pady=(6, 3))
+        self.dataset_graph_frame = ttk.Frame(common_tab)
+        self.dataset_graph_frame.grid(row=2, column=0, columnspan=3, sticky="ew")
+        ttk.Label(common_tab, text="切换数据集会保留各组勾选；可组合蛋白组火山图、乙酰化组 PCA 等不同图形。",
+                  foreground="#63758d", wraplength=850).grid(
+                      row=3, column=0, columnspan=3, sticky="w", pady=(6, 0))
+
+        special_tab = ttk.Frame(self.graph_tabs, padding=7)
+        special_tab.grid_columnconfigure(0, weight=1)
+        self.graph_tabs.add(special_tab, text="专用与联合图")
+        graph_canvas = tk.Canvas(special_tab, height=110, highlightthickness=0)
         graph_canvas.grid(row=0, column=0, sticky="ew")
-        graph_scroll = ttk.Scrollbar(graph_box, orient="vertical",
-                                     command=graph_canvas.yview)
+        graph_scroll = ttk.Scrollbar(special_tab, orient="vertical", command=graph_canvas.yview)
         graph_scroll.grid(row=0, column=1, sticky="ns")
         graph_canvas.configure(yscrollcommand=graph_scroll.set)
         graph_frame = ttk.Frame(graph_canvas)
-        graph_window = graph_canvas.create_window((0, 0), window=graph_frame,
-                                                   anchor="nw")
+        graph_window = graph_canvas.create_window((0, 0), window=graph_frame, anchor="nw")
         graph_frame.bind("<Configure>", lambda _event: graph_canvas.configure(
             scrollregion=graph_canvas.bbox("all")))
         graph_canvas.bind("<Configure>", lambda event: graph_canvas.itemconfigure(
             graph_window, width=event.width))
-        for index, spec in enumerate(graph_catalog()):
+        self.special_graph_keys = tuple(
+            spec.key for spec in special_chart_catalog() if spec.key in self.stage_vars
+        )
+        for index, key in enumerate(self.special_graph_keys):
             ttk.Checkbutton(
-                graph_frame, text=spec.label, variable=self.stage_vars[spec.key],
+                graph_frame, text=GRAPH_SPECS[key].label, variable=self.stage_vars[key],
                 command=self._update_dependencies,
-            ).grid(row=index // 3, column=index % 3, sticky="w",
-                   padx=(0, 14), pady=3)
+            ).grid(row=index // 2, column=index % 2, sticky="w", padx=(0, 14), pady=3)
+        ttk.Button(special_tab, text="已选专用与联合图参数…",
+                   command=self._edit_special_graph_settings).grid(
+                       row=1, column=0, sticky="w", pady=(7, 0))
+        ttk.Label(graph_box, textvariable=self.graph_summary_var,
+                  foreground="#63758d", wraplength=890, justify="left").grid(
+                      row=1, column=0, sticky="w", pady=(7, 0))
+        self._switch_graph_dataset()
 
         ttk.Label(
             preset_box, textvariable=self.info_var, foreground="#63758d",
@@ -281,14 +339,20 @@ class PresetPanel(tk.Frame):
             run_box, text="取消", command=self.request_cancel, state="disabled"
         )
         self.cancel_button.grid(row=0, column=1, sticky="w", padx=(8, 0))
+        result_actions = ttk.Frame(run_box)
+        result_actions.grid(row=0, column=2, columnspan=2, sticky="e")
         self.open_folder_button = ttk.Button(
-            run_box, text="打开批次文件夹", command=self._open_batch_folder, state="disabled"
+            result_actions, text="打开图片目录", command=self._open_batch_folder, state="disabled"
         )
-        self.open_folder_button.grid(row=0, column=2, padx=(8, 0))
+        self.open_folder_button.pack(side="left", padx=(8, 0))
+        self.open_raw_button = ttk.Button(
+            result_actions, text="打开原始技术结果", command=self._open_batch_raw_folder, state="disabled"
+        )
+        self.open_raw_button.pack(side="left", padx=(8, 0))
         self.open_summary_button = ttk.Button(
-            run_box, text="打开批次汇总 CSV", command=self._open_summary, state="disabled"
+            result_actions, text="打开批次汇总 CSV", command=self._open_summary, state="disabled"
         )
-        self.open_summary_button.grid(row=0, column=3, padx=(8, 0))
+        self.open_summary_button.pack(side="left", padx=(8, 0))
         self.progress = ttk.Progressbar(run_box, mode="determinate")
         self.progress.grid(row=1, column=0, columnspan=4, sticky="ew", pady=(10, 4))
         ttk.Label(run_box, textvariable=self.status_var).grid(
@@ -351,11 +415,103 @@ class PresetPanel(tk.Frame):
         if design == "bundled:sample-design.csv":
             design = str(CONFIG_DIR / "sample-design.csv")
         self.app.design_var.set(design)
+        # Start on a dataset used by this preset while keeping all datasets' flags.
+        for key in preset.stages:
+            pair = dataset_from_legacy_graph(key)
+            if pair is not None:
+                dataset = next((item for item in self.dataset_specs
+                                if item.key == pair[0]), None)
+                if dataset is not None:
+                    self.graph_dataset_var.set(dataset.label)
+                    break
+        self._switch_graph_dataset()
         self._update_dependencies()
         self.status_var.set(f"已载入预设：{preset.name}。可直接运行或另存为新预设。")
 
     def _selected_stages(self) -> tuple[str, ...]:
         return tuple(stage for stage in STAGE_ORDER if self.stage_vars[stage].get())
+
+    def _active_graph_dataset(self):
+        return next((spec for spec in self.dataset_specs
+                     if spec.label == self.graph_dataset_var.get()), None)
+
+    def _switch_graph_dataset(self, _event: object = None) -> None:
+        """Bind visible choices to persistent legacy flags instead of copying state."""
+        for child in self.dataset_graph_frame.winfo_children():
+            child.destroy()
+        self.dataset_graph_buttons = {}
+        keys: list[str] = []
+        dataset = self._active_graph_dataset()
+        if dataset is None:
+            self.graph_dataset_info_var.set("尚无可用于批处理的数据集。")
+            self.dataset_graph_keys = ()
+            return
+        unsupported = False
+        for index, chart in enumerate(chart_catalog(dataset.key)):
+            try:
+                key = resolve_graph_key(dataset.key, chart.key)
+            except (ValueError, KeyError, PipelineError):
+                key = ""
+            if key not in self.stage_vars:
+                unsupported = True
+                # An adapter can support standalone plotting before batch inputs
+                # and legacy stage registration have been implemented for it.
+                variable = tk.BooleanVar(master=self.app, value=False)
+                button = ttk.Checkbutton(self.dataset_graph_frame,
+                                         text=chart.label + "（批处理待接入）",
+                                         variable=variable, state="disabled")
+                button._unsupported_variable = variable
+            else:
+                keys.append(key)
+                button = ttk.Checkbutton(
+                    self.dataset_graph_frame, text=chart.label,
+                    variable=self.stage_vars[key], command=self._update_dependencies,
+                )
+            button.grid(row=index // 3, column=index % 3,
+                        sticky="w", padx=(0, 15), pady=3)
+            self.dataset_graph_buttons[chart.key] = button
+        self.dataset_graph_keys = tuple(keys)
+        text = dataset.description
+        if unsupported:
+            text += " 此数据集尚未接入批次清单，请在绘图页面单独运行。"
+        self.graph_dataset_info_var.set(text)
+
+    def _required_input_fields(self) -> tuple[str, ...]:
+        preset = self._snapshot("临时预设")
+        produced: set[str] = set()
+        required: set[str] = set()
+        for stage in preset.stages:
+            spec = STAGES[stage]
+            required.update(key for key in stage_required_inputs(spec, preset)
+                            if key not in produced)
+            produced.update(spec.produced_inputs)
+        return tuple(key for key in CSV_FIELDS if key == "label" or key in required)
+
+    def _update_graph_summary(self) -> None:
+        selected = set(self._selected_stages())
+        groups: list[str] = []
+        for dataset in self.dataset_specs:
+            labels: list[str] = []
+            for chart in chart_catalog(dataset.key):
+                try:
+                    key = resolve_graph_key(dataset.key, chart.key)
+                except (ValueError, KeyError, PipelineError):
+                    continue
+                if key in selected:
+                    labels.append(chart.label)
+            if labels:
+                groups.append(dataset.label + "：" + "、".join(labels))
+        special_count = sum(key in selected for key in self.special_graph_keys)
+        if special_count:
+            groups.append(f"专用与联合图：{special_count} 项")
+        self.graph_summary_var.set("已选图形 · " + "；".join(groups)
+                                   if groups else "尚未选择图形；也可仅运行数据预处理。")
+
+    def _edit_dataset_graph_settings(self) -> None:
+        self._edit_graph_settings(self.dataset_graph_keys)
+
+    def _edit_special_graph_settings(self) -> None:
+        self._edit_graph_settings(self.special_graph_keys)
 
     def _snapshot(self, name: str) -> WorkflowPreset:
         design = self.app.design_var.get().strip()
@@ -435,8 +591,9 @@ class PresetPanel(tk.Frame):
                 required.extend(name for name in stage_required_inputs(spec, preset)
                                 if name not in produced and name not in required)
                 produced.update(spec.produced_inputs)
-            text = "每组必填：" + "、".join(FIELD_LABELS.get(name, name)
-                                           for name in required) + "。"
+            text = ("每组必填：" + "、".join(FIELD_LABELS.get(name, name)
+                                              for name in required) + "。"
+                    if required else "所选模块无需额外批次输入。")
             if produced:
                 text += " 下游模块会使用本组新生成的预处理结果。"
             if "david_enrichment" in selected:
@@ -444,10 +601,14 @@ class PresetPanel(tk.Frame):
             if "gene_annotation" in selected:
                 text += " 请在“注释参数”中填写物种和 Taxonomy ID。"
         self.info_var.set(text)
+        self._update_graph_summary()
+        if hasattr(self, "table"):
+            self.table.configure(displaycolumns=("status",) + self._required_input_fields())
 
-    def _edit_graph_settings(self) -> None:
+    def _edit_graph_settings(self, graph_keys: tuple[str, ...] | None = None) -> None:
         selected = [key for key in self._selected_stages()
-                    if key in GRAPH_SPECS and GRAPH_SPECS[key].parameters]
+                    if key in GRAPH_SPECS and GRAPH_SPECS[key].parameters
+                    and (graph_keys is None or key in graph_keys)]
         if not selected:
             messagebox.showinfo("没有可编辑参数",
                                 "请先选择至少一个带参数的图形模块。",
@@ -570,8 +731,10 @@ class PresetPanel(tk.Frame):
     def _row_dialog(self, initial: dict[str, str] | None = None) -> dict[str, str] | None:
         dialog = tk.Toplevel(self.app)
         dialog.title("编辑一组数据" if initial else "添加一组数据")
-        dialog.geometry("900x650")
-        dialog.minsize(760, 590)
+        visible_fields = self._required_input_fields()
+        height = max(275, min(650, 155 + len(visible_fields) * 40))
+        dialog.geometry(f"900x{height}")
+        dialog.minsize(760, height)
         dialog.transient(self.app)
         dialog.grab_set()
         frame = ttk.Frame(dialog, padding=18)
@@ -601,7 +764,7 @@ class PresetPanel(tk.Frame):
                 ):
                     variables["label"].set(Path(selected).stem)
 
-        for index, key in enumerate(CSV_FIELDS):
+        for index, key in enumerate(visible_fields):
             ttk.Label(frame, text=FIELD_LABELS[key]).grid(
                 row=index, column=0, sticky="w", pady=5, padx=(0, 9)
             )
@@ -613,9 +776,10 @@ class PresetPanel(tk.Frame):
                     row=index, column=2, pady=5, padx=(8, 0)
                 )
         ttk.Label(
-            frame, text="按所选模块填写所需文件；其他栏可留空。",
+            frame, text="仅显示所选模块需要的输入；预处理生成的文件会自动传递。\n"
+                        "已填的其他输入仍保留，切换模块后可继续使用，导出 CSV 包含全部原有列。",
             foreground="#63758d",
-        ).grid(row=len(CSV_FIELDS), column=0, columnspan=3, sticky="w", pady=(10, 0))
+        ).grid(row=len(visible_fields), column=0, columnspan=3, sticky="w", pady=(10, 0))
         answer: list[dict[str, str]] = []
 
         def accept() -> None:
@@ -623,7 +787,7 @@ class PresetPanel(tk.Frame):
             dialog.destroy()
 
         buttons = ttk.Frame(frame)
-        buttons.grid(row=len(CSV_FIELDS) + 1, column=0, columnspan=3,
+        buttons.grid(row=len(visible_fields) + 1, column=0, columnspan=3,
                      sticky="e", pady=(18, 0))
         ttk.Button(buttons, text="取消", command=dialog.destroy).pack(side="right")
         ttk.Button(buttons, text="确定", command=accept).pack(side="right", padx=(0, 8))
@@ -652,10 +816,10 @@ class PresetPanel(tk.Frame):
         def current_source(key: str) -> str:
             variable = graph_sources.get(key)
             return variable.get().strip() if variable is not None else ""
-        if graph_key:
-            preprocess = current_source("protein_dir") or preprocess
-            acetyl_dir = current_source("acetyl_dir") or acetyl_dir
-            site_dir = current_source("site_dir") or site_dir
+        # Dataset inputs remain selected even when no chart is active.
+        preprocess = current_source("protein_dir") or preprocess
+        acetyl_dir = current_source("acetyl_dir") or acetyl_dir
+        site_dir = current_source("site_dir") or site_dir
         external_file = current_source("external_file")
         external_file_2 = current_source("external_file_2")
         enrichment_path = current_source("enrichment_path")
@@ -802,11 +966,15 @@ class PresetPanel(tk.Frame):
         warnings = self._row_warnings(preset)
         items = tuple(BatchItem(**self.rows[iid]) for iid in row_ids)
         self.david_email_var.set("")
+        self._run_project = _project_snapshot(self.app)
+        self._run_preset = preset
+        self.batch_entry = None
         self.app.running = True
         self.app.cancel_event = threading.Event()
         self.run_button.configure(state="disabled")
         self.cancel_button.configure(state="normal")
         self.open_folder_button.configure(state="disabled")
+        self.open_raw_button.configure(state="disabled")
         self.open_summary_button.configure(state="disabled")
         self.batch_result = None
         self.progress.configure(maximum=max(1, len(items) * len(stages)), value=0)
@@ -882,8 +1050,10 @@ class PresetPanel(tk.Frame):
                     "complete": "完成", "failed": "失败", "cancelled": "已取消",
                     "skipped": "跳过",
                 }.get(item.status, item.status))
+        self._archive_batch(payload)
         self._end_running()
         self.open_folder_button.configure(state="normal")
+        self.open_raw_button.configure(state="normal")
         if payload.summary_file.is_file():
             self.open_summary_button.configure(state="normal")
         title = {
@@ -895,6 +1065,36 @@ class PresetPanel(tk.Frame):
         if self.app.close_after_cancel:
             self.app.destroy()
 
+    def _archive_batch(self, payload: BatchResult) -> None:
+        results = []
+        datasets = set()
+        preset = self._run_preset
+        for item in payload.items:
+            for stage, result in item.stage_results.items():
+                if not isinstance(result, RunResult):
+                    continue
+                graph = GRAPH_SPECS.get(stage)
+                settings = {}
+                if preset is not None:
+                    settings = (preset.annotation_settings if stage == "gene_annotation" else
+                                preset.david_settings if stage == "david_enrichment" else
+                                preset.graph_settings.get(stage, {}))
+                dataset = _result_dataset(result, source_kind=graph.source_kind if graph else "",
+                                          module_key=stage, settings=settings)
+                datasets.add(dataset)
+                label = f"{item.index:02d} · {item.label} · {dataset} · {STAGE_LABELS.get(stage, stage)}"
+                results.append((label, result))
+        if not results:
+            return
+        dataset = next(iter(datasets)) if len(datasets) == 1 else "批处理"
+        self.status_var.set("计算完成，正在保存到项目结果…")
+        self.update_idletasks()
+        self.batch_entry = _save_result_entry(
+            self.app, "record_results", results, dataset=dataset,
+            title=preset.name if preset is not None else "预设批处理", status=payload.status,
+            task_key=str(payload.run_dir), project=self._run_project,
+        )
+
     def _finish_error(self, error: object) -> None:
         self._end_running()
         self.status_var.set(f"批次启动失败：{error}")
@@ -904,6 +1104,7 @@ class PresetPanel(tk.Frame):
 
     def _end_running(self) -> None:
         self.app.running = False
+        _release_project(self.app)
         self.run_button.configure(state="normal")
         self.cancel_button.configure(state="disabled")
 
@@ -928,11 +1129,15 @@ class PresetPanel(tk.Frame):
 
     def _open_batch_folder(self) -> None:
         if self.batch_result is not None:
-            self.app._open_path(self.batch_result.run_dir)
+            self.app._open_path(_image_folder(self.batch_entry, self.batch_result.run_dir))
+
+    def _open_batch_raw_folder(self) -> None:
+        if self.batch_result is not None:
+            _open_raw_path(self.app, self.batch_result.run_dir)
 
     def _open_summary(self) -> None:
         if self.batch_result is not None and self.batch_result.summary_file.is_file():
-            self.app._open_path(self.batch_result.summary_file)
+            _open_raw_path(self.app, self.batch_result.summary_file)
 
     def destroy(self) -> None:
         if self.poll_id is not None:

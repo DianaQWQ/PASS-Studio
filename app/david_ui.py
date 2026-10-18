@@ -286,6 +286,8 @@ class DavidPanel(tk.Frame):
         direction = DIRECTIONS[self.direction_var.get()]
         id_type = ID_CHOICES[self.id_type_var.get()]
         self.app.running = True
+        capture = getattr(self.app, "capture_project", None)
+        self._history_project = capture() if callable(capture) else None
         self.app.cancel_event = threading.Event()
         self.running_mode = "prepare" if prepare_only else "online"
         self._set_running(True)
@@ -354,6 +356,19 @@ class DavidPanel(tk.Frame):
         self.running_mode = ""
         self.app.running = False
         self._set_running(False)
+        release = getattr(self.app, "_set_project_controls", None)
+        if callable(release):
+            release(False)
+        if kind == "complete" and isinstance(payload, RunResult):
+            record = getattr(self.app, "record_result", None)
+            if callable(record):
+                try:
+                    record(payload, dataset=payload.metrics.get("dataset", "other"),
+                           title="DAVID 基因列表" if mode == "prepare" else "DAVID 富集分析",
+                           label="DAVID 结果", project=getattr(self, "_history_project", None),
+                           task_key=f"david:{payload.run_dir}")
+                except Exception:
+                    pass  # Archiving must not discard a completed analysis.
         if self.app.close_after_cancel:
             self.app.destroy()
             return
