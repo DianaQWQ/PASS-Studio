@@ -32,7 +32,7 @@ GO 和 KEGG 气泡图统一使用 R/ggplot2，复用原 GO/KEGG R 代码的样�
 
 侧栏可填写“当前项目”，成功结果会另存到成果库，按“项目 → 数据集 → 时间与任务”分类。每个任务内，PNG、PDF、SVG 分别保存，输出表格和参数放在“数据与参数”。“结果与历史”支持按项目、数据集及关键词查找，预览 PNG，并打开图片、任务或原始运行目录；退出重开后可继续查看。
 
-打包版默认成果库为 `%USERPROFILE%\Documents\ProMS PASS 结果`，项目名称和保存位置记录在 `%LOCALAPPDATA%\ProMS PASS\workspace-settings.json`，不同 EXE 版本共用这些设置。源码版默认使用 `RUNS_DIR` 上级目录的 `项目结果/` 和 `workspace-settings.json`。可在历史页“选择保存位置…”切换成果库，切换不会自动搬动旧结果。
+打包版默认成果库为 `%USERPROFILE%\Documents\ProMS PASS 结果`，项目名称和保存位置记录在 `%LOCALAPPDATA%\ProMS PASS\workspace-settings.json`，不同 EXE 版本共用这些设置。源码版默认使用 `RUNS_DIR` 上级目录的 `项目结果/` 和 `workspace-settings.json`。所有页面顶部均显示“结果保存位置”，点击“选择文件夹…”即可自定义目录，并自动记住；历史页的“选择保存位置…”也可使用。切换只影响后续任务，不会自动搬动旧结果。
 
 旧版 `runs/` 可通过“选择旧运行目录…”原位建立索引；需要分类副本时，选中旧任务并点击“整理副本到当前项目”。原文件保持原位，技术运行目录继续保留来源与后续处理所需数据。完整目录说明与迁移方法见 [结果保存与历史](docs/results-library.md)。
 

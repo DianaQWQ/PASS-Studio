@@ -140,8 +140,7 @@ class ResultsHistoryPanel(ttk.Frame):
         panes.add(detail, weight=3)
 
     def _choose_root(self) -> None:
-        if self.app.choose_results_root():
-            self.refresh(import_legacy=True)
+        self.app.choose_results_root()
 
     def import_legacy(self) -> None:
         self.refresh(import_legacy=True)

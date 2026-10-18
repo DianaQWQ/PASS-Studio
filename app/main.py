@@ -105,6 +105,7 @@ class ProMSApp(tk.Tk):
                         if isinstance(configured_root, str) and configured_root.strip()
                         else default_results_root)
         self.results_library = ResultsLibrary(results_root)
+        self.results_root_var = tk.StringVar(value=str(self.results_library.root))
         self._history_imported_roots: set[str] = set()
 
         self.analysis_vars = {
@@ -256,7 +257,7 @@ class ProMSApp(tk.Tk):
         self.content.grid_columnconfigure(0, weight=1)
         self.content.grid_rowconfigure(1, weight=1)
 
-        header = tk.Frame(self.content, bg="white", height=84)
+        header = tk.Frame(self.content, bg="white", height=126)
         header.grid(row=0, column=0, sticky="ew")
         header.grid_propagate(False)
         self.title_label = tk.Label(
@@ -266,7 +267,19 @@ class ProMSApp(tk.Tk):
         self.subtitle_label = tk.Label(
             header, text="", bg="white", fg=MUTED,
             font=("Segoe UI", 10), anchor="w")
-        self.subtitle_label.pack(fill="x", padx=33, pady=(1, 12))
+        self.subtitle_label.pack(fill="x", padx=33, pady=(1, 5))
+
+        location = tk.Frame(header, bg="white")
+        location.pack(fill="x", padx=32, pady=(0, 10))
+        location.columnconfigure(1, weight=1)
+        tk.Label(location, text="结果保存位置", bg="white", fg=MUTED,
+                 font=("Segoe UI", 10)).grid(row=0, column=0, sticky="w", padx=(0, 10))
+        self.results_root_entry = ttk.Entry(
+            location, textvariable=self.results_root_var, state="readonly")
+        self.results_root_entry.grid(row=0, column=1, sticky="ew")
+        self.results_location_button = ttk.Button(
+            location, text="选择文件夹…", command=self.choose_results_root)
+        self.results_location_button.grid(row=0, column=2, sticky="e", padx=(8, 0))
 
         self.page_body = tk.Frame(self.content, bg=PAGE_BG)
         self.page_body.grid(row=1, column=0, sticky="nsew", padx=24, pady=18)
@@ -907,6 +920,7 @@ class ProMSApp(tk.Tk):
         state = "disabled" if busy else "normal"
         self.project_name_entry.configure(state=state)
         self.save_project_button.configure(state=state)
+        self.results_location_button.configure(state=state)
 
     def capture_project(self) -> str:
         """Freeze the project at task start so later UI edits cannot move it."""
@@ -941,8 +955,11 @@ class ProMSApp(tk.Tk):
         if self.running:
             self.workspace_notice_var.set("任务运行中，完成后可更改成果库位置。")
             return False
+        initial = self.results_library.root
+        while not initial.is_dir() and initial != initial.parent:
+            initial = initial.parent
         folder = filedialog.askdirectory(
-            title="选择成果库保存位置", initialdir=str(self.results_library.root), parent=self)
+            title="选择结果保存文件夹", initialdir=str(initial), parent=self)
         if not folder:
             return False
         root = Path(folder).expanduser().resolve()
@@ -953,7 +970,10 @@ class ProMSApp(tk.Tk):
             self.workspace_notice_var.set(f"成果库位置未保存：{exc}")
             return False
         self.results_library = library
-        self.workspace_notice_var.set("成果库位置已保存；新任务会保存至此。")
+        self.results_root_var.set(str(library.root))
+        self.workspace_notice_var.set("保存位置已更改，用于后续任务。")
+        if self.history_panel is not None and self.history_panel.winfo_exists():
+            self.history_panel.refresh()
         return True
 
     def record_result(self, result: RunResult, *, dataset: str, title: str,

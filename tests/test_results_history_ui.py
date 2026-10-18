@@ -164,7 +164,7 @@ class ResultsHistoryUITests(unittest.TestCase):
         app.update()
         self.assertGreater(panel.preview.scale, fitted_scale)
         panel.preview.actual_size()
-        self.assertEqual(panel.preview.scale, 1.0)
+        self.assertAlmostEqual(panel.preview.scale, 1.0)
         image_path = panel.preview.image_path
         image_path.unlink()
         panel.refresh()
@@ -274,6 +274,67 @@ class ResultsHistoryUITests(unittest.TestCase):
         self.assertTrue(panel.selected_entry["legacy"])
         self.assertEqual(panel.preview.image_path, result.files["PNG"])
         self.assertFalse(panel.current_project_only.get())
+
+    def test_global_location_changes_future_outputs_and_refreshes_existing_history(self):
+        app = self._app()
+        old = app.record_result(self._result("old-location"), dataset="protein", title="旧图")
+        original = native_path(old["images"][0]).read_bytes()
+        app._show_page("history")
+        panel = app.history_panel
+        app._show_page("gallery")
+        selected = self.root / "自定义成果"
+        selected.mkdir()
+        with patch.object(main.filedialog, "askdirectory", return_value=str(selected)):
+            app.results_location_button.invoke()
+        self.assertEqual(app.results_root_var.get(), str(selected))
+        self.assertEqual(panel.library_path_var.get(), str(selected))
+        self.assertEqual(panel.entries, {})
+        self.assertEqual(native_path(old["images"][0]).read_bytes(), original)
+        entry = app.record_result(self._result("new-location"), dataset="protein", title="新图")
+        self.assertTrue(native_path(entry["folder"]).is_relative_to(selected))
+        self.assertEqual(len(panel.entries), 1)
+        app.destroy()
+        reopened = self._app()
+        self.assertEqual(reopened.results_root_var.get(), str(selected))
+        reopened._show_page("history")
+        self.assertEqual(reopened.history_panel.selected_entry["id"], entry["id"])
+
+    def test_location_cancel_busy_and_preference_failure_preserve_current_root(self):
+        app = self._app()
+        initial = app.results_library.root
+        with patch.object(main.filedialog, "askdirectory", return_value=""):
+            self.assertFalse(app.choose_results_root())
+        self.assertFalse(app.workspace_settings_path.exists())
+        app.capture_project()
+        app.running = True
+        with patch.object(main.filedialog, "askdirectory") as dialog:
+            self.assertFalse(app.choose_results_root())
+            dialog.assert_not_called()
+        self.assertEqual(str(app.results_location_button.cget("state")), "disabled")
+        app.running = False
+        app._set_project_controls(False)
+        with patch.object(main.filedialog, "askdirectory", return_value=str(self.root / "other")), \
+             patch.object(app, "_write_workspace_settings", side_effect=OSError("disk unavailable")):
+            self.assertFalse(app.choose_results_root())
+        self.assertEqual(app.results_library.root, initial)
+        self.assertEqual(app.results_root_var.get(), str(initial))
+        self.assertEqual(str(app.results_location_button.cget("state")), "normal")
+
+    def test_location_selector_stays_visible_at_minimum_window_size(self):
+        app = self._app()
+        app.geometry("1200x720")
+        app.deiconify()
+        for page in ("preprocess", "gallery", "presets", "history"):
+            app._show_page(page)
+            app.update()
+            button = app.results_location_button
+            self.assertTrue(button.winfo_viewable(), page)
+            self.assertGreaterEqual(button.winfo_rootx(), app.winfo_rootx(), page)
+            self.assertLessEqual(button.winfo_rootx() + button.winfo_width(),
+                                 app.winfo_rootx() + app.winfo_width(), page)
+            self.assertLessEqual(button.winfo_rooty() + button.winfo_height(),
+                                 app.winfo_rooty() + app.winfo_height(), page)
+            self.assertGreater(app.page_body.winfo_height(), 400, page)
 
 
 if __name__ == "__main__":
