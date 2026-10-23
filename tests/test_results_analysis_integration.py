@@ -36,23 +36,6 @@ class AnalysisHistoryTests(unittest.TestCase):
         self.app.update()
         self.assertFalse(self.app.running)
 
-    def test_annotation_completion_keeps_project_snapshot_and_original_file(self):
-        result = self.result('annotation')
-        self.app.project_name_var.set('项目甲')
-        self.app._show_page('annotation')
-        panel = self.app.annotation_panel
-        panel.runner = lambda *args: result
-        panel.source_var.set(str(result.run_dir))
-        panel.species_var.set('Siniperca chuatsi')
-        panel.taxonomy_var.set('119488')
-        panel._start()
-        self.app.project_name_var.set('之后的输入')
-        self.complete()
-        tasks = self.app.results_library.list_tasks(project='项目甲')
-        self.assertEqual(len(tasks), 1)
-        self.assertEqual(tasks[0]['dataset'], 'protein')
-        self.assertEqual(result.files['结果 CSV'].read_text(encoding='utf-8'), 'gene_id\n101\n')
-        self.assertEqual(str(self.app.project_name_entry['state']), 'normal')
 
     def test_david_prepare_only_is_archived_without_online_request(self):
         result = self.result('david')

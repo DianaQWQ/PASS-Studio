@@ -81,7 +81,7 @@ class DatasetPresetWidgetTests(unittest.TestCase):
         self.assertEqual(snapshot.graph_settings, original_settings)
         self.assertIn("蛋白组", self.panel.graph_summary_var.get())
         self.assertIn("乙酰化组", self.panel.graph_summary_var.get())
-        self.assertFalse(self.panel.stage_vars["gene_annotation"].get())
+        self.assertNotIn("gene_annotation", self.panel.stage_vars)
         self.assertFalse(self.panel.stage_vars["david_enrichment"].get())
         self.assertEqual(set(self.panel.special_graph_keys).intersection(
             {"volcano", "acetyl_volcano", "protein_pca", "acetyl_pca"}), set())

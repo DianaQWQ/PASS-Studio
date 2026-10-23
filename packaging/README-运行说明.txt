@@ -6,7 +6,6 @@ ProMS PASS 便携版使用说明
 
 本版采用「数据集 + 通用图形」工作台：先选择蛋白组或乙酰化组及其预处理结果目录，再勾选火山图、PCA、Pearson、RSD 或两种差异热图，一次运行所选图形；每张图有独立参数和结果，右侧可以切换预览。联合图和 GO/KEGG 等位于专项页签。预设批处理也将数据处理阶段和图形选择分开，切换数据集不会清除已有勾选。详细操作见 docs/data-workbench.md。
 
-本版新增「数据预处理 → LOC 基因注释」：选择蛋白组/乙酰化组预处理结果目录，或已有差异 Excel，填写实际物种和 NCBI Taxonomy ID 后运行。参考留空时仅按物种下载公开参考，在本地匹配；也可复用以前运行的 reference.csv。新表保留原列，追加 Gene name annotated、NCBI GeneID、状态、来源、候选名称和功能注释。无法确认名称的 LOC 保留编号，歧义或未核验记录不用于 GeneID 提交。完成后点击“使用注释结果进入 DAVID”，会自动选择 NCBI GeneID。预设批处理也可勾选此阶段。详细规则见 docs/gene-annotation.md。
 
 1. 解压并保留整个“ProMS PASS”文件夹。双击其中的“ProMS PASS.exe”启动。
 2. “数据预处理”页面通过下拉框选择蛋白组或乙酰化组。蛋白组输入 .xlsx，生成 pro_centered.xlsx；乙酰化组读取 ace.xlsx 和该中心化表，生成 ace_pro_merged.xlsx 与 acetyl_results.csv。
@@ -53,3 +52,5 @@ MaxQuant肽段明细（第二部分）：新整理的pro.xlsx和ace.xlsx在首�
 
 
 MaxQuant主表筛选更新：反向库/污染物只按本行Reverse或Potential contaminant的+标记及对应开关删除；未标记时，候选中出现REV__/CON__（包括全部成员带前缀）均不触发这两项删除。其他质量筛选独立执行。
+
+LOC注释模块已移除；MaxQuant基因名匹配保留。旧结果和旧项目兼容规则见 docs/loc-module-removed.md。

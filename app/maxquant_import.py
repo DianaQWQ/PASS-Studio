@@ -385,7 +385,11 @@ def run_maxquant_import(source_dir, sample_mapping=None, options=None, cancel_ev
                             counts[key+"_gene_"+gene_status] += 1
                             if len(proteins)>1:
                                 counts[key+"_multi_protein_rows"] += 1
-                            description = _description(row, accession) or annotations.descriptions.get(accession, "")
+                            # MaxQuant may truncate concatenated Fasta headers. The selected
+                            # search FASTA retains the complete exact-accession description.
+                            description = (fasta.get(accession, ("", "", ""))[1]
+                                           or _description(row, accession)
+                                           or annotations.descriptions.get(accession, ""))
                             meta = [accession, description, gene, peptide] if protein else [accession, position, "K", description, gene, row.get("Modified sequence") or row.get("Acetyl (K) Probabilities", "")]
                             output.append(meta+intensities); counts[key+"_output"] += 1
                             excel_row = len(output)+(1 if protein else 2)

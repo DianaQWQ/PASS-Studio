@@ -41,7 +41,6 @@ try {
     Copy-Item -LiteralPath (Join-Path $project 'docs\module-help.md') -Destination $docs
     Copy-Item -LiteralPath (Join-Path $project 'docs\workspace-core.md') -Destination $docs
     Copy-Item -LiteralPath (Join-Path $project 'docs\preset-batch.md') -Destination $docs
-    Copy-Item -LiteralPath (Join-Path $project 'docs\gene-annotation.md') -Destination $docs
     Copy-Item -LiteralPath (Join-Path $project 'docs\data-workbench.md') -Destination $docs
     Copy-Item -LiteralPath (Join-Path $project 'docs\results-library.md') -Destination $docs
     Copy-Item -LiteralPath (Join-Path $project 'docs\go-kegg-integration.md') -Destination $docs

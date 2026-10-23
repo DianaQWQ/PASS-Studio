@@ -48,7 +48,7 @@ class DavidPanel(tk.Frame):
         self.count_var = tk.StringVar(master=app, value="2")
         self.id_type_var = tk.StringVar(master=app, value="RefSeq Protein（自动去版本号）")
         self.status_var = tk.StringVar(
-            master=app, value="选择预处理或基因注释结果，准备基因列表或在线提交 DAVID。"
+            master=app, value="选择预处理结果，准备基因列表或在线提交 DAVID。"
         )
         self.background_mode_var = tk.StringVar(master=app, value="当前数据全部可比较结果")
         self.background_file_var = tk.StringVar(master=app)
@@ -87,7 +87,7 @@ class DavidPanel(tk.Frame):
         )
         form.grid_columnconfigure(0, weight=1)
 
-        source_box = ttk.LabelFrame(form, text="1  选择预处理或注释结果", padding=12)
+        source_box = ttk.LabelFrame(form, text="1  选择预处理结果", padding=12)
         source_box.grid(row=0, column=0, sticky="ew")
         source_box.grid_columnconfigure(0, weight=1)
         choices = ttk.Frame(source_box)
@@ -105,7 +105,7 @@ class DavidPanel(tk.Frame):
             values=tuple(DIRECTIONS), state="readonly", width=12,
         )
         self.direction_combo.pack(side="left")
-        ttk.Label(source_box, text="已完成的预处理或基因注释结果文件夹").grid(
+        ttk.Label(source_box, text="已完成的预处理结果文件夹").grid(
             row=1, column=0, sticky="w", pady=(12, 4),
         )
         path_row = ttk.Frame(source_box)
@@ -123,7 +123,7 @@ class DavidPanel(tk.Frame):
         self.current_button.grid(row=0, column=2, padx=(6, 0))
         ttk.Label(
             source_box,
-            text="从上调或下调表提取所选编号类型；注释结果可使用已核验的 NCBI GeneID。",
+            text="从上调或下调表提取编号；NCBI GeneID 仅兼容已有核验历史结果。",
             foreground="#63758d", wraplength=410,
         ).grid(row=3, column=0, sticky="w", pady=(9, 0))
 
@@ -184,7 +184,7 @@ class DavidPanel(tk.Frame):
             david_box, textvariable=self.id_type_var, values=tuple(ID_CHOICES), state="readonly",
         )
         self.id_type_combo.grid(row=9, column=1, sticky="ew", pady=(10, 0))
-        ttk.Label(david_box, text="RefSeq 使用原始蛋白编号，不使用矫正用编号；LOC 补注结果可选 NCBI GeneID。",
+        ttk.Label(david_box, text="RefSeq 使用原始蛋白编号，不使用矫正用编号；GeneID 需已有核验结果。",
                   foreground="#63758d", wraplength=410).grid(row=10, column=0, columnspan=2, sticky="w", pady=(5, 0))
 
         self.extra_inputs = []
@@ -301,7 +301,7 @@ class DavidPanel(tk.Frame):
         email = self.email_var.get().strip()
         if not source:
             messagebox.showerror(
-                "缺少输入", "请选择已完成的预处理或基因注释结果文件夹。", parent=self.app,
+                "缺少输入", "请选择已完成的预处理结果文件夹。", parent=self.app,
             )
             return
         if not species:

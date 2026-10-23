@@ -79,7 +79,7 @@ def check_acetyl(source,protein,cancel_event=None) -> CheckReport:
         quality=inspect_plan(plan,2,cancel_event)
         report.metrics=quality; report.warnings.extend(quality["warnings"])
         report.metrics["analysis_parameters"]={"up_fc":"1.5","down_fc":"0.667","p_threshold":"0.05","min_nonzero_per_group":"2","test":"equal_variance_t_test_log2_corrected"}
-        from openpyxl import load_workbook
+        from app.xlsx_reader import load_workbook
         wb=load_workbook(protein,read_only=True,data_only=True)
         try:
             if "Normalized_FC_Pval" not in wb: raise PipelineError("蛋白中心化表缺少 Normalized_FC_Pval")
@@ -127,6 +127,7 @@ def check_dataset_graphs(dataset,charts,source,settings=None,cancel_event=None) 
         from app.proteomics import load_preprocess_result
         from app.acetylation import load_acetyl_preprocess_result
         result=load_preprocess_result(source) if dataset=="protein" else load_acetyl_preprocess_result(source)
+        source=result.run_dir
         if dataset=="protein":
             design=Path(source)/"sample-design.csv"; config=read_settings(Path(source)/"analysis.csv")
             with design.open("r",encoding="utf-8-sig",newline="") as handle: rows=list(csv.DictReader(handle))

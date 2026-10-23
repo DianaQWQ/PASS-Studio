@@ -326,6 +326,9 @@ def run_graph(spec_key: str, source: GraphSource,
     report = None
     if spec.source_kind in ("protein", "acetyl"):
         source_dir = source.protein_dir if spec.source_kind=="protein" else source.acetyl_dir
+        if Path(source_dir).is_dir():
+            from app.result_sources import resolve_result_dir
+            source_dir = resolve_result_dir(source_dir, ("preprocess" if spec.source_kind=="protein" else "acetyl",))
         if (Path(source_dir)/"run_info.tsv").is_file():
             from app.preflight import check_dataset_graphs
             chart = "volcano" if spec_key in ("volcano","acetyl_volcano") else spec_key.split("_",1)[1]

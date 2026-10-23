@@ -52,7 +52,6 @@ def route_worker(kind):
                 title=spec.label
             elif kind=='graph_batch':dataset=args[0];title=('蛋白组' if dataset=='protein' else '乙酰化组')+'批量绘图'
             elif kind=='david':dataset=args[1];title='DAVID 基因列表' if args[8] else 'DAVID 富集分析'
-            elif kind=='annotation':dataset=args[0][1];title='LOC 基因注释'
             elif kind=='preparation':dataset=getattr(owner,'_history_dataset','other');title='原始结果整理'
             elif kind=='maxquant':dataset='joint' if args[2].get('mode','both')=='both' else args[2]['mode'];title='MaxQuant 原始结果整理'
             else:dataset='batch';title='预设批处理 · '+args[0].name

@@ -1,6 +1,5 @@
 # ProMS PASS
 
-**LOC 基因注释**可承接蛋白组或乙酰化组预处理结果，也可读取独立差异 Excel；按实际物种下载公开参考并在本地匹配，保留原列，追加现行名称、NCBI GeneID、证据状态和功能描述。无法确认名称的 LOC 保留编号；后续 DAVID 可选择已核验 GeneID。支持预设组合，详见 [LOC 基因注释](docs/gene-annotation.md)。
 
 面向蛋白质组、乙酰化组和乙酰化位点分析的可扩展批量出图项目。
 
@@ -132,3 +131,5 @@ DAVID 页面新增 RefSeq Protein（自动去版本号），以及默认背景�
 - `pro.xlsx`、`ace.xlsx` 主表的反向库和污染物筛选统一只看本行 `Reverse = +` / `Potential contaminant = +`。没有标记时，不因候选编号含 `REV__` / `CON__` 而剔除，其他质量筛选继续生效。
 - 第二表 `Peptide_quant` 保留31列，包括原始鉴定类型、中文鉴定方式、修饰序列空缺原因；原始修饰序列不补写。MATCH空白与MS/MS空白分别说明，报告汇总数量。
 - 所有新分析创建独立结果；原始数据和已有结果不覆盖。详细规则见 [MaxQuant整理](docs/maxquant-import.md)。
+
+LOC注释模块已移除；MaxQuant基因名匹配保留。旧结果和旧项目兼容规则见 docs/loc-module-removed.md。

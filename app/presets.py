@@ -22,7 +22,6 @@ from app.maxquant_import import run_maxquant_import, settings as maxquant_settin
 from app.preparation import PreparationPlan,default_registry,normalized_plan,run_preparation,pipeline_outputs
 from app.preparation_builtins import legacy_plan
 from app.david_analysis import run_david_analysis
-from app.gene_annotation import run_gene_annotation
 from app.graphs import GraphSource, catalog as graph_catalog, run_graph
 from app.proteomics import (
     APP_DIR,
@@ -44,7 +43,6 @@ DAVID_DEFAULTS = {
     "id_type": "OFFICIAL_GENE_SYMBOL",
     "background_mode": "david", "background_file": "", "foreground_file": "", "loc_policy": "keep",
 }
-ANNOTATION_DEFAULTS = {"dataset": "protein", "species": "", "taxonomy_id": "", "reference_file": ""}
 
 
 @dataclass(frozen=True)
@@ -57,9 +55,9 @@ class WorkflowPreset:
     acetyl_plot: dict[str, str] = field(default_factory=dict)
     graph_settings: dict[str, dict[str, str]] = field(default_factory=dict)
     david_settings: dict[str, str] = field(default_factory=dict)
-    annotation_settings: dict[str, str] = field(default_factory=dict)
     maxquant_settings: dict[str, str] = field(default_factory=dict)
     preparation_settings: dict = field(default_factory=dict)
+    migration_note: str = ""
 
 
 @dataclass(frozen=True)
@@ -181,7 +179,7 @@ def _run_acetyl_volcano_stage(context: _StageContext) -> RunResult:
 
 def _run_david_stage(context: _StageContext) -> RunResult:
     settings = {**DAVID_DEFAULTS, **context.preset.david_settings}
-    source_key = "gene_annotation_dir" if "gene_annotation" in context.preset.stages else "preprocess_dir" if settings["dataset"] == "protein" else "acetyl_dir"
+    source_key = "preprocess_dir" if settings["dataset"] == "protein" else "acetyl_dir"
     try:
         ease_threshold = float(settings["ease_threshold"])
         min_count = int(settings["min_count"])
@@ -197,11 +195,6 @@ def _run_david_stage(context: _StageContext) -> RunResult:
     )
 
 
-def _run_annotation_stage(context: _StageContext) -> RunResult:
-    settings = {**ANNOTATION_DEFAULTS, **context.preset.annotation_settings}
-    source_key = "preprocess_dir" if settings["dataset"] == "protein" else "acetyl_dir"
-    return run_gene_annotation(context.inputs[source_key], settings["dataset"], settings["species"],
-                               settings["taxonomy_id"], settings["reference_file"], context.cancel_event)
 
 
 # Registration order controls execution order.  A future module only needs a
@@ -225,10 +218,6 @@ STAGES: dict[str, StageSpec] = {
         "acetyl", "乙酰化组预处理", ("ace_file", "protein_centered_file"),
         {"acetyl_dir": lambda result: str(result.run_dir)},
         _run_acetyl_stage,
-    ),
-    "gene_annotation": StageSpec(
-        "gene_annotation", "LOC 基因注释", (),
-        {"gene_annotation_dir": lambda result: str(result.run_dir)}, _run_annotation_stage,
     ),
     "david_enrichment": StageSpec(
         "david_enrichment", "DAVID 在线 GO/KEGG 分析", (),
@@ -290,12 +279,7 @@ def stage_produced_inputs(spec, preset):
 
 def stage_required_inputs(spec: StageSpec, preset: WorkflowPreset) -> tuple[str, ...]:
     """Resolve source-dependent inputs without changing the saved batch CSV."""
-    if spec.key == "gene_annotation":
-        dataset = {**ANNOTATION_DEFAULTS, **preset.annotation_settings}["dataset"]
-        return ("preprocess_dir",) if dataset == "protein" else ("acetyl_dir",)
     if spec.key == "david_enrichment":
-        if "gene_annotation" in preset.stages:
-            return ("gene_annotation_dir",)
         dataset = {**DAVID_DEFAULTS, **preset.david_settings}["dataset"]
         return ("preprocess_dir",) if dataset == "protein" else ("acetyl_dir",)
     if spec.key in {"go_bubble", "kegg_bubble"} and "david_enrichment" in preset.stages:
@@ -337,7 +321,6 @@ for _graph in graph_catalog():
 INPUT_LABELS = {
     "maxquant_dir": "旧版MaxQuant结果目录",
     "preparation_source": "原始结果位置",
-    "gene_annotation_dir": "已完成的 LOC 基因注释结果目录",
     "protein_file": "蛋白组输入 Excel",
     "preprocess_dir": "已完成的蛋白组前处理结果目录",
     "ace_file": "乙酰化位点 Excel",
@@ -432,21 +415,6 @@ def _validate_preset(
     david_settings = {**DAVID_DEFAULTS, **{
         str(key): str(value).strip() for key, value in preset.david_settings.items()
     }}
-    if not isinstance(preset.annotation_settings, dict) or set(preset.annotation_settings) - set(ANNOTATION_DEFAULTS):
-        raise PipelineError("基因注释参数格式或字段无效。")
-    annotation_settings = {**ANNOTATION_DEFAULTS, **{str(k): str(v).strip() for k,v in preset.annotation_settings.items()}}
-    if "gene_annotation" in stages:
-        if annotation_settings["dataset"] not in {"protein", "acetyl"}:
-            raise PipelineError("基因注释数据类型须为蛋白组或乙酰化组。")
-        if not annotation_settings["species"] or not annotation_settings["taxonomy_id"].isdigit() or int(annotation_settings["taxonomy_id"]) <= 0:
-            raise PipelineError("基因注释需要填写物种学名和正整数 Taxonomy ID。")
-        if "david_enrichment" in stages:
-            if not david_settings["species"]:
-                david_settings["species"] = annotation_settings["species"]
-            if david_settings["species"].casefold() != annotation_settings["species"].casefold() or david_settings["dataset"] != annotation_settings["dataset"]:
-                raise PipelineError("基因注释与 DAVID 的数据类型、物种必须一致。")
-            if "id_type" not in preset.david_settings:
-                david_settings["id_type"] = "ENTREZ_GENE_ID"
     if "david_enrichment" in stages:
         if david_settings["background_mode"] not in {"david", "source", "file"} or david_settings["loc_policy"] not in {"keep", "exclude"}:
             raise PipelineError("DAVID 背景或 LOC 策略无效。")
@@ -490,7 +458,7 @@ def _validate_preset(
         acetyl_plot={str(k): str(v) for k, v in acetyl_plot.items()},
         graph_settings=graph_settings,
         david_settings=david_settings if "david_enrichment" in stages else {},
-        annotation_settings=annotation_settings if "gene_annotation" in stages else {},
+        migration_note=preset.migration_note,
     )
 
 
@@ -534,7 +502,19 @@ def load_presets() -> list[WorkflowPreset]:
             version = raw.get("schema_version")
             if version not in (1, 2, 3, 4, PRESET_SCHEMA_VERSION):
                 raise ValueError("不支持的预设版本")
-            preset = _validate_preset(WorkflowPreset(
+            migration_note = ""
+            if "gene_annotation" in raw.get("stages", ()):
+                raw = dict(raw)
+                raw["stages"] = [stage for stage in raw["stages"] if stage != "gene_annotation"]
+                david = dict(raw.get("david_settings", {}))
+                previous = raw.get("annotation_settings", {})
+                if "david_enrichment" in raw["stages"]:
+                    if not david.get("species"): david["species"] = previous.get("species", "")
+                    if not david.get("id_type") or david["id_type"] == "ENTREZ_GENE_ID":
+                        david["id_type"] = "REFSEQ_PROTEIN"
+                    raw["david_settings"] = david
+                migration_note = "旧预设的LOC注释阶段已移除，请核对当前组合、数据来源和编号类型后再运行。"
+            candidate = WorkflowPreset(
                 name=raw["name"],
                 stages=tuple(raw["stages"]),
                 design_file=raw["design_file"],
@@ -543,10 +523,12 @@ def load_presets() -> list[WorkflowPreset]:
                 acetyl_plot=raw.get("acetyl_plot", {}),
                 graph_settings=raw.get("graph_settings", {}),
                 david_settings=raw.get("david_settings", {}),
-                annotation_settings=raw.get("annotation_settings", {}),
+                migration_note=migration_note,
                 maxquant_settings=raw.get("maxquant_settings", {}),
                 preparation_settings=raw.get("preparation_settings", {}),
-            ), legacy_v1=version == 1)
+            )
+            preset = (candidate if migration_note and not candidate.stages else
+                      _validate_preset(candidate, legacy_v1=version == 1))
         except (
             OSError, ValueError, TypeError, AttributeError, KeyError, PipelineError
         ) as exc:

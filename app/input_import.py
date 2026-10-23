@@ -4,7 +4,8 @@ import csv, hashlib, json, math, numbers, tempfile, threading
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
-from openpyxl import load_workbook, Workbook
+from openpyxl import Workbook
+from app.xlsx_reader import load_workbook
 from app.proteomics import PipelineError
 
 PROTEIN_META=("Protein accession","Protein description","Gene name","Unique peptides")
@@ -104,8 +105,8 @@ def mapped_rows(plan: ImportPlan, cancel_event=None):
     formulas=load_workbook(plan.source,read_only=True,data_only=False)
     samples=tuple(x for group in (plan.case_group,plan.control_group) for x in plan.samples if x.group==group)
     try:
-        values=book[plan.sheet].iter_rows(min_row=plan.header_row+1,values_only=True)
-        raw=formulas[plan.sheet].iter_rows(min_row=plan.header_row+1,values_only=True)
+        values=book[plan.sheet].iter_rows(min_row=plan.header_row+1,max_col=len(preview["columns"]),values_only=True)
+        raw=formulas[plan.sheet].iter_rows(min_row=plan.header_row+1,max_col=len(preview["columns"]),values_only=True)
         seen=set(); totals=[0.0]*len(samples); seen_rows=0
         for excel_row,(row,raw_row) in enumerate(zip(values,raw),start=plan.header_row+1):
             cancelled(cancel_event)
@@ -236,7 +237,7 @@ def prepare_correction_protein(path: str, mapping: dict, root: Path) -> tuple[st
         sh.append(list(PROTEIN_META)+["LFQ intensity "+x for x in CANONICAL]+["Normalized "+x for x in CANONICAL]+["FC (SCRaV/Con)","P-value"])
         indices=[header.index(x) for x in required]
         before=digest(path)
-        for row in rows: sh.append([row[index] for index in indices])
+        for row in rows: sh.append([row[index] if index<len(row) else None for index in indices])
         out.save(target)
         if digest(path)!=before: raise PipelineError("蛋白结果在输入适配期间发生变化")
         provenance={"original_protein":str(Path(path).resolve()),"original_protein_md5":digest(path,"md5"),

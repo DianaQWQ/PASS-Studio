@@ -140,7 +140,9 @@ def _verified_result(
     require_runs: bool = True,
     expected_stage: str | None = None,
 ) -> RunResult:
-    run_dir = _inside_runs(path) if require_runs else Path(path).expanduser().resolve()
+    from app.result_sources import resolve_result_dir
+    run_dir = (_inside_runs(path) if require_runs else
+               resolve_result_dir(path, (expected_stage,) if expected_stage else ()))
     if not run_dir.is_dir():
         raise PipelineError(f"结果目录不存在：{run_dir}", log)
     manifest_path = run_dir / "run_info.tsv"

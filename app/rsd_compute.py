@@ -15,7 +15,7 @@ import re
 from pathlib import Path
 
 import numpy as np
-from openpyxl import load_workbook
+from app.xlsx_reader import load_workbook
 
 from app.proteomics import PipelineError, RunResult, read_settings
 
@@ -136,6 +136,10 @@ def _read_matrix(
         feature_ids: list[str] = []
         genes: list[str] = []
         for excel_row, row in enumerate(rows, start=2):
+            # Dimensionless XLSX rows can omit trailing empty cells. Preserve
+            # them as missing observations instead of indexing past the row.
+            if len(row) < len(names):
+                row = tuple(row) + (None,) * (len(names) - len(row))
             if not any(value is not None for value in row):
                 continue
             feature_id = row[id_index]

@@ -97,27 +97,10 @@ TOPICS = {
         ("R/acetylation.R: acetyl_data_frame / acetyl_pvalue",
          "app/acetylation.py", "app/preprocess_summary.py"),
     ),
-    "annotation": (
-        "LOC 基因注释",
-        (
-            ("功能与输入", "选择完整预处理结果目录或已有差异 .xlsx；待处理工作表需有唯一 Gene name 列。"
-             "填写真实研究物种与 NCBI Taxonomy ID；可提供同物种本地参考。"),
-            ("匹配逻辑", "按同物种已核验 GeneID、正式名称/别名及参考中的明确 RefSeq 蛋白对应关系匹配。"
-             "LOC 后数字只有确实存在于该物种参考时才算核验；不根据相似描述或其他物种名称猜基因。"),
-            ("状态与筛选", "confirmed：正式名称已核验；still_LOC：编号已核验但正式名仍为 LOC；"
-             "ambiguous：证据指向多个基因；unverified_id：推导编号未核验；unmatched：无匹配。"
-             "进入 DAVID 的 GeneID 模式只使用 confirmed、still_LOC 且编号合法的记录，并去重。"
-             "ambiguous 等不能当作已确认基因。like 名称是否保留应结合参考证据判断，不自动去掉 like。"),
-            ("输出与联网", "保留原列、行序与统计值，新增注释名称、GeneID、状态、来源和候选信息；"
-             "保存审计表与 reference.csv。参考留空时仅用物种编号等参数下载公开参考，实验列表在本地匹配。"
-             + COMMON_OUTPUT),
-        ),
-        ("app/gene_annotation.py", "app/gene_reference.py", "app/david_analysis.py"),
-    ),
     "david": (
         "DAVID GO / KEGG 富集分析",
         (
-            ("功能与输入", "选择完成的预处理或 LOC 注释结果目录、数据类型、上调/下调和真实物种。"
+            ("功能与输入", "选择完成的预处理结果目录（兼容已有核验历史结果）、数据类型、上调/下调和真实物种。"
              "从差异表提取编号，也可导入 PNAD 等自定义列表。RefSeq 模式使用原始蛋白编号并去掉 .1 等版本后缀；不使用乙酰化矫正用蛋白编号。GeneID 模式仅接收已核验注释编号。"),
             ("两种操作", "“先准备基因列表”仅生成本地清单，不提交实验基因。"
              "“在线获取 GO / KEGG”使用已注册的 DAVID Web Service 邮箱，将所选基因编号、物种与分析设置提交到 DAVID。"),

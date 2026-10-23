@@ -20,10 +20,9 @@ from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
 
-from openpyxl import load_workbook
 
 from app.acetylation import load_acetyl_preprocess_result
-from app.gene_annotation import load_gene_annotation_result
+from app.legacy_results import load_legacy_annotation_result
 from app.proteomics import _read_manifest
 from app.proteomics import PipelineError, RUNS_DIR, RunResult, load_preprocess_result
 
@@ -90,9 +89,11 @@ def _source(source_dir: str | Path, dataset: str, direction: str) -> tuple[RunRe
         raise PipelineError("富集输入类型须为 protein 或 acetyl。")
     if fold not in {"up", "down"}:
         raise PipelineError("请选择上调或下调基因。")
-    manifest = Path(source_dir).expanduser() / "run_info.tsv"
+    from app.result_sources import resolve_result_dir
+    source_dir = resolve_result_dir(source_dir, ("gene-annotation", "preprocess" if name == "protein" else "acetyl"))
+    manifest = source_dir / "run_info.tsv"
     if manifest.is_file() and _read_manifest(manifest).get("stage") == "gene-annotation":
-        result = load_gene_annotation_result(source_dir)
+        result = load_legacy_annotation_result(source_dir)
         if result.metrics.get("dataset") != name:
             raise PipelineError("注释结果的数据类型与本次 DAVID 选择不一致。")
         sheet = result.metrics.get(fold + "_sheet", "")
@@ -393,8 +394,9 @@ def run_david_analysis(
         if missing:
             raise PipelineError(f"分析列表有 {len(missing)} 个编号不在背景内；未提交。请对前景和背景采用相同数据集及 LOC 策略。")
     _cancelled(cancel_event)
-    if selection.source_species and selection.source_species.casefold() != species_name.casefold():
-        raise PipelineError("DAVID 物种必须与基因注释时的物种一致。")
+    for selected in (selection, background):
+        if selected is not None and selected.source_species and selected.source_species.casefold() != species_name.casefold():
+            raise PipelineError(f"DAVID 所选物种 {species_name} 与输入可提交编号的物种 {selected.source_species} 不一致。")
     _cancelled(cancel_event)
     run_dir = _new_run_dir()
     counts = {decision: sum(row["decision"] == decision for row in selection.audit)

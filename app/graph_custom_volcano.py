@@ -2,7 +2,7 @@
 from __future__ import annotations
 import csv,hashlib,json,math,re,shutil,tempfile,threading
 from pathlib import Path
-from openpyxl import load_workbook
+from app.xlsx_reader import load_workbook
 from app.proteomics import CONFIG_DIR,PipelineError,RunResult,PLOT_FILES,_run_cli,_write_settings,read_settings
 
 CUSTOM_KEYS=('input_sheet','header_row','gene_column','id_column','fc_column','p_column','fc_scale','custom_up_fc','custom_down_fc','custom_p_threshold')

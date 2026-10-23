@@ -8,7 +8,7 @@ from app.proteomics import RunResult,PipelineError
 from app.output_paths import operation_scope,current_run_root
 
 INPUT_VARS=("input_var","design_var","acetyl_input_var","protein_centered_var","preprocess_dir_var",
-            "acetyl_preprocess_dir_var","site_dir_var","gene_annotation_dir_var")
+            "acetyl_preprocess_dir_var","site_dir_var")
 
 def serialize_result(result):
     if result is None:return None
@@ -133,11 +133,10 @@ class WorkspaceMixin:
                 "maxquant_settings":getattr(panel,"maxquant_settings",{}),
                 "preparation_settings":getattr(panel,"preparation_settings",{}),
                 "david":{key:var.get() for key,var in panel.david_vars.items()},
-                "annotation":{key:var.get() for key,var in panel.annotation_vars.items()},
                 "rows":list(panel.rows.values()),"preset_name":panel.preset_var.get()}
-        for name,panel in (("annotation",self.annotation_panel),("david",self.david_panel)):
+        for name,panel in (("david",self.david_panel),):
             if panel is not None:
-                fields=("source","dataset","species","taxonomy","reference") if name=="annotation" else (
+                fields=(
                     "source","dataset","species","direction","id_type","ease","count",
                     "background_mode","background_file","foreground_file","loc_policy")
                 state[name]={key:getattr(panel,key+"_var").get() for key in fields}
@@ -162,6 +161,8 @@ class WorkspaceMixin:
         summaries={key:restore_result(state.get("summary_results",{}).get(key)) for key in self.summary_results}
         self._workspace_restoring=True
         warnings=list(state.get("migration_warnings",[]))
+        if "annotation" in state or state.get("presets",{}).get("stages",{}).get("gene_annotation"):
+            warnings.append("LOC注释模块已移除，旧注释页面和预设步骤未恢复；已有结果保留。")
         versions={item.key:item.version for item in module_catalog()}
         for key,version in state.get("module_versions",{}).items():
             if versions.get(key)!=version:warnings.append("模块版本变化/缺失："+key+"（重新运行前须核对）")
@@ -177,7 +178,7 @@ class WorkspaceMixin:
             self.import_plans=dict(state.get("import_plans",{}))
             self.maxquant_state=dict(state.get("maxquant",{}))
             self.results.update(restored); self.summary_results.update(summaries)
-            for name in ("graph_panel","preset_panel","annotation_panel","david_panel","history_panel","maxquant_panel"):
+            for name in ("graph_panel","preset_panel","david_panel","history_panel","maxquant_panel"):
                 panel=getattr(self,name)
                 if panel is not None and panel.winfo_exists():panel.destroy()
                 setattr(self,name,None)
@@ -207,20 +208,20 @@ class WorkspaceMixin:
                 panel.maxquant_settings=dict(preset.get("maxquant_settings",{}))
                 panel.preparation_settings=dict(preset.get("preparation_settings",{}))
                 if preset.get("dataset") in {s.label for s in panel.dataset_specs}:panel.graph_dataset_var.set(preset["dataset"])
-                for group,variables in (("david",panel.david_vars),("annotation",panel.annotation_vars)):
+                for group,variables in (("david",panel.david_vars),):
                     for key,var in variables.items():
                         if key in preset.get(group,{}):var.set(str(preset[group][key]))
                 panel.table.delete(*panel.table.get_children()); panel.rows={}
                 for row in preset.get("rows",[]):panel._append_row(row)
                 panel.preset_var.set(str(preset.get("preset_name","自定义 · 当前组合参数")))
                 panel._switch_graph_dataset(); panel._update_dependencies()
-            for name in ("annotation","david"):
+            for name in ("david",):
                 if name in state:
                     self._show_page(name); panel=getattr(self,name+"_panel")
                     for key,value in state[name].items():
                         if key!="email" and hasattr(panel,key+"_var"):getattr(panel,key+"_var").set(str(value))
             page=state.get("current_page","overview")
-            self._show_page(page if page in ("maxquant","preprocess","acetyl","gallery","presets","annotation","david","history","overview") else "overview")
+            self._show_page(page if page in ("maxquant","preprocess","acetyl","gallery","presets","david","history","overview") else "overview")
             for key,value in state.get("results",{}).items():
                 if value and restored.get(key) is None:warnings.append(key+" 结果路径缺失，未恢复为可运行来源")
         finally:self._workspace_restoring=False

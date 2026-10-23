@@ -14,10 +14,11 @@ import re
 import shutil
 import threading
 from datetime import datetime
+from itertools import islice
 from pathlib import Path
 from uuid import uuid4
 
-from openpyxl import load_workbook
+from app.xlsx_reader import load_workbook
 
 from app.proteomics import PipelineError, RUNS_DIR, RunResult
 from app.enrichment_r import plot_settings, render_enrichment_r
@@ -62,7 +63,14 @@ def _tables(path: Path):
             raise PipelineError(f"无法读取 Excel：{path.name}：{exc}") from exc
         try:
             for sheet in book:
-                yield sheet.title, list(sheet.iter_rows(values_only=True))
+                rows = sheet.iter_rows(values_only=True)
+                # Only DAVID Chart tables need a full scan. Workbooks may also
+                # contain large quantification/detail sheets unrelated to GO.
+                head = list(islice(rows, 25))
+                if _header(head) is not None:
+                    yield sheet.title, head + list(rows)
+                else:
+                    yield sheet.title, head
         finally:
             book.close()
     else:

@@ -53,7 +53,7 @@
 | 来源与乙酰化标记 | `Raw file`、`Source experiment`、`Acetyl (K)`、`Acetyl (K) Probabilities`、`Source row`、`Protein accession source` |
 | 鉴定来源与空缺说明（末尾新增） | `Type`、`鉴定方式`、`修饰序列空缺原因` |
 
-`Experiment` 是本次映射后的规范样本名，`Source experiment` 保留源样本名。`Protein accession` 是展示用代表编号，完整候选列表保存在 `All protein accessions`，选择依据保存在 `Protein accession source`；展示一列代表编号不意味着定量被分配到该单个蛋白。`Gene name (reference)` 是参考注释，不作为后续基因主表字段；它有意与首表 `Gene name` 区分，避免LOC注释模块把大批肽段观测当成独立基因处理。
+`Experiment` 是本次映射后的规范样本名，`Source experiment` 保留源样本名。`Protein accession` 是展示用代表编号，完整候选列表保存在 `All protein accessions`，选择依据保存在 `Protein accession source`；展示一列代表编号不意味着定量被分配到该单个蛋白。`Gene name (reference)` 是参考注释，不作为后续基因主表字段；它有意与首表 `Gene name` 区分，区分蛋白或位点主表与逐条肽段观测。
 
 第二部分只附加在原始结果整理生成的pro/ace工作簿中。后续导入向导生成的规范化 `input.xlsx` 及预处理输出继续按首表产生，不重复附带大肽段表；需要追溯时查看原整理工作簿及其来源快照。
 
@@ -116,3 +116,8 @@
 该搜索 FASTA 与此前已核验数据库内容完全相同，SHA256 为 68e70013532e2125cdee85d357ce25fdc55e26a876dffa596d1e69d4883eb84f。兼容信息登记在软件配置中，原工程不添加或改写清单；改名但内容相同仍能识别，同名内容不同不会仅凭名称自动套用参考。与明确工程来源信息冲突时停止并提示，配对后的注释文件继续核对 SHA256。
 
 默认去除污染、反向库和 Only identified by site，并保留原始 LFQ 零值。输出通过“进入蛋白组预处理”载入；所得蛋白中心化结果可供已有乙酰化组预处理选择。乙酰化 ace.xlsx 从其独立富集工程整理，蛋白丰度矫正仍在后续模块完成。
+
+
+## 大肽段明细的读取
+
+输入预览、导入与运行前检查使用按需只读读取器。打开工作簿时只读取工作表头部；流式XLSX没有尺寸信息时，不预先扫描Peptide_quant全部记录。首表数据仍按原规则校验；需要查看肽段表时才读取它。支持既有整理文件，无需重写或删除第二部分；原始值和后续科学计算不改变。

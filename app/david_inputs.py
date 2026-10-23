@@ -4,7 +4,7 @@ import csv
 import re
 from dataclasses import replace
 from pathlib import Path
-from openpyxl import load_workbook
+from app.xlsx_reader import load_workbook
 from app.proteomics import PipelineError
 
 ID_TYPES = ("REFSEQ_PROTEIN", "ENTREZ_GENE_ID", "OFFICIAL_GENE_SYMBOL")
@@ -24,6 +24,26 @@ def normalize_id(value: str, id_type: str) -> str:
         return text if re.fullmatch(r"[1-9]\d*", text) else ""
     return text if text.upper() not in EMPTY and not re.search(r"[;,|/\s]", text) else ""
 
+def _description_species(description: str) -> str:
+    """Recognize a taxon suffix, never a FASTA filename or provenance label."""
+    match = re.search(r"\[([^\[\]]+)\]\s*$", description)
+    if match is None:
+        return ""
+    label = " ".join(match.group(1).split())
+    from app.david_analysis import SPECIES_TAXIDS
+    known = next((name for name in SPECIES_TAXIDS if name.casefold() == label.casefold()), "")
+    if known:
+        return known
+    if re.fullmatch(r"[A-Z][a-z]+ [a-z][a-z-]+(?: (?:subsp\.|var\.) [a-z][a-z-]+)?", label):
+        return label
+    return ""
+
+
+def _cell(row, index):
+    # Dimensionless streamed rows can omit trailing blank cells.
+    return row[index] if index is not None and index < len(row) else None
+
+
 def select_table(source_dir, dataset, direction, id_type, *, background=False, loc_policy="keep", cancel_event=None):
     from app import david_analysis as d
     if id_type not in ID_TYPES or loc_policy not in {"keep", "exclude"}:
@@ -33,7 +53,7 @@ def select_table(source_dir, dataset, direction, id_type, *, background=False, l
         sheet = "All" if dataset == "protein" else "All_Filtered"
     annotated = result.metrics.get("stage") == "gene-annotation"
     if id_type == "ENTREZ_GENE_ID" and not annotated:
-        raise PipelineError("NCBI GeneID 模式需要先运行 LOC 基因注释并选择其结果目录。")
+        raise PipelineError("NCBI GeneID 模式仅支持已有的已核验历史注释结果；当前预处理结果请改用 RefSeq Protein 或 Official Gene Symbol。")
     book = load_workbook(workbook, read_only=True, data_only=True)
     audit=[]; ids=[]; seen=set(); observed_species=set()
     try:
@@ -51,10 +71,8 @@ def select_table(source_dir, dataset, direction, id_type, *, background=False, l
         di=headers.index("Protein description") if "Protein description" in headers else None
         for position,row in enumerate(rows,2):
             d._cancelled(cancel_event)
-            gene=str(row[gi] or "").strip(); raw=str(row[ci] or "").strip(); value=normalize_id(raw,id_type)
-            status=str(row[si] or "") if si is not None else ""
-            if di is not None and (match:=re.search(r"\[([^\[\]]+)\]\s*$",str(row[di] or ""))):
-                observed_species.add(match.group(1).strip())
+            gene=str(_cell(row,gi) or "").strip(); raw=str(_cell(row,ci) or "").strip(); value=normalize_id(raw,id_type)
+            status=str(_cell(row,si) or "")
             if loc_policy=="exclude" and re.fullmatch(r"LOC\d+",gene,re.I): decision="excluded_LOC"
             elif annotated and id_type!="REFSEQ_PROTEIN" and (status=="ambiguous" or (id_type=="ENTREZ_GENE_ID" and status not in {"confirmed","still_LOC"})): decision="unverified_annotation"
             elif raw.upper() in EMPTY: decision="missing"
@@ -62,6 +80,9 @@ def select_table(source_dir, dataset, direction, id_type, *, background=False, l
             elif value.casefold() in seen: decision="duplicate"
             else:
                 decision="included";seen.add(value.casefold());ids.append(value)
+            if decision in {"included", "duplicate"}:
+                species = _description_species(str(_cell(row,di) or ""))
+                if species: observed_species.add(species)
             audit.append({"source_row":str(position),"raw_gene_name":gene,"gene_symbol":value or raw,"decision":decision})
     finally: book.close()
     if not ids: raise PipelineError(f"{sheet} 没有可提交的有效编号。请检查编号类型和输入列。")

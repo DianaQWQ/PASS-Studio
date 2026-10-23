@@ -71,7 +71,7 @@ class ModuleHelpUITests(unittest.TestCase):
         self.addCleanup(self.app.destroy)
 
     def test_every_page_corner_button_opens_readonly_contextual_help(self):
-        for page in ("preprocess", "acetyl", "annotation", "david", "presets", "gallery", "history", "overview"):
+        for page in ("preprocess", "acetyl", "david", "presets", "gallery", "history", "overview"):
             with self.subTest(page=page):
                 self.app._show_page(page)
                 self.app.update()

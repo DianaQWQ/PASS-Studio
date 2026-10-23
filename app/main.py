@@ -23,7 +23,6 @@ from app.help_ui import help_button
 from app.module_help import topic_help
 from app.graph_ui import GraphPanel
 from app.david_ui import DavidPanel
-from app.gene_annotation_ui import GeneAnnotationPanel
 from app.preparation_ui import PreparationPanel as MaxQuantPanel
 from app.preset_ui import PresetPanel
 from app.zoom_preview import ZoomImagePreview
@@ -137,7 +136,6 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
         self.preprocess_dir_var = tk.StringVar()
         self.acetyl_preprocess_dir_var = tk.StringVar()
         self.site_dir_var = tk.StringVar()
-        self.gene_annotation_dir_var = tk.StringVar()
         self.acetyl_input_var = tk.StringVar()
         self.protein_centered_var = tk.StringVar()
         self.metric_vars = {
@@ -166,7 +164,6 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
         self.preset_panel: PresetPanel | None = None
         self.graph_panel: GraphPanel | None = None
         self.david_panel: DavidPanel | None = None
-        self.annotation_panel: GeneAnnotationPanel | None = None
         self.maxquant_panel: MaxQuantPanel | None = None
         self.maxquant_state = {}
         self.history_panel: ResultsHistoryPanel | None = None
@@ -230,7 +227,6 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
         add_group("数据处理")
         add_navigation("maxquant", "原始结果整理")
         add_navigation("preparation", "数据预处理")
-        add_navigation("annotation", "LOC 基因注释")
         add_navigation("david", "DAVID 富集分析")
         add_group("绘图与流程")
         add_navigation("gallery", "绘图工作台")
@@ -312,10 +308,6 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
             values = {"柱状图字体大小（pt）": self.summary_font_vars["acetyl"].get()}
         elif page == "maxquant" and self.maxquant_panel is not None:
             values = self.maxquant_panel.export_options()
-        elif page == "annotation" and self.annotation_panel is not None:
-            panel = self.annotation_panel
-            values = {"数据类型": panel.dataset_var.get(), "研究物种": panel.species_var.get(),
-                      "NCBI Taxonomy ID": panel.taxonomy_var.get()}
         elif page == "david" and self.david_panel is not None:
             panel = self.david_panel
             values = {"数据类型": panel.dataset_var.get(), "差异方向": panel.direction_var.get(),
@@ -326,7 +318,7 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
                       "绘图组合": self.preset_panel.graph_summary_var.get()}
         elif page == "history":
             values = {"当前成果库": str(self.results_library.root)}
-        return topic_help(page if page in {"maxquant", "preprocess", "acetyl", "annotation", "david",
+        return topic_help(page if page in {"maxquant", "preprocess", "acetyl", "david",
                                           "gallery", "presets", "history"} else "overview", values)
 
     def _show_page(self, page: str) -> None:
@@ -338,7 +330,7 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
             self.preparation_var.set("乙酰化组" if page == "acetyl" else "蛋白组")
         self.current_page = page
         for item in self.page_body.winfo_children():
-            if item in (self.preset_panel, self.graph_panel, self.david_panel, self.annotation_panel, self.history_panel, self.maxquant_panel):
+            if item in (self.preset_panel, self.graph_panel, self.david_panel, self.history_panel, self.maxquant_panel):
                 item.pack_forget()
             else:
                 item.destroy()
@@ -361,12 +353,6 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
             self.subtitle_label.configure(
                 text="乙酰化位点 Excel + 蛋白组中心化结果 → 丰度矫正 → 乙酰化组图形")
             self._build_work_page("acetyl")
-        elif page == "annotation":
-            self.title_label.configure(text="LOC 基因注释")
-            self.subtitle_label.configure(text="同物种参考核对 → 新增名称与 GeneID → DAVID 分析")
-            if self.annotation_panel is None or not self.annotation_panel.winfo_exists():
-                self.annotation_panel = GeneAnnotationPanel(self.page_body, self)
-            self.annotation_panel.pack(fill="both", expand=True)
         elif page == "david":
             self.title_label.configure(text="DAVID 富集分析")
             self.subtitle_label.configure(
@@ -420,8 +406,6 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
                    command=lambda: self._show_page("gallery")).pack(anchor="w", pady=(9, 0))
         ttk.Button(box, text="进入 DAVID 富集分析",
                    command=lambda: self._show_page("david")).pack(anchor="w", pady=(9, 0))
-        ttk.Button(box, text="LOC 基因注释",
-                   command=lambda: self._show_page("annotation")).pack(anchor="w", pady=(9, 0))
         for title, body in [
             ("已接入 · 蛋白组预处理", "输入校验、中心化、差异分析与独立运行记录"),
             ("已接入 · 乙酰化组预处理", "合并乙酰化位点，按蛋白组丰度矫正并生成差异结果"),
@@ -753,12 +737,6 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
             command=lambda kind=stage: self._open_david_from_preprocess(kind),
         )
         self.enrichment_button.pack(anchor="w", pady=(6, 0))
-        self.annotation_button = ttk.Button(
-            results, text="用本次结果补全 LOC 基因注释", state="disabled",
-            command=lambda kind=stage: self._open_annotation_from_preprocess(kind),
-        )
-        self.annotation_button.pack(anchor="w", pady=(6, 0))
-
         ttk.Label(results, text="运行日志", foreground=MUTED).pack(
             anchor="w", pady=(13, 3))
         self.log_text = scrolledtext.ScrolledText(
@@ -798,8 +776,27 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
             return
         self._start_task("acetyl", (ace_file, protein_file, font_size))
 
+    def _clear_current_preprocess_result(self, stage: str) -> None:
+        """A new attempt must not expose the previous run as this attempt's result."""
+        self.results[stage] = None
+        self.summary_results[stage] = None
+        self.summary_errors[stage] = None
+        variable = self.preprocess_dir_var if stage == "preprocess" else self.acetyl_preprocess_dir_var
+        variable.set("")
+        for variable in self.metric_vars.values():
+            variable.set("—")
+        self.preview.clear("本次预处理完成后在此显示上下调柱状图")
+        actions = [self.open_dir_button, self.plot_workspace_button,
+                   self.enrichment_button,
+                   *self.output_buttons.values(), *self.summary_output_buttons.values()]
+        if self.summary_dir_button is not None:
+            actions.append(self.summary_dir_button)
+        for button in actions:
+            button.configure(state="disabled")
+
     def _start_task(self, stage: str, args: tuple[object, ...]) -> None:
         self.capture_project()
+        self._clear_current_preprocess_result(stage)
         self.active_task_title = ("蛋白组预处理" if stage == "preprocess" else "乙酰化组预处理")
         if args:
             self.active_task_title += f" · {Path(str(args[0])).stem}"
@@ -825,9 +822,6 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
     def _cancel_run(self) -> None:
         if self.current_page == "maxquant" and self.maxquant_panel is not None:
             self.maxquant_panel.request_cancel()
-            return
-        if self.current_page == "annotation" and self.annotation_panel is not None:
-            self.annotation_panel.request_cancel()
             return
         if self.current_page == "presets" and self.preset_panel is not None:
             self.preset_panel.request_cancel()
@@ -945,7 +939,6 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
         if self.summary_dir_button is not None:
             self.summary_dir_button.configure(state=state)
         self.enrichment_button.configure(state="normal")
-        self.annotation_button.configure(state="normal")
         self.plot_workspace_button.configure(state="normal")
         log = result.log + f"\n结果目录：{result.run_dir}\n"
         if summary is not None:
@@ -1145,26 +1138,7 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
                 "protein" if stage == "preprocess" else "acetyl", str(result.run_dir),
             )
 
-    def _open_annotation_from_preprocess(self, stage: str) -> None:
-        result = self.results.get(stage)
-        if result is None:
-            return
-        self._show_page("annotation")
-        if self.annotation_panel is not None:
-            self.annotation_panel.select_source(
-                str(result.run_dir), "protein" if stage == "preprocess" else "acetyl",
-            )
 
-    def open_david_annotation(self, result: RunResult) -> None:
-        self.gene_annotation_dir_var.set(str(result.run_dir))
-        self._show_page("david")
-        if self.david_panel is not None:
-            self.david_panel.source_var.set(str(result.run_dir))
-            self.david_panel.dataset_var.set(
-                "乙酰化组" if result.metrics.get("dataset") == "acetyl" else "蛋白组"
-            )
-            self.david_panel.species_var.set(result.metrics.get("species", ""))
-            self.david_panel.id_type_var.set("NCBI GeneID")
 
     def _on_close(self) -> None:
         if self.running:

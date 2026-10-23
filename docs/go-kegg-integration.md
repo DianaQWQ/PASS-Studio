@@ -9,7 +9,7 @@
 ## 提交编号
 
 - **RefSeq Protein（新界面默认）**：蛋白组读取 `Protein accession`；乙酰化优先读取原始 `ACE protein accession`，不使用 `Correction protein accession`。自动将 `XP_044021427.1` 规范化为 `XP_044021427` 后去重，保留审计；这不是跨物种转换。多个蛋白转录本可以对应同一个 DAVID 基因，因此蛋白编号数与基因数不一定相同。
-- **NCBI GeneID**：选择 LOC 注释结果，只使用已核验的 `confirmed` / `still_LOC` 编号，不自动选择 ambiguous 匹配。
+- **NCBI GeneID**：仅兼容以前生成的已核验注释结果，只使用已核验的 `confirmed` / `still_LOC` 编号，不自动选择 ambiguous 匹配。
 - **Official Gene Symbol**：保留本地列表准备和历史预设兼容。当前 SOAP 实测未提供此 ID 类型，在线使用会明确停止；可使用 RefSeq 或核验后的 GeneID。
 
 物种必须是当前输入的实际物种。软件核对原始蛋白描述或注释物种；不能因旧 KEGG 表含 dre 编号就把鳜鱼名称直接当作斑马鱼基因。
