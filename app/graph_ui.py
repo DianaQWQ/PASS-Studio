@@ -7,6 +7,8 @@ for callers that inject their own catalog and runner.
 
 from __future__ import annotations
 
+from app.output_paths import route_worker, note_output_error
+
 import queue
 import threading
 import tkinter as tk
@@ -14,6 +16,8 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 from typing import TYPE_CHECKING, Callable, Iterable, Protocol
 
+from app.help_ui import help_button
+from app.module_help import HelpDocument, graph_help, topic_help
 from app.proteomics import PipelineError, RUNS_DIR, RunResult
 from app.zoom_preview import ZoomImagePreview
 
@@ -220,6 +224,8 @@ class LegacyGraphPanel(tk.Frame):
         self.refresh_button.grid(
             row=0, column=1, padx=(8, 0)
         )
+        self.help_button = help_button(module_box, self.help_document)
+        self.help_button.grid(row=0, column=2, sticky="e", padx=(6, 0))
         ttk.Label(
             module_box, textvariable=self.description_var, wraplength=410,
             justify="left", foreground="#63758d",
@@ -247,11 +253,17 @@ class LegacyGraphPanel(tk.Frame):
                     row, text="选择文件夹…",
                     command=lambda field=key: self._choose_source(field, directory=True),
                 ).grid(row=1, column=2, padx=(6, 0))
+                self.david_result_button = ttk.Button(
+                    row, text="使用本次分析结果", command=lambda: self._use_current("enrichment_path"),
+                )
+                self.david_result_button.grid(row=2, column=0, columnspan=3, sticky="w", pady=(6, 0))
             elif key not in ("external_file", "external_file_2"):
                 ttk.Button(
                     row, text="使用本次结果",
                     command=lambda field=key: self._use_current(field),
                 ).grid(row=1, column=2, padx=(6, 0))
+            if key in ("protein_dir", "acetyl_dir"):
+                ttk.Button(row, text="导入文件…", command=lambda field=key: self._choose_source(field, file=True)).grid(row=2, column=0, sticky="w", pady=(5, 0))
             self.source_rows[key] = row
         ttk.Label(
             source_box, text="只读取输入；每次出图会在 runs 中新建结果目录。",
@@ -367,6 +379,15 @@ class LegacyGraphPanel(tk.Frame):
         self._render_parameters(spec)
         self.run_button.configure(state="normal" if not self.app.running else "disabled")
 
+    def help_document(self):
+        spec = self.modules.get(self.module_var.get())
+        if spec is None:
+            return topic_help("gallery")
+        source_field = {"protein": "protein_dir", "acetyl": "acetyl_dir"}.get(spec.source_kind)
+        source = self.source_vars[source_field].get() if source_field else ""
+        return graph_help(spec, {key: variable.get() for key, variable in self.parameter_vars.items()},
+                          source_dir=source)
+
     def _show_source_fields(self, fields: tuple[str, ...]) -> None:
         for key, row in self.source_rows.items():
             if key in fields:
@@ -403,12 +424,12 @@ class LegacyGraphPanel(tk.Frame):
                 self.settings_box, text="此图形使用内置参数。", foreground="#63758d",
             ).grid(row=0, column=0, sticky="w")
 
-    def _choose_source(self, field: str, *, directory: bool = False) -> None:
+    def _choose_source(self, field: str, *, directory: bool = False, file: bool = False) -> None:
         current = self.source_vars[field].get().strip()
         initial = Path(current).parent if current else Path.home()
         if not initial.is_dir():
             initial = Path.home()
-        if field in ("external_file", "external_file_2", "enrichment_path") and not directory:
+        if file or (field in ("external_file", "external_file_2", "enrichment_path") and not directory):
             chosen = filedialog.askopenfilename(
                 parent=self.app, initialdir=str(initial),
                 filetypes=[
@@ -424,6 +445,9 @@ class LegacyGraphPanel(tk.Frame):
             self.source_vars[field].set(chosen)
 
     def _use_current(self, field: str) -> None:
+        if field == "enrichment_path":
+            self._use_current_david()
+            return
         current_variable = {
             "protein_dir": self.app.preprocess_dir_var,
             "acetyl_dir": self.app.acetyl_preprocess_dir_var,
@@ -437,6 +461,42 @@ class LegacyGraphPanel(tk.Frame):
             )
             return
         self.source_vars[field].set(current)
+
+    def _use_current_david(self) -> None:
+        if self.app.running:
+            return
+        spec = self.modules.get(self.module_var.get())
+        panel = getattr(self.app, "david_panel", None)
+        result = getattr(panel, "result", None)
+        if (spec is None or spec.key not in ("go_bubble", "kegg_bubble")
+                or result is None or result.metrics.get("status") != "complete"
+                or result.metrics.get("stage") != "david-enrichment"):
+            messagebox.showinfo("当前没有分析结果", "请先在 DAVID 模块完成在线分析，或手动选择已有 Chart 表。", parent=self.app)
+            return
+        current_project = getattr(self.app, "project_name_var", None)
+        current_name = current_project.get().strip() if current_project is not None else ""
+        source_project = getattr(panel, "_history_project", None)
+        if source_project and current_name and source_project != current_name:
+            messagebox.showinfo("分析结果属于其他项目", "请切换回该结果所属项目，或手动选择所需 Chart 表。", parent=self.app)
+            return
+        is_go = spec.key == "go_bubble"
+        label = "GO Chart" if is_go else "KEGG Chart"
+        path = result.files.get(label)
+        if path is None or not path.is_file():
+            messagebox.showerror("结果文件不存在", f"本次分析的 {label} 文件不存在，请重新分析或手动选择文件。", parent=self.app)
+            return
+        if int(result.metrics.get("go_terms" if is_go else "kegg_terms", "0")) == 0:
+            messagebox.showinfo("没有可绘制条目", f"本次 {label} 没有返回条目，请检查分析条件。", parent=self.app)
+            return
+        metrics = result.metrics
+        self.select_module(spec.key, source_values={"enrichment_path": str(path)}, parameter_values={
+            "species": metrics.get("species", ""),
+            "dataset": "乙酰化组" if metrics.get("dataset") == "acetyl" else "蛋白组",
+            "direction": "All" if metrics.get("foreground_file") else "Down" if metrics.get("direction") == "down" else "Up",
+            "background": metrics.get("background_label", "自定义背景" if metrics.get("background") == "custom" else "DAVID 默认背景"),
+            "id_type": metrics.get("id_type", "OFFICIAL_GENE_SYMBOL"),
+        })
+        self.status_var.set(f"已载入本次 {label}，可调整参数后生成图形。")
 
     def _start(self) -> None:
         if self.app.running:
@@ -479,6 +539,7 @@ class LegacyGraphPanel(tk.Frame):
         ).start()
         self._schedule_poll()
 
+    @route_worker("graph")
     def _worker(
         self, key: str, source: object, settings: dict[str, str],
         cancel_event: threading.Event,
@@ -486,6 +547,7 @@ class LegacyGraphPanel(tk.Frame):
         try:
             result = self.runner(key, source, settings, cancel_event=cancel_event)
         except Exception as exc:
+            note_output_error(exc)
             self.events.put(("error", exc))
         else:
             self.events.put(("complete", result))
@@ -690,6 +752,33 @@ class GraphPanel(tk.Frame):
         spec = self.datasets.get(self.dataset_var.get())
         return spec.key if spec is not None else ""
 
+    def help_document(self):
+        if self._legacy_mode or self.notebook.select() == str(self.legacy):
+            return self.legacy.help_document()
+        if self._editing_chart:
+            return self._chart_help_document(self._editing_chart)
+        return topic_help("gallery")
+
+    def _chart_help_document(self, chart_key: str):
+        chart = self.charts[chart_key]
+        values = (self._parameter_vars if chart_key == self._editing_chart else {})
+        settings = {key: variable.get() for key, variable in values.items()}
+        if not values:
+            settings = dict(self._chart_settings.get((self.dataset_key, chart_key), {}))
+        try:
+            legacy_key = self.workflow.resolve_graph_key(self.dataset_key, chart_key)
+        except PipelineError:
+            return HelpDocument(chart.label + " · 模块说明", (
+                ("功能", chart.description),
+                ("计算与筛选规则", "此独立数据适配器尚未提供详细方法说明，请查看其实现和运行记录；"
+                 "不会自动套用蛋白组或乙酰化组规则。"),
+                ("当前参数快照", "\n".join(f"{key}：{value}" for key, value in settings.items())),
+            ))
+        from app.graphs import catalog
+        spec = next(spec for spec in catalog() if spec.key == legacy_key)
+        dataset = self.datasets[self.dataset_var.get()]
+        return graph_help(spec, settings, source_dir=self.source_vars[dataset.source_field].get())
+
     def _build_workbench(self) -> None:
         body = self.batch_frame
         body.columnconfigure(0, minsize=420)
@@ -725,7 +814,10 @@ class GraphPanel(tk.Frame):
         self.choose_dataset_button = ttk.Button(data_box, text="选择结果目录…", command=self._choose_dataset_source)
         self.choose_dataset_button.grid(row=4, column=0, sticky="w", pady=(7, 0))
         self.current_dataset_button = ttk.Button(data_box, text="使用本次结果", command=self._use_dataset_current)
-        self.current_dataset_button.grid(row=4, column=1, columnspan=2, sticky="e", pady=(7, 0))
+        self.current_dataset_button.grid(row=4, column=2, sticky="e", pady=(7, 0))
+        self.custom_volcano_button = ttk.Button(data_box, text="导入火山图文件…", command=self._choose_volcano_file)
+        self.custom_volcano_button.grid(row=4, column=1, padx=5, pady=(7, 0))
+        ttk.Button(data_box, text="运行前检查与兼容性…", command=self._preflight_selected).grid(row=5, column=0, columnspan=3, sticky="w", pady=(7, 0))
 
         self.charts_box = ttk.LabelFrame(form, text="2  勾选图形", padding=12)
         self.charts_box.grid(row=1, column=0, sticky="ew", pady=(10, 0))
@@ -862,7 +954,7 @@ class GraphPanel(tk.Frame):
         self._editing_dataset = dataset.key
         self._editing_chart = ""
         self.dataset_description_var.set(dataset.description)
-        self.source_label_var.set(f"{dataset.label}预处理结果目录")
+        self.source_label_var.set(f"{dataset.label}前处理结果目录 / 自定义火山图文件" if dataset.key in ("protein", "acetyl") else f"{dataset.label}结果目录")
         self.dataset_source_entry.configure(textvariable=self.source_vars[dataset.source_field])
         self.charts = {chart.key: chart for chart in self.workflow.chart_catalog(dataset.key)}
         for child in self.charts_box.winfo_children():
@@ -871,6 +963,7 @@ class GraphPanel(tk.Frame):
         self.chart_vars = {}
         self.chart_status_vars = {}
         self.chart_controls = []
+        self.chart_help_buttons = {}
         for row, chart in enumerate(self.charts.values()):
             variable = tk.BooleanVar(master=self, value=chart.key in selected)
             self.chart_vars[chart.key] = variable
@@ -882,6 +975,9 @@ class GraphPanel(tk.Frame):
             ttk.Label(self.charts_box, textvariable=status, foreground="#63758d").grid(row=row, column=1, padx=4)
             edit = ttk.Button(self.charts_box, text="参数…", command=lambda key=chart.key: self._edit_chart(key))
             edit.grid(row=row, column=2, sticky="e", pady=4)
+            question = help_button(self.charts_box, lambda key=chart.key: self._chart_help_document(key))
+            question.grid(row=row, column=3, sticky="e", padx=(5, 0))
+            self.chart_help_buttons[chart.key] = question
             self.chart_controls.extend((check, edit))
         self._edit_chart(next((key for key in self.charts if key in selected), ""), select=False)
         self.batch_run_button.configure(state="normal" if self.charts else "disabled")
@@ -945,6 +1041,18 @@ class GraphPanel(tk.Frame):
         if selected:
             self.source_vars[spec.source_field].set(selected)
 
+    def _choose_volcano_file(self) -> None:
+        spec=self.datasets.get(self.dataset_var.get())
+        if spec is None or spec.key not in ("protein", "acetyl"):
+            messagebox.showinfo("输入范围", "当前自定义FC/P表支持蛋白组与乙酰化组火山图。", parent=self.app)
+            return
+        chosen=filedialog.askopenfilename(parent=self.app, filetypes=(("火山图数据", "*.xlsx *.csv *.tsv *.txt"), ("所有文件", "*.*")))
+        if chosen:
+            self.source_vars[spec.source_field].set(chosen)
+            for key, variable in self.chart_vars.items(): variable.set(key=="volcano")
+            self._edit_chart("volcano")
+            self._remember_selection()
+
     def _use_dataset_current(self) -> None:
         spec = self.datasets.get(self.dataset_var.get())
         if spec is None:
@@ -957,6 +1065,21 @@ class GraphPanel(tk.Frame):
         else:
             messagebox.showinfo("当前没有结果", "请先完成对应的数据预处理，或手动选择结果目录。", parent=self.app)
 
+    def _preflight_selected(self):
+        if self.app.running:
+            return
+        from app.input_ui import ReportWindow
+        from app.preflight import check_dataset_graphs
+        self._remember_chart_settings()
+        selected = tuple(key for key, variable in self.chart_vars.items() if variable.get())
+        dataset = self.datasets.get(self.dataset_var.get())
+        if dataset is None:
+            return
+        source = self.source_vars[dataset.source_field].get()
+        settings = {key:dict(self._chart_settings.get((dataset.key,key),{})) for key in selected}
+        return ReportWindow(self.app, "绘图运行前检查",
+                            lambda event:check_dataset_graphs(dataset.key,selected,source,settings,event))
+
     def _start_batch(self) -> None:
         if self.app.running:
             return
@@ -966,8 +1089,11 @@ class GraphPanel(tk.Frame):
             messagebox.showerror("缺少图形", "请至少勾选一个图形。", parent=self.app)
             return
         source = self.source_vars[spec.source_field].get().strip()
-        if not source or not Path(source).is_dir():
-            messagebox.showerror("缺少输入", "请选择有效的预处理结果目录。", parent=self.app)
+        if not source or not (Path(source).is_dir() or Path(source).is_file()):
+            messagebox.showerror("缺少输入", "请选择有效的前处理结果目录或自定义火山图文件。", parent=self.app)
+            return
+        if Path(source).is_file() and selected != ("volcano",):
+            messagebox.showerror("输入不匹配", "自定义FC/P表请选择火山图；其他图请使用完整前处理结果目录。", parent=self.app)
             return
         self._remember_chart_settings()
         self._remember_selection()
@@ -998,7 +1124,7 @@ class GraphPanel(tk.Frame):
 
     def _set_batch_busy(self, busy: bool) -> None:
         self.dataset_combo.configure(state="disabled" if busy else "readonly")
-        for widget in (self.dataset_source_entry, self.choose_dataset_button, self.current_dataset_button,
+        for widget in (self.dataset_source_entry, self.choose_dataset_button, self.current_dataset_button, self.custom_volcano_button,
                        self.batch_run_button, *self.chart_controls):
             widget.configure(state="disabled" if busy else "normal")
         for widget in self.chart_settings_box.winfo_children():
@@ -1006,6 +1132,7 @@ class GraphPanel(tk.Frame):
                 widget.configure(state="disabled" if busy else "readonly" if isinstance(widget, ttk.Combobox) else "normal")
         self.batch_cancel_button.configure(state="normal" if busy else "disabled")
 
+    @route_worker("graph_batch")
     def _batch_worker(self, dataset_key: str, chart_keys: tuple[str, ...], source: str,
                       settings: dict[str, dict[str, str]], cancel_event: threading.Event) -> None:
         try:
@@ -1014,6 +1141,7 @@ class GraphPanel(tk.Frame):
                 progress=lambda done, total, item: self.batch_events.put(("progress", (done, total, item))),
             )
         except Exception as exc:
+            note_output_error(exc)
             self.batch_events.put(("error", exc))
         else:
             self.batch_events.put(("complete", result))

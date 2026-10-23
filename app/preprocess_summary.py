@@ -37,7 +37,6 @@ _DATASETS = {
     "protein": ("preprocess", "preprocess", "Proteomics", {
         "pro_DE.xlsx": "pro_DE_md5",
         "pro_centered.xlsx": "pro_centered_md5",
-        "volcano_input.csv": "volcano_input_md5",
     }),
     "acetyl": ("acetylation", "acetyl", "Acetylomics", {
         "ace_pro_merged.xlsx": "workbook_md5",

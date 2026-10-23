@@ -248,6 +248,11 @@ def compute_pca_scores(
     # Recheck the immutable source before writing results into the fresh run.
     if _md5(manifest_path) != manifest_hash or _md5(workbook) != source_hash:
         raise PipelineError("PCA 来源在计算过程中发生变化。")
+    from app.sample_display import display_mapping
+    sample_names, group_names, display_metadata = display_mapping(source)
+    samples = [sample_names.get(sample, sample) for sample in samples]
+    groups = [group_names.get(group, group) for group in groups]
+    case, control = group_names.get(case, case), group_names.get(control, control)
     destination = run_dir / "plot_data.csv"
     with destination.open("x", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle)
@@ -260,6 +265,7 @@ def compute_pca_scores(
             repr(float(explained[1])), len(logged)
         ) for index in range(len(samples)))
     metadata = {
+        **display_metadata,
         "case_group": case,
         "control_group": control,
         "features_used": str(len(logged)),
@@ -269,7 +275,8 @@ def compute_pca_scores(
         "source_sheet": sheet,
         "source_rows": str(source_rows),
         "source_sample_columns": "|".join(columns),
-        "plot_sample_columns": "|".join(plot_columns),
+        "plot_sample_columns": "|".join(columns),
+        "required_derived_columns": "|".join(plot_columns),
         "source_manifest_md5": manifest_hash,
         "source_workbook_md5": source_hash,
     }

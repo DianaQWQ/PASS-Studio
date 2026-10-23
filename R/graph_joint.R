@@ -72,6 +72,19 @@ graph_joint_read <- function(protein_dir, acetyl_dir) {
     sheet = "Merged_Data", .name_repair = "minimal")
   lfq <- paste("LFQ intensity", c(
     "SCRaV_1", "SCRaV_2", "SCRaV_3", "Con_1", "Con_2", "Con_3"))
+  design_file <- file.path(protein_dir, "sample-design.csv")
+  analysis_file <- file.path(protein_dir, "analysis.csv")
+  if (file.exists(design_file) && file.exists(analysis_file)) {
+    design <- utils::read.csv(design_file, check.names = FALSE, stringsAsFactors = FALSE,
+                               fileEncoding = "UTF-8-BOM")
+    params <- utils::read.csv(analysis_file, stringsAsFactors = FALSE, fileEncoding = "UTF-8-BOM")
+    values <- stats::setNames(as.character(params$value), params$key)
+    if (nrow(design) != 6L || sum(design$group == values[["case_group"]]) != 3L ||
+        sum(design$group == values[["control_group"]]) != 3L) stop("Joint graphs require three samples per group")
+    lfq <- design$column
+    fc_name <- sprintf("FC (%s/%s)", values[["case_group"]], values[["control_group"]])
+    if (fc_name %in% names(pro_de)) names(pro_de)[names(pro_de) == fc_name] <- "FC (SCRaV/Con)"
+  }
   graph_joint_require(pro_centered,
                       c("Protein accession", "Gene name"), "pro_centered.xlsx")
   graph_joint_require(pro_de,
@@ -364,7 +377,9 @@ graph_joint_manifest <- function(path) {
       anyDuplicated(table$key)) {
     stop("Invalid run_info.tsv: ", path)
   }
-  stats::setNames(as.character(table$value), table$key)
+  values <- stats::setNames(as.character(table$value), table$key)
+  if (exists("module_resolve_values", mode = "function")) values <- module_resolve_values(values)
+  values
 }
 
 graph_joint_ace_raw <- function(acetyl_dir) {

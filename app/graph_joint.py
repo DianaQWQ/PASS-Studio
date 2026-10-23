@@ -126,7 +126,14 @@ def _verify_inputs(protein_dir: str | Path, acetyl_dir: str | Path) -> tuple[Run
                 f"蛋白组预处理结果缺少有效校验值或已变化：{protein.files[label]}"
             )
     current_centered = _md5(protein.files["中心化结果表"])
-    if acetyl.metrics.get("protein_md5", "").lower() != current_centered:
+    compatible = acetyl.metrics.get("protein_md5", "").lower() == current_centered
+    links = acetyl.run_dir / "source-links.csv"
+    if not compatible and links.is_file():
+        from app.proteomics import read_settings
+        bridge = read_settings(links)
+        compatible = (bridge.get("original_protein_md5") == current_centered and
+                      bridge.get("compat_protein_md5") == acetyl.metrics.get("protein_md5"))
+    if not compatible:
         raise PipelineError(
             "乙酰化组结果没有使用这份蛋白组中心化结果矫正；请选同一批数据。"
         )

@@ -38,6 +38,8 @@ try {
     Copy-Item -LiteralPath (Join-Path $project 'config\batch-template.csv') -Destination $examples
     Copy-Item -LiteralPath (Join-Path $project 'config\enzyme-coverage-reference.csv') -Destination $examples
     Copy-Item -LiteralPath (Join-Path $project 'docs\graph-modules.md') -Destination $docs
+    Copy-Item -LiteralPath (Join-Path $project 'docs\module-help.md') -Destination $docs
+    Copy-Item -LiteralPath (Join-Path $project 'docs\workspace-core.md') -Destination $docs
     Copy-Item -LiteralPath (Join-Path $project 'docs\preset-batch.md') -Destination $docs
     Copy-Item -LiteralPath (Join-Path $project 'docs\gene-annotation.md') -Destination $docs
     Copy-Item -LiteralPath (Join-Path $project 'docs\data-workbench.md') -Destination $docs

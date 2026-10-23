@@ -1,6 +1,8 @@
 """Desktop controls for species-specific LOC annotation."""
 from __future__ import annotations
 
+from app.output_paths import route_worker, note_output_error
+
 import queue
 import threading
 import tkinter as tk
@@ -146,10 +148,12 @@ class GeneAnnotationPanel(tk.Frame):
         threading.Thread(target=self._worker, args=(args,), daemon=True).start()
         self.poll_id = self.after(150, self._poll)
 
+    @route_worker("annotation")
     def _worker(self, args):
         try:
             self.events.put(("complete", self.runner(*args)))
         except Exception as exc:
+            note_output_error(exc)
             self.events.put(("error", exc))
 
     def _poll(self):

@@ -48,7 +48,8 @@ main <- function() {
   if (anyNA(tracked_hashes)) stop("Cannot hash plot input or code files")
   analysis <- read_analysis_config(preprocess$analysis_path)
   preset <- read_plot_config(plot_path)
-  volcano <- make_split_volcano(preprocess$data, analysis, preset)
+  input <- prepare_volcano_from_tables(preprocess$differential_path, preprocess$centered_path, analysis)
+  volcano <- make_split_volcano(input, analysis, preset)
   assert_module_hashes(tracked_files, tracked_hashes,
                        "Preprocess result, plot config or code")
 
@@ -84,7 +85,7 @@ main <- function() {
     run_dir,
     c("status", "module", "stage", "created_at",
       "source_preprocess_dir", "source_preprocess_manifest_md5",
-      "source_volcano_input_md5", "source_analysis_md5",
+      "source_pro_DE_md5", "source_analysis_md5",
       "source_input", "source_input_md5",
       "plot_md5", "config_code_md5", "runner_code_md5",
       "volcano_code_md5", "volcano_split_code_md5", "script_code_md5",
@@ -94,7 +95,7 @@ main <- function() {
     c("complete", "volcano", "volcano",
       format(Sys.time(), "%Y-%m-%d %H:%M:%S %Z"),
       preprocess$dir, preprocess$tracked_hashes[[1L]],
-      preprocess$hashes[[1L]], preprocess$hashes[[2L]],
+      preprocess$hashes[["pro_DE"]], preprocess$hashes[["analysis_copy"]],
       source_values[["input"]], source_values[["input_md5"]],
       tracked_hashes[[length(preprocess$tracked_files) + 1L]],
       utils::tail(tracked_hashes, length(code_files)),

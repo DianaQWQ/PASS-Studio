@@ -15,7 +15,6 @@ if (dir.exists(project_lib)) .libPaths(c(project_lib, .libPaths()))
 source(file.path(project_dir, "R", "config.R"), encoding = "UTF-8")
 source(file.path(project_dir, "R", "proteomics.R"), encoding = "UTF-8")
 source(file.path(project_dir, "R", "runner.R"), encoding = "UTF-8")
-source(file.path(project_dir, "R", "volcano_split.R"), encoding = "UTF-8")
 
 main <- function() {
   usage <- paste(
@@ -45,7 +44,7 @@ main <- function() {
   tracked_files <- c(
     input, design_path, analysis_path,
     file.path(project_dir, "R", c("config.R", "proteomics.R",
-                                   "runner.R", "volcano_split.R")),
+                                   "runner.R")),
     script_file
   )
   tracked_hashes <- unname(tools::md5sum(tracked_files))
@@ -60,7 +59,6 @@ main <- function() {
   design <- read_sample_design(design_path, analysis)
   raw <- read_protein_input(input, design)
   result <- process_proteomics(raw, design, analysis)
-  volcano_input <- prepare_volcano_input(result)
   assert_module_hashes(tracked_files, tracked_hashes, "Input, config or code")
 
   run_dir <- choose_module_run_dir(runs_root, "preprocess")
@@ -74,12 +72,9 @@ main <- function() {
     list(Summary = result$summary, All = result$all,
          Up = result$up, Down = result$down),
     file.path(run_dir, "pro_DE.xlsx"), na = "N/A")
-  utils::write.csv(volcano_input, file.path(run_dir, "volcano_input.csv"),
-                   row.names = FALSE, na = "N/A", fileEncoding = "UTF-8")
 
   assert_module_hashes(tracked_files, tracked_hashes, "Input, config or code")
   outputs <- c(
-    volcano_input = file.path(run_dir, "volcano_input.csv"),
     analysis_copy = file.path(run_dir, "analysis.csv"),
     pro_centered = file.path(run_dir, "pro_centered.xlsx"),
     pro_DE = file.path(run_dir, "pro_DE.xlsx")
@@ -91,7 +86,7 @@ main <- function() {
     c("status", "module", "stage", "created_at", "input",
       "input_md5", "design_md5", "analysis_md5",
       "config_code_md5", "proteomics_code_md5", "runner_code_md5",
-      "volcano_split_code_md5", "script_code_md5",
+      "script_code_md5",
       "r_version", "readxl_version", "writexl_version",
       paste0(names(outputs), "_md5"), result$summary$metric),
     c("complete", "preprocess", "preprocess",

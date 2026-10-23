@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+from app.output_paths import route_worker, note_output_error
+
+from app.help_ui import help_button
+from app.module_help import graph_help, topic_help
+
 import csv
 import queue
 import threading
@@ -19,12 +24,13 @@ from app.presets import (
     load_presets,
     run_batch,
     save_preset,
-    stage_required_inputs,
+    stage_required_inputs, stage_produced_inputs, preparation_plan,
     DAVID_DEFAULTS,
     ANNOTATION_DEFAULTS,
     STAGES,
 )
 from app.david_analysis import SPECIES_TAXIDS
+from app.david_inputs import BACKGROUND_CHOICES, LOC_CHOICES
 from app.data_workflow import (
     chart_catalog,
     dataset_catalog,
@@ -47,15 +53,16 @@ CSV_FIELDS = (
     "label", "protein_file", "ace_file", "protein_centered_file",
     "preprocess_dir", "acetyl_dir", "site_dir", "external_file",
     "external_file_2", "enzyme_coverage_file", "enzyme_points_file",
-    "enrichment_path",
+    "enrichment_path", "preparation_source",
 )
 STAGE_LABELS = {key: spec.label for key, spec in STAGES.items()}
 STAGE_ORDER = tuple(STAGES)
 GRAPH_SPECS = {spec.key: spec for spec in graph_catalog()}
 DAVID_DATASETS = {"蛋白组": "protein", "乙酰化组": "acetyl"}
 DAVID_DIRECTIONS = {"上调": "up", "下调": "down"}
-DAVID_IDS = {"Official Gene Symbol": "OFFICIAL_GENE_SYMBOL", "NCBI GeneID": "ENTREZ_GENE_ID"}
+DAVID_IDS = {"RefSeq Protein（自动去版本号）": "REFSEQ_PROTEIN", "Official Gene Symbol": "OFFICIAL_GENE_SYMBOL", "NCBI GeneID": "ENTREZ_GENE_ID"}
 FIELD_LABELS = {
+    "preparation_source": "原始结果位置",
     "label": "样本名称",
     "protein_file": "蛋白组 Excel",
     "ace_file": "乙酰化位点 Excel",
@@ -86,6 +93,8 @@ class PresetPanel(tk.Frame):
             for stage in STAGE_ORDER
         }
         self.graph_settings: dict[str, dict[str, str]] = {}
+        self.maxquant_settings = {}
+        self.preparation_settings = {}
         self.dataset_specs = dataset_catalog()
         self.graph_dataset_var = tk.StringVar(
             master=app, value=self.dataset_specs[0].label if self.dataset_specs else ""
@@ -98,7 +107,7 @@ class PresetPanel(tk.Frame):
             key: tk.StringVar(
                 master=app,
                 value="蛋白组" if key == "dataset" else
-                      "上调" if key == "direction" else "Official Gene Symbol" if key == "id_type" else value,
+                      "上调" if key == "direction" else "RefSeq Protein（自动去版本号）" if key == "id_type" else "当前数据全部可比较结果" if key == "background_mode" else "保留 LOC" if key == "loc_policy" else value,
             )
             for key, value in DAVID_DEFAULTS.items()
         }
@@ -139,12 +148,14 @@ class PresetPanel(tk.Frame):
 
         choices = ttk.LabelFrame(preset_box, text="数据预处理 · 可独立选择", padding=7)
         choices.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(10, 2))
-        for stage in ("preprocess", "acetyl"):
+        for stage in ("maxquant_import", "preprocess", "acetyl"):
             ttk.Checkbutton(
                 choices, text=STAGE_LABELS[stage], variable=self.stage_vars[stage],
                 command=self._update_dependencies,
-            ).pack(side="left", padx=(0, 17))
-        ttk.Label(choices, text="单独绘图可直接使用已有预处理结果。",
+            ).pack(side="left", padx=(0, 4))
+            help_button(choices, lambda key=stage: topic_help(key)).pack(side="left", padx=(0, 12))
+        ttk.Button(choices, text="整理设置…", command=self._maxquant_settings).pack(side="left", padx=(0, 5))
+        ttk.Label(choices, text="绘图可用已有结果。",
                   foreground="#63758d").pack(side="left", padx=(6, 0))
 
         david_box = ttk.LabelFrame(preset_box, text="可选分析 · 仅勾选后运行", padding=7)
@@ -190,6 +201,8 @@ class PresetPanel(tk.Frame):
             david_box, text="邮箱仅用于本次联网运行，不写入预设、批次清单或结果记录。",
             foreground="#63758d",
         ).grid(row=4, column=0, columnspan=6, sticky="w", pady=(5, 0))
+
+        ttk.Button(david_box, text="背景 / 自定义列表…", command=self._david_background_settings).grid(row=3, column=4, columnspan=2, sticky="w", pady=(5, 0))
 
         graph_box = ttk.LabelFrame(preset_box, text="图形绘制 · 数据集与图形自由组合", padding=7)
         graph_box.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(6, 2))
@@ -304,7 +317,7 @@ class PresetPanel(tk.Frame):
             "site_dir": 260, "external_file": 260,
             "external_file_2": 260,
             "enzyme_coverage_file": 260, "enzyme_points_file": 260,
-            "enrichment_path": 300,
+            "enrichment_path": 300, "preparation_source": 300,
         }
         for column in columns:
             self.table.heading(column, text="状态" if column == "status" else FIELD_LABELS[column])
@@ -381,6 +394,8 @@ class PresetPanel(tk.Frame):
         preset = self.presets.get(self.preset_var.get())
         if preset is None:
             return
+        self.maxquant_settings = dict(preset.maxquant_settings)
+        self.preparation_settings = dict(preset.preparation_settings)
         for stage, variable in self.stage_vars.items():
             variable.set(stage in preset.stages)
         for key, value in preset.analysis.items():
@@ -396,13 +411,18 @@ class PresetPanel(tk.Frame):
             key: values.copy() for key, values in preset.graph_settings.items()
         }
         for key, variable in self.david_vars.items():
-            value = preset.david_settings.get(key, DAVID_DEFAULTS[key])
+            default = "REFSEQ_PROTEIN" if key == "id_type" and "david_enrichment" not in preset.stages else "source" if key == "background_mode" and "david_enrichment" not in preset.stages else DAVID_DEFAULTS[key]
+            value = preset.david_settings.get(key, default)
             if key == "dataset":
                 value = next((label for label, raw in DAVID_DATASETS.items()
                               if raw == value), "蛋白组")
             elif key == "direction":
                 value = next((label for label, raw in DAVID_DIRECTIONS.items()
                               if raw == value), "上调")
+            elif key == "background_mode":
+                value = next(label for label, raw in BACKGROUND_CHOICES.items() if raw == value)
+            elif key == "loc_policy":
+                value = next(label for label, raw in LOC_CHOICES.items() if raw == value)
             elif key == "id_type":
                 value = next((label for label, raw in DAVID_IDS.items() if raw == value), "Official Gene Symbol")
             variable.set(value)
@@ -427,6 +447,14 @@ class PresetPanel(tk.Frame):
         self._switch_graph_dataset()
         self._update_dependencies()
         self.status_var.set(f"已载入预设：{preset.name}。可直接运行或另存为新预设。")
+
+    def _maxquant_settings(self):
+        from app.preparation_ui import settings_dialog
+        from app.preparation_builtins import legacy_plan
+        initial=getattr(self,"preparation_settings",{}) or legacy_plan(options=getattr(self,"maxquant_settings",{})).to_dict()
+        def apply(value):
+            self.preparation_settings=value;self._update_dependencies()
+        return settings_dialog(self.app,initial,apply)
 
     def _selected_stages(self) -> tuple[str, ...]:
         return tuple(stage for stage in STAGE_ORDER if self.stage_vars[stage].get())
@@ -484,7 +512,7 @@ class PresetPanel(tk.Frame):
             spec = STAGES[stage]
             required.update(key for key in stage_required_inputs(spec, preset)
                             if key not in produced)
-            produced.update(spec.produced_inputs)
+            produced.update(stage_produced_inputs(spec,preset))
         return tuple(key for key in CSV_FIELDS if key == "label" or key in required)
 
     def _update_graph_summary(self) -> None:
@@ -532,14 +560,42 @@ class PresetPanel(tk.Frame):
                 DAVID_DATASETS.get(variable.get().strip(), "") if key == "dataset" else
                 DAVID_DIRECTIONS.get(variable.get().strip(), "") if key == "direction" else
                 DAVID_IDS.get(variable.get().strip(), "") if key == "id_type" else
+                BACKGROUND_CHOICES.get(variable.get().strip(), "") if key == "background_mode" else
+                LOC_CHOICES.get(variable.get().strip(), "") if key == "loc_policy" else
                 variable.get().strip()
             )
                             for key, variable in self.david_vars.items()}
             if "david_enrichment" in self._selected_stages() else {},
+            preparation_settings=dict(getattr(self,"preparation_settings",{})) if "maxquant_import" in self._selected_stages() else {},
+            maxquant_settings=dict(getattr(self,"maxquant_settings",{})) if "maxquant_import" in self._selected_stages() else {},
             annotation_settings={key: (DAVID_DATASETS.get(variable.get().strip(), "") if key == "dataset" else variable.get().strip())
                                  for key, variable in self.annotation_vars.items()}
             if "gene_annotation" in self._selected_stages() else {},
         )
+
+    def _david_background_settings(self) -> None:
+        dialog = tk.Toplevel(self.app)
+        dialog.title("DAVID 背景与自定义前景")
+        dialog.geometry("690x370")
+        dialog.transient(self.app)
+        dialog.grab_set()
+        dialog.grid_columnconfigure(1, weight=1)
+        local = {key: tk.StringVar(master=dialog, value=self.david_vars[key].get()) for key in ("background_mode", "background_file", "foreground_file", "loc_policy")}
+        for row, (key, label) in enumerate((("background_mode", "背景选择"), ("background_file", "自定义背景文件"), ("foreground_file", "可选自定义前景"), ("loc_policy", "LOC 策略"))):
+            ttk.Label(dialog, text=label).grid(row=row, column=0, sticky="w", padx=12, pady=10)
+            choices = BACKGROUND_CHOICES if key == "background_mode" else LOC_CHOICES if key == "loc_policy" else None
+            widget = ttk.Combobox(dialog, textvariable=local[key], values=tuple(choices), state="readonly") if choices else ttk.Entry(dialog, textvariable=local[key])
+            widget.grid(row=row, column=1, sticky="ew", padx=8, pady=10)
+            if not choices:
+                def browse(variable=local[key]):
+                    chosen=filedialog.askopenfilename(parent=dialog,filetypes=(("列表文件", "*.txt *.csv *.tsv *.xlsx"),))
+                    if chosen: variable.set(chosen)
+                ttk.Button(dialog, text="选择…", command=browse).grid(row=row, column=2, padx=8)
+        ttk.Label(dialog, text="DEP 自动背景为 All；DAP 为 All_Filtered。PNAD 使用其 gene_list.txt 和 background.txt；请选择蛋白组来源以对应现有编号。前景留空按上调/下调。导入文件的基因名只在当前物种结果内对应；背景必须包含全部前景。旧预设保留原背景设置。", wraplength=640).grid(row=4, column=0, columnspan=3, sticky="w", padx=12, pady=12)
+        def save():
+            for key, variable in local.items(): self.david_vars[key].set(variable.get())
+            dialog.destroy()
+        ttk.Button(dialog, text="应用", command=save).grid(row=5, column=1, sticky="e", padx=8, pady=8)
 
     def _annotation_toggle(self) -> None:
         if self.stage_vars["gene_annotation"].get():
@@ -590,7 +646,7 @@ class PresetPanel(tk.Frame):
                 spec = STAGES[stage]
                 required.extend(name for name in stage_required_inputs(spec, preset)
                                 if name not in produced and name not in required)
-                produced.update(spec.produced_inputs)
+                produced.update(stage_produced_inputs(spec,preset))
             text = ("每组必填：" + "、".join(FIELD_LABELS.get(name, name)
                                               for name in required) + "。"
                     if required else "所选模块无需额外批次输入。")
@@ -630,8 +686,11 @@ class PresetPanel(tk.Frame):
         chooser = ttk.Combobox(body, textvariable=selected_var,
                                values=list(key_by_label), state="readonly")
         chooser.grid(row=0, column=1, sticky="ew", pady=(0, 10))
+        help_button(body, lambda: graph_help(GRAPH_SPECS[active],
+                    {key: variable.get() for key, variable in variables.items()})).grid(
+                        row=0, column=2, sticky="e", padx=(8, 0), pady=(0, 10))
         field_box = ttk.Frame(body)
-        field_box.grid(row=1, column=0, columnspan=2, sticky="nsew")
+        field_box.grid(row=1, column=0, columnspan=3, sticky="nsew")
         field_box.grid_columnconfigure(0, weight=1)
         field_box.grid_rowconfigure(0, weight=1)
         field_canvas = tk.Canvas(field_box, highlightthickness=0)
@@ -720,9 +779,10 @@ class PresetPanel(tk.Frame):
         return (status,) + tuple(row.get(key, "") for key in CSV_FIELDS)
 
     def _append_row(self, row: dict[str, str]) -> None:
+        row={**row,"preparation_source":row.get("preparation_source") or row.get("maxquant_dir", "")}
         cleaned = {field: str(row.get(field, "")).strip() for field in CSV_FIELDS}
         if not cleaned["label"]:
-            source = cleaned["protein_file"] or cleaned["ace_file"]
+            source = cleaned["protein_file"] or cleaned["ace_file"] or cleaned["preparation_source"]
             cleaned["label"] = Path(source).stem if source else f"第 {len(self.rows) + 1} 组"
         iid = self.table.insert("", "end", values=self._row_values(cleaned))
         self.rows[iid] = cleaned
@@ -750,7 +810,11 @@ class PresetPanel(tk.Frame):
             initial_dir = Path(current).parent if current else Path.home()
             if not initial_dir.is_dir():
                 initial_dir = Path.home()
-            if key in ("preprocess_dir", "acetyl_dir", "site_dir"):
+            source_is_file=False
+            if key=="preparation_source":
+                from app.preparation import default_registry
+                source_is_file=default_registry().source(preparation_plan(self._snapshot("当前组合")).source_key).input_kind=="file"
+            if key in ("preprocess_dir", "acetyl_dir", "site_dir", "preparation_source") and not source_is_file:
                 selected = filedialog.askdirectory(parent=dialog, initialdir=str(initial_dir))
             else:
                 selected = filedialog.askopenfilename(
@@ -760,7 +824,7 @@ class PresetPanel(tk.Frame):
             if selected:
                 variables[key].set(selected)
                 if not variables["label"].get().strip() and key not in (
-                    "preprocess_dir", "acetyl_dir", "site_dir"
+                    "preprocess_dir", "acetyl_dir", "site_dir", "preparation_source"
                 ):
                     variables["label"].set(Path(selected).stem)
 
@@ -858,7 +922,7 @@ class PresetPanel(tk.Frame):
         if changed is not None:
             cleaned = {key: changed.get(key, "").strip() for key in CSV_FIELDS}
             if not cleaned["label"]:
-                source = cleaned["protein_file"] or cleaned["ace_file"]
+                source = cleaned["protein_file"] or cleaned["ace_file"] or cleaned["preparation_source"]
                 cleaned["label"] = Path(source).stem if source else f"第 {self.table.index(iid) + 1} 组"
             self.rows[iid] = cleaned
             self.table.item(iid, values=self._row_values(cleaned))
@@ -883,12 +947,11 @@ class PresetPanel(tk.Frame):
         try:
             with Path(path).open("r", encoding="utf-8-sig", newline="") as handle:
                 reader = csv.DictReader(handle)
-                required = {"label", "protein_file", "ace_file",
-                            "protein_centered_file", "preprocess_dir"}
-                if reader.fieldnames is None or required - set(reader.fieldnames):
-                    raise ValueError("CSV 须包含列：" + ",".join(sorted(required)))
+                columns=set(reader.fieldnames or ())
+                if "label" not in columns or not columns.intersection(set(CSV_FIELDS)-{"label"}|{"maxquant_dir"}):
+                    raise ValueError("CSV 须有 label 和至少一种已支持的输入列。")
                 imported = [
-                    {key: (record.get(key) or "").strip() for key in CSV_FIELDS}
+                    {key: (record.get(key) or (record.get("maxquant_dir") if key=="preparation_source" else "") or "").strip() for key in CSV_FIELDS}
                     for record in reader
                 ]
         except (OSError, UnicodeError, csv.Error, ValueError) as exc:
@@ -931,7 +994,7 @@ class PresetPanel(tk.Frame):
                 for key in stage_required_inputs(spec, preset):
                     if key not in produced and not row.get(key) and key not in missing:
                         missing.append(key)
-                produced.update(spec.produced_inputs)
+                produced.update(stage_produced_inputs(spec,preset))
             if missing:
                 warnings.append(f"第 {index} 组「{row['label']}」缺少：" +
                                 "、".join(FIELD_LABELS.get(key, key)
@@ -990,6 +1053,7 @@ class PresetPanel(tk.Frame):
         ).start()
         self.poll_id = self.after(120, self._poll)
 
+    @route_worker("preset")
     def _worker(
         self, preset: WorkflowPreset, items: tuple[BatchItem, ...],
         cancel_event: threading.Event, david_email: str,
@@ -1001,6 +1065,7 @@ class PresetPanel(tk.Frame):
                 david_email=david_email,
             )
         except Exception as exc:
+            note_output_error(exc)
             self.events.put(("error", exc))
         else:
             self.events.put(("complete", result))

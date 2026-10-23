@@ -13,7 +13,7 @@ read_acetyl_plot_source <- function(run_dir) {
       anyDuplicated(manifest$key) || any(!nzchar(manifest$key))) {
     stop("Invalid acetyl manifest")
   }
-  values <- stats::setNames(manifest$value, manifest$key)
+  values <- module_resolve_values(stats::setNames(manifest$value, manifest$key))
   needed <- c("status", "module", "stage", "workbook_md5", "csv_md5",
               "kept_rows", "up_rows", "down_rows")
   if (length(setdiff(needed, names(values))) ||

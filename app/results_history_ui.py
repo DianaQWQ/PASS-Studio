@@ -117,7 +117,7 @@ class ResultsHistoryPanel(ttk.Frame):
         self.source_combo = ttk.Combobox(actions, textvariable=self.source_var,
                                          state="readonly", width=24)
         self.source_combo.pack(side="left", fill="x", expand=True)
-        self.source_button = ttk.Button(actions, text="打开原始运行目录", state="disabled",
+        self.source_button = ttk.Button(actions, text="打开模块结果目录", state="disabled",
                                          command=self._open_source)
         self.source_button.pack(side="left", padx=(6, 0))
         viewer = ttk.Panedwindow(detail, orient="horizontal")

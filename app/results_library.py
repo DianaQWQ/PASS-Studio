@@ -26,12 +26,12 @@ if TYPE_CHECKING:
 _LOCKS: dict[str, threading.RLock] = {}
 _LOCKS_GUARD = threading.Lock()
 _IMAGES = {".png": "PNG", ".pdf": "PDF", ".svg": "SVG"}
-_DATA = {".csv", ".tsv", ".xlsx", ".xls", ".json", ".txt", ".log"}
+_DATA = {".csv", ".tsv", ".xlsx", ".xls", ".json", ".txt", ".log", ".html"}
 _RECORDS = {
     "run_info.tsv", "settings.csv", "analysis.csv", "plot.csv",
     "analysis_settings.csv", "plot_settings.csv", "plot-settings.csv",
     "plot_parameters.json", "batch_summary.json", "batch_summary.csv",
-    "batch_index.csv", "batch.log",
+    "batch_index.csv", "batch.log", "module.json", "preflight.json", "quality.json", "input-provenance.json", "sample-display.csv",
 }
 _SOURCE_NAMES = {"source", "sources", "input", "inputs", "raw", "original", "source_snapshot"}
 _RESERVED = re.compile(r"^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)", re.I)
@@ -211,8 +211,8 @@ def _report(task: dict, destination: Path) -> None:
         f'<h1>{esc(task["title"])}</h1><p>项目：{esc(task["project"])}　数据集：{esc(task["dataset"])}</p>'
         f'<p>时间：{esc(task["created_at"])}　状态：{esc(task["status"])}</p>'
         f'<h2>结果图片</h2><ul>{"".join(images) or "<li>本次没有图片。</li>"}</ul>'
-        '<h2>数据与参数</h2><p>详细文件、原始名称、复制校验值与运行参数记录在 '
-        '<a href="task.json">task.json</a> 中。技术运行目录保留来源链。</p>'
+        '<h2>数据与参数</h2><p>完整文件、校验值与运行参数记录在 '
+        '<a href="task.json">task.json</a> 中。每个模块的运行目录保留完整来源链。</p>'
         f'<h2>技术运行目录</h2><ul>{sources}</ul>'
         + (f'<h2>提示</h2><ul>{warnings}</ul>' if warnings else "")
         + '</html>'
@@ -260,14 +260,19 @@ class ResultsLibrary:
                         except (TypeError, ValueError):
                             return value
                     task["images"] = [relocate(value) for value in task["images"]]
+                    if task.get("storage_mode") == "direct":
+                        task["source_dirs"] = [relocate(value) for value in task["source_dirs"]]
+                        for record in task.get("records", []):
+                            if isinstance(record, dict) and "source_dir" in record:record["source_dir"] = relocate(record["source_dir"])
                     if "image_folder" in task:
                         task["image_folder"] = relocate(task["image_folder"])
                     for record in task.get("records", []):
                         if not isinstance(record, dict):
                             continue
                         for file in record.get("files", []):
-                            if isinstance(file, dict) and file.get("copied") and "path" in file:
+                            if isinstance(file, dict) and (file.get("copied") or file.get("in_place")) and "path" in file:
                                 file["path"] = relocate(file["path"])
+                                if file.get("in_place") and "source" in file:file["source"] = relocate(file["source"])
                     task["folder"] = str(path.parent)
                 task["metadata_folder"] = str(path.parent)
                 task.setdefault("image_folder", _image_folder(task["images"], Path(task["folder"])))
@@ -299,6 +304,9 @@ class ResultsLibrary:
         if not results:
             raise ValueError("没有可保存的运行结果。")
         with self._lock:
+            direct = self._direct_task_folder(results)
+            if direct is not None:
+                return self._register_direct(direct, results=results, requested_status=status)
             existing = self._existing(task_key)
             if existing is not None:
                 return self._refresh(existing)
@@ -572,7 +580,7 @@ class ResultsLibrary:
     @staticmethod
     def _legacy_title(metrics: dict, fallback: str) -> str:
         stage = str(metrics.get("graph") or metrics.get("stage") or metrics.get("module") or "")
-        labels = {"preprocess": "蛋白组预处理", "acetyl": "乙酰化组预处理", "plot_batch": "批量绘图", "batch": "批量分析",
+        labels = {"data_preparation": "原始结果整理", "maxquant_import": "MaxQuant 原始结果整理", "preprocess": "蛋白组预处理", "acetyl": "乙酰化组预处理", "plot_batch": "批量绘图", "batch": "批量分析",
                   "pca": "PCA 主成分图", "pearson": "Pearson 相关热图", "rsd": "RSD 箱线图", "volcano": "火山图",
                   "gene_annotation": "基因注释", "david": "DAVID 富集分析"}
         return labels.get(stage, stage or fallback)
@@ -608,3 +616,115 @@ class ResultsLibrary:
                 record["files"].append({"label": path.name, "source": str(path), "path": str(path), "copied": False})
                 if path.suffix.lower() in _IMAGES:
                     task["images"].append(str(path))
+
+
+    def execution_scope(self, *, project: str, dataset: str, title: str):
+        return _DirectExecution(self, project, dataset, title)
+
+    def _direct_task_folder(self, results):
+        candidates=[]
+        for _, result in results:
+            run=_path(result.run_dir)
+            folder=run.parent if run.name=="完整结果" else run.parent.parent if run.parent.name=="完整结果" else None
+            if folder is None or not folder.is_relative_to(self.root):return None
+            marker=folder/"执行信息.json"
+            try:
+                metadata=json.loads(marker.read_text(encoding="utf-8"))
+                if metadata.get("storage_mode")!="direct":return None
+            except (OSError,ValueError):return None
+            candidates.append(folder)
+        return candidates[0] if candidates and all(p==candidates[0] for p in candidates) else None
+
+    def _register_direct(self, folder, *, results=(), requested_status=None):
+        folder=_path(folder)
+        if not folder.is_relative_to(self.root):raise ValueError("任务不在当前保存位置内")
+        with self._lock:
+            task=json.loads((folder/"执行信息.json").read_text(encoding="utf-8"))
+            task.update(folder=str(folder),metadata_folder=str(folder),legacy=False,images=[],source_dirs=[],records=[],warnings=[])
+            run_root=folder/"完整结果"
+            known={_identity(result.run_dir):(label,result) for label,result in results}
+            for _, result in results:
+                run=_path(result.run_dir)
+                if result.log and run.is_relative_to(run_root) and run.is_dir():
+                    log_file=run/"运行日志.log"
+                    if not log_file.exists():log_file.write_text(_redact_contact(result.log),encoding="utf-8")
+            groups=[p for p in sorted(run_root.iterdir()) if p.is_dir() and not p.is_symlink() and p.resolve().is_relative_to(run_root.resolve())]
+            if any(p.is_file() for p in run_root.iterdir()):groups.append(run_root)
+            statuses=[]
+            for run in groups:
+                files=[p for p in sorted(run.rglob("*")) if p.is_file() and not p.is_symlink() and p.resolve().is_relative_to(run_root.resolve())]
+                if run==run_root:files=[p for p in files if p.parent==run_root]
+                if not files:continue
+                metrics={}
+                manifest=run/"run_info.tsv"
+                if manifest.is_file():
+                    try:metrics=_manifest(manifest)
+                    except (OSError,ValueError):metrics={"status":"incomplete"}
+                elif (run/"mapping.json").is_file():metrics={"status":"complete","stage":"input-import"}
+                else:metrics={"status":"incomplete"}
+                statuses.append(metrics.get("status","incomplete"))
+                label,result=known.get(_identity(run),(self._legacy_title(metrics,run.name),None))
+                if result is not None:metrics={**metrics,**_jsonable(result.metrics)}
+                labels={_identity(path):str(key) for key,path in result.files.items()} if result is not None else {}
+                record={"label":label,"source_dir":str(run),"metrics":metrics,"files":[],"warnings":[]}
+                task["source_dirs"].append(str(run))
+                for path in files:
+                    record["files"].append({"label":labels.get(_identity(path),str(path.relative_to(run))),"source":str(path),"path":str(path),"sha256":_sha256(path),"copied":False,"in_place":True})
+                    if path.suffix.lower() in _IMAGES and not _is_source(path,run,metrics):task["images"].append(str(path))
+                task["records"].append(record)
+            state=task.get("execution_state","complete")
+            if state=="cancelled" or "cancelled" in statuses:task["status"]="cancelled"
+            elif state=="failed":task["status"]="partial" if any(value in ("complete","partial") for value in statuses) else "failed"
+            elif "partial" in statuses:task["status"]="partial"
+            elif any(value not in ("complete",) for value in statuses):task["status"]="partial" if "complete" in statuses else "failed"
+            else:task["status"]="complete" if statuses else "running"
+            if requested_status in ("partial","failed","cancelled"):task["status"]=requested_status
+            task["image_folder"]=_image_folder(task["images"],run_root)
+            _write_json(folder/"task.json",task)
+            _report(task,folder/"结果说明.html")
+            try:self._index()
+            except OSError:pass  # The complete task.json is the durable index.
+            return self._refresh(task)
+
+
+def _redact_contact(text):
+    return re.sub(r"[\w.+-]+@[\w.-]+", "[邮箱]", str(text))
+
+
+class _DirectExecution:
+    def __init__(self,library,project,dataset,title):
+        self.library=library;self.project=project;self.dataset=dataset;self.title=title;self.errors=[]
+    def __enter__(self):
+        from app.output_paths import bind_task
+        with self.library._lock:
+            task,temporary,folder=self.library._prepare(self.project,self.dataset,self.title,"running",None,legacy=True)
+            task.update(storage_mode="direct",legacy=False,execution_state="running",task_key="direct:"+task["id"])
+            temporary.rename(folder)
+            self.folder=folder;self.run_root=folder/"完整结果";self.run_root.mkdir()
+            self.task=task
+            _write_json(folder/"执行信息.json",task)
+        self.binding=bind_task(self.run_root,self);self.binding.__enter__()
+        return self
+    def __exit__(self,kind,error,traceback):
+        if error is not None:self.errors.append(error)
+        self.binding.__exit__(kind,error,traceback)
+        has_files=any(p.is_file() for p in self.run_root.rglob("*"))
+        if not has_files and not self.errors:
+            # No backend ran (for example an injected UI test adapter); remove only our empty shell.
+            try:
+                self.run_root.rmdir();(self.folder/"执行信息.json").unlink();self.folder.rmdir()
+            except OSError:pass
+            return False
+        self.task["execution_state"]="cancelled" if any("取消" in str(e) for e in self.errors) else "failed" if self.errors else "complete"
+        if self.errors:
+            self.task["error"]=_redact_contact("\n".join(str(e) for e in self.errors))
+            log="\n\n".join(_redact_contact(str(e)+"\n"+str(getattr(e,"log",""))) for e in self.errors)
+            (self.run_root/"错误日志.txt").write_text(log,encoding="utf-8")
+        _write_json(self.folder/"执行信息.json",self.task)
+        try:self.library._register_direct(self.folder)
+        except Exception as save_error:
+            # Calculation paths remain valid even if refreshing the browsing index fails.
+            self.task["save_error"]=_redact_contact(str(save_error))
+            try:_write_json(self.folder/"执行信息.json",self.task)
+            except OSError:pass
+        return False

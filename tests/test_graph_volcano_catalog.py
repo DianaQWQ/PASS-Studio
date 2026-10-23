@@ -37,11 +37,13 @@ class VolcanoCatalogTests(unittest.TestCase):
                 self.assertEqual(spec.source_kind, source_kind)
                 defaults = {parameter.key: parameter.default
                             for parameter in spec.parameters}
-                self.assertEqual(set(defaults), set(starter))
+                from app.graph_custom_volcano import CUSTOM_KEYS
+                self.assertEqual(set(defaults) - set(CUSTOM_KEYS), set(starter))
+                self.assertTrue(set(CUSTOM_KEYS) <= set(defaults))
                 expected = dict(starter)
                 if key == "acetyl_volcano":
                     expected["title"] = "乙酰化组火山图"
-                self.assertEqual(defaults, expected)
+                self.assertEqual({key: value for key, value in defaults.items() if key not in CUSTOM_KEYS}, expected)
 
     def test_dispatch_uses_the_existing_volcano_runners(self) -> None:
         source = GraphSource(protein_dir="protein-run", acetyl_dir="acetyl-run")

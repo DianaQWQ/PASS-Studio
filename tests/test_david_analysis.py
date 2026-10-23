@@ -54,6 +54,8 @@ def _chart_record(category: str, term: str) -> str:
         "benjamini": "0.04",
         "foldEnrichment": "5.0",
         "fisher": "0.001",
+        "afdr": "0.4",
+        "bonferroni": "0.06",
         "geneIds": "tp53,sod1",
     }
     return "".join(f"<{key}>{value}</{key}>" for key, value in fields.items())
@@ -156,7 +158,7 @@ class DavidAnalysisTests(unittest.TestCase):
                 ["tp53", "sod1"],
             )
         self.assertEqual(sorted(path.name for path in result.run_dir.iterdir()), [
-            "gene_audit.csv", "gene_list.csv", "run_info.tsv",
+            "gene_audit.csv", "gene_list.csv", "module.json", "run_info.tsv",
         ])
 
     def test_acetyl_uses_selected_direction_and_rejects_modified_source(self) -> None:
@@ -229,6 +231,8 @@ class DavidAnalysisTests(unittest.TestCase):
                     "getSpecies": _soap_reply(method, ["Danio rerio(2), Homo sapiens(1)"]),
                     "setCurrentSpecies": _soap_reply(method, ["0"]),
                     "getCurrentSpecies": _soap_reply(method, ["0"]),
+                    "getAllPopulationNames": _soap_reply(method,["Danio rerio"]),
+                    "getCurrentPopulation": _soap_reply(method,["0"]),
                     "setCategories": _soap_reply(method, [",".join(david_analysis.CATEGORIES)]),
                     "getChartReport": chart,
                 }
@@ -248,7 +252,7 @@ class DavidAnalysisTests(unittest.TestCase):
         self.assertEqual(result.metrics["david_mapping_fraction"], "0.75")
         self.assertEqual([name for name, _ in calls], [
             "authenticate", "getConversionTypes", "addList", "getSpecies", "setCurrentSpecies",
-            "getCurrentSpecies", "setCategories", "getChartReport",
+            "getCurrentSpecies", "getAllPopulationNames", "getCurrentPopulation", "setCategories", "getChartReport",
         ])
         self.assertEqual(next(args for name, args in calls if name == "setCurrentSpecies"), ("0",))
         with result.files["GO Chart"].open(encoding="utf-8-sig", newline="") as handle:
@@ -259,6 +263,13 @@ class DavidAnalysisTests(unittest.TestCase):
         self.assertEqual(kegg_rows[0]["Term"], "dre03430:Mismatch repair")
         self.assertEqual(go_rows[0]["P-Value"], "0.002")
         self.assertEqual(go_rows[0]["Fisher Exact"], "0.001")
+        self.assertEqual(go_rows[0]["FDR"], "0.004")
+        self.assertEqual(kegg_rows[0]["FDR"], "0.004")
+        self.assertEqual(go_rows[0]["Benjamini"], "0.04")
+        self.assertEqual(go_rows[0]["Bonferroni"], "0.06")
+        self.assertEqual(result.metrics["fdr_source_unit"], "percent")
+        self.assertEqual(result.metrics["fdr_output_unit"], "probability_0_1")
+        self.assertEqual((result.run_dir / "david_chart_response.xml").read_bytes(), chart)
         imported_go, _ = read_david(
             result.files["GO Chart"], "go", dataset="蛋白组", direction="Up",
             species="Danio rerio", background="DAVID 默认背景",
@@ -271,6 +282,40 @@ class DavidAnalysisTests(unittest.TestCase):
         self.assertEqual(imported_kegg[0]["term_id"], "dre03430")
         for output in result.run_dir.iterdir():
             self.assertNotIn(email.encode(), output.read_bytes(), output.name)
+
+    def test_fdr_percentages_include_values_below_one_and_endpoints(self) -> None:
+        raw = _soap_reply("getChartReport", [
+            _chart_record("GOTERM_BP_DIRECT", "GO:0000001~test process")
+        ])
+        base = david_analysis._chart_records(ET.fromstring(raw))[0]
+        for value, expected in (("0", 0.0), ("0.4", 0.004), ("1", 0.01), ("100", 1.0)):
+            with self.subTest(value=value):
+                _, row = david_analysis._chart_row({**base, "afdr": value}, 1)
+                self.assertEqual(float(row["FDR"]), expected)
+
+    def test_fdr_missing_optional_field_and_legacy_field(self) -> None:
+        raw = _soap_reply("getChartReport", [
+            _chart_record("GOTERM_BP_DIRECT", "GO:0000001~test process")
+        ])
+        base = david_analysis._chart_records(ET.fromstring(raw))[0]
+        base.pop("afdr")
+        for optional in ({}, {"afdr": ""}, {"afdr": "  "}):
+            _, row = david_analysis._chart_row({**base, **optional}, 1)
+            self.assertEqual(row["FDR"], "")
+        _, row = david_analysis._chart_row({**base, "fdr": "3.2"}, 1)
+        self.assertEqual(float(row["FDR"]), 0.032)
+        _, row = david_analysis._chart_row({**base, "afdr": "0.4", "fdr": "3.2"}, 1)
+        self.assertEqual(float(row["FDR"]), 0.004)
+
+    def test_fdr_rejects_invalid_or_nonfinite_percentages(self) -> None:
+        raw = _soap_reply("getChartReport", [
+            _chart_record("GOTERM_BP_DIRECT", "GO:0000001~test process")
+        ])
+        base = david_analysis._chart_records(ET.fromstring(raw))[0]
+        for value in ("-1", "100.1", "NaN", "inf", "-inf", "not-a-number"):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(PipelineError, "FDR"):
+                    david_analysis._chart_row({**base, "afdr": value}, 1)
 
     def test_cancel_during_empty_chart_does_not_mark_run_complete(self) -> None:
         source, _ = self._protein_source()
@@ -285,6 +330,8 @@ class DavidAnalysisTests(unittest.TestCase):
                     "getSpecies": "Danio rerio(2)",
                     "setCurrentSpecies": "0",
                     "getCurrentSpecies": "0",
+                    "getAllPopulationNames": "Danio rerio",
+                    "getCurrentPopulation": "0",
                     "setCategories": ",".join(david_analysis.CATEGORIES),
                     "getChartReport": "",
                 }

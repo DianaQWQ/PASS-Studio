@@ -60,7 +60,7 @@ read_site_count_source <- function(path) {
       anyDuplicated(tab$key) || any(!nzchar(tab$key))) {
     stop("Invalid site count manifest")
   }
-  values <- stats::setNames(tab$value, tab$key)
+  values <- module_resolve_values(stats::setNames(tab$value, tab$key))
   if (!identical(values[["status"]], "complete") ||
       !identical(values[["stage"]], "site_count") ||
       !identical(values[["module"]], "graph_site")) {

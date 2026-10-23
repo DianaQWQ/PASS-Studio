@@ -12,12 +12,7 @@ from dataclasses import dataclass, replace
 from app.proteomics import CONFIG_DIR, PipelineError, RunResult, read_settings
 
 
-@dataclass(frozen=True)
-class GraphParameter:
-    key: str
-    label: str
-    default: str
-    choices: tuple[str, ...] = ()
+from app.module_contracts import ParameterSpec as GraphParameter, parameter_metadata
 
 
 @dataclass(frozen=True)
@@ -70,6 +65,17 @@ def _volcano_parameters(title: str | None = None) -> tuple[GraphParameter, ...]:
     return tuple(
         GraphParameter(key, label, defaults[key], choices)
         for key, label, choices in VOLCANO_FIELDS
+    ) + (
+        GraphParameter("input_sheet", "自定义表工作表（留空自动）", ""),
+        GraphParameter("header_row", "自定义表表头行", "1", kind="integer", minimum=1, maximum=100),
+        GraphParameter("gene_column", "自定义表基因列（留空自动）", ""),
+        GraphParameter("id_column", "自定义表蛋白编号列（留空自动）", ""),
+        GraphParameter("fc_column", "自定义表FC列（留空自动）", ""),
+        GraphParameter("p_column", "自定义表P值列（留空自动）", ""),
+        GraphParameter("fc_scale", "自定义表FC数值类型", "自动", ("自动", "FC", "log2FC")),
+        GraphParameter("custom_up_fc", "自定义表上调FC阈值", "1.5"),
+        GraphParameter("custom_down_fc", "自定义表下调FC阈值", "0.667"),
+        GraphParameter("custom_p_threshold", "自定义表P值阈值", "0.05"),
     )
 
 
@@ -101,7 +107,7 @@ def catalog() -> tuple[GraphSpec, ...]:
         specs.append(GraphSpec(
             key="volcano" if dataset == "protein" else "acetyl_volcano",
             label=f"{label} · 火山图", source_kind=dataset,
-            description=f"读取已完成的{label}预处理结果，使用原有火山图参数和计算流程。",
+            description=f"选择{label}预处理结果目录，或导入含FC/P值的自定义XLSX/CSV/TSV。目录模式沿用前处理阈值；自定义表可指定列、FC/log2FC及阈值。",
             parameters=_volcano_parameters(
                 None if dataset == "protein" else "乙酰化组火山图"
             ), category="差异表达",
@@ -128,7 +134,7 @@ def catalog() -> tuple[GraphSpec, ...]:
         GraphSpec("go_bubble", "GO 富集气泡图", "enrichment",
                   "导入 DAVID GO Chart（单个导出表或 BP/CC/MF 文件夹），保存完整结果并使用 R 原版样式绘图。", (
                       GraphParameter("species", "本次分析物种", ""),
-                      GraphParameter("id_type", "原分析编号类型", "OFFICIAL_GENE_SYMBOL", ("OFFICIAL_GENE_SYMBOL", "ENTREZ_GENE_ID")),
+                      GraphParameter("id_type", "原分析编号类型", "OFFICIAL_GENE_SYMBOL", ("OFFICIAL_GENE_SYMBOL", "ENTREZ_GENE_ID", "REFSEQ_PROTEIN")),
                       GraphParameter("dataset", "数据类型", "蛋白组", ("蛋白组", "乙酰化组", "联合", "其他")),
                       GraphParameter("direction", "差异方向", "Up", ("Up", "Down", "All")),
                       GraphParameter("background", "原分析背景", "DAVID 默认背景",
@@ -146,7 +152,7 @@ def catalog() -> tuple[GraphSpec, ...]:
         GraphSpec("kegg_bubble", "KEGG 富集气泡图", "enrichment",
                   "导入 DAVID KEGG Chart，保存完整结果并使用 R 原版样式绘图。", (
                       GraphParameter("species", "本次分析物种", ""),
-                      GraphParameter("id_type", "原分析编号类型", "OFFICIAL_GENE_SYMBOL", ("OFFICIAL_GENE_SYMBOL", "ENTREZ_GENE_ID")),
+                      GraphParameter("id_type", "原分析编号类型", "OFFICIAL_GENE_SYMBOL", ("OFFICIAL_GENE_SYMBOL", "ENTREZ_GENE_ID", "REFSEQ_PROTEIN")),
                       GraphParameter("dataset", "数据类型", "蛋白组", ("蛋白组", "乙酰化组", "联合", "其他")),
                       GraphParameter("direction", "差异方向", "Up", ("Up", "Down", "All")),
                       GraphParameter("background", "原分析背景", "DAVID 默认背景",
@@ -247,14 +253,14 @@ def catalog() -> tuple[GraphSpec, ...]:
         return "11"
 
     return tuple(
-        replace(spec, parameters=spec.parameters + (
+        replace(spec, parameters=tuple(parameter_metadata(p, spec.key) for p in spec.parameters + (
             GraphParameter("font_size", "字体大小（pt）", font_default(spec.key)),
-        )) if spec.key != "site_count" else spec
+        ))) if spec.key != "site_count" else spec
         for spec in specs
     )
 
 
-def run_graph(spec_key: str, source: GraphSource,
+def _run_graph_impl(spec_key: str, source: GraphSource,
               settings: dict[str, str] | None = None,
               cancel_event: threading.Event | None = None) -> RunResult:
     spec = next((item for item in catalog() if item.key == spec_key), None)
@@ -266,6 +272,10 @@ def run_graph(spec_key: str, source: GraphSource,
         if unexpected:
             raise PipelineError("未知绘图参数：" + "、".join(sorted(unexpected)))
         values.update(settings)
+    try:
+        values = {p.key: p.validate(values[p.key]) for p in spec.parameters}
+    except ValueError as exc:
+        raise PipelineError(str(exc)) from exc
     if spec_key == "volcano":
         from app.proteomics import run_volcano
         return run_volcano(source.protein_dir, values, cancel_event=cancel_event)
@@ -302,3 +312,37 @@ def run_graph(spec_key: str, source: GraphSource,
         return run_joint_graph(spec_key, source.protein_dir, source.acetyl_dir,
                                values, cancel_event)
     raise PipelineError(f"图形模块未接入运行器：{spec_key}")
+
+
+def run_graph(spec_key: str, source: GraphSource,
+              settings: dict[str, str] | None = None,
+              cancel_event: threading.Event | None = None) -> RunResult:
+    """Execute the catalog contract and record the exact effective parameters."""
+    from app.module_contracts import get_module
+    import json
+    from pathlib import Path
+    spec = next((item for item in catalog() if item.key == spec_key), None)
+    if spec is None: raise PipelineError("未知图形模块："+spec_key)
+    report = None
+    if spec.source_kind in ("protein", "acetyl"):
+        source_dir = source.protein_dir if spec.source_kind=="protein" else source.acetyl_dir
+        if (Path(source_dir)/"run_info.tsv").is_file():
+            from app.preflight import check_dataset_graphs
+            chart = "volcano" if spec_key in ("volcano","acetyl_volcano") else spec_key.split("_",1)[1]
+            report = check_dataset_graphs(spec.source_kind,(chart,),source_dir,{chart:settings or {}},cancel_event)
+            report.require()
+    result = _run_graph_impl(spec_key, source, settings, cancel_event)
+    if isinstance(result, RunResult) and (result.run_dir/"run_info.tsv").is_file():
+        contract = get_module(spec_key)
+        file = result.run_dir/"module.json"
+        if not file.exists():
+            with file.open("x",encoding="utf-8") as handle:
+                json.dump({"schema_version":1,"contract":contract.manifest(),
+                           "effective_parameters":contract.validate_settings(settings)},handle,ensure_ascii=False,indent=2)
+        files={**result.files,"模块与参数规范":file}
+        if report is not None and not (result.run_dir/"preflight.json").exists():
+            from app.preflight import write_report
+            _,page=write_report(result.run_dir,report)
+            files["运行前检查"]=page
+        result=RunResult(result.run_dir,result.metrics,files,result.log)
+    return result

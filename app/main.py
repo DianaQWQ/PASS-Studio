@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from app.output_paths import route_worker, note_output_error
+
 import os
 import json
 import queue
@@ -16,9 +18,13 @@ from app.acetylation import (
     ACETYL_FILES,
     run_acetyl_preprocess,
 )
+from app.workspace_ui import WorkspaceMixin
+from app.help_ui import help_button
+from app.module_help import topic_help
 from app.graph_ui import GraphPanel
 from app.david_ui import DavidPanel
 from app.gene_annotation_ui import GeneAnnotationPanel
+from app.preparation_ui import PreparationPanel as MaxQuantPanel
 from app.preset_ui import PresetPanel
 from app.zoom_preview import ZoomImagePreview
 from app.results_library import ResultsLibrary, native_path
@@ -82,7 +88,7 @@ def _workspace_paths(
             user_home / "Documents" / "ProMS PASS 结果")
 
 
-class ProMSApp(tk.Tk):
+class ProMSApp(WorkspaceMixin, tk.Tk):
     def __init__(self) -> None:
         super().__init__()
         self.title("ProMS PASS · 本地数据出图工作台")
@@ -92,7 +98,7 @@ class ProMSApp(tk.Tk):
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         # Executables share stable user folders across versions; source runs
         # and patched tests stay beside RUNS_DIR. Initialization only reads.
-        self.runs_dir = Path(RUNS_DIR)
+        self.runs_dir = RUNS_DIR
         self.workspace_settings_path, default_results_root = _workspace_paths(
             self.runs_dir, frozen=FROZEN)
         self._workspace_settings = self._read_workspace_settings()
@@ -161,12 +167,15 @@ class ProMSApp(tk.Tk):
         self.graph_panel: GraphPanel | None = None
         self.david_panel: DavidPanel | None = None
         self.annotation_panel: GeneAnnotationPanel | None = None
+        self.maxquant_panel: MaxQuantPanel | None = None
+        self.maxquant_state = {}
         self.history_panel: ResultsHistoryPanel | None = None
 
         self._configure_style()
         self._build_shell()
         self._show_page("preprocess")
         self.poll_after_id = self.after(150, self._poll_events)
+        self.initialize_workspace()
 
     def _configure_style(self) -> None:
         style = ttk.Style(self)
@@ -219,6 +228,7 @@ class ProMSApp(tk.Tk):
 
         add_navigation("overview", "概览")
         add_group("数据处理")
+        add_navigation("maxquant", "原始结果整理")
         add_navigation("preparation", "数据预处理")
         add_navigation("annotation", "LOC 基因注释")
         add_navigation("david", "DAVID 富集分析")
@@ -236,6 +246,8 @@ class ProMSApp(tk.Tk):
         self.project_name_entry.bind("<Return>", lambda _event: self._save_project())
         self.save_project_button = ttk.Button(project, text="保存项目名称", command=self._save_project)
         self.save_project_button.pack(fill="x")
+        self.project_file_button = ttk.Button(project, text="项目文件 / 导入导出…", command=self.project_menu)
+        self.project_file_button.pack(fill="x", pady=(5, 0))
         tk.Label(project, textvariable=self.workspace_notice_var, anchor="w",
                  justify="left", wraplength=176, height=2, bg=NAV_BG, fg="#a9bfdc",
                  font=("Segoe UI", 9)).pack(fill="x", pady=(5, 0))
@@ -260,6 +272,8 @@ class ProMSApp(tk.Tk):
         header = tk.Frame(self.content, bg="white", height=126)
         header.grid(row=0, column=0, sticky="ew")
         header.grid_propagate(False)
+        self.module_help_button = help_button(header, self._module_help_document)
+        self.module_help_button.place(relx=1.0, x=-32, y=18, anchor="ne")
         self.title_label = tk.Label(
             header, text="", bg="white", fg=TEXT,
             font=("Segoe UI", 19, "bold"), anchor="w")
@@ -284,6 +298,37 @@ class ProMSApp(tk.Tk):
         self.page_body = tk.Frame(self.content, bg=PAGE_BG)
         self.page_body.grid(row=1, column=0, sticky="nsew", padx=24, pady=18)
 
+    def _module_help_document(self):
+        page = self.current_page
+        if page == "maxquant" and self.maxquant_panel is not None:
+            return self.maxquant_panel.help_document()
+        if page == "gallery" and self.graph_panel is not None:
+            return self.graph_panel.help_document()
+        values = {}
+        if page == "preprocess":
+            values = {label: self.analysis_vars[key].get() for key, label in ANALYSIS_FIELDS}
+            values["柱状图字体大小（pt）"] = self.summary_font_vars["preprocess"].get()
+        elif page == "acetyl":
+            values = {"柱状图字体大小（pt）": self.summary_font_vars["acetyl"].get()}
+        elif page == "maxquant" and self.maxquant_panel is not None:
+            values = self.maxquant_panel.export_options()
+        elif page == "annotation" and self.annotation_panel is not None:
+            panel = self.annotation_panel
+            values = {"数据类型": panel.dataset_var.get(), "研究物种": panel.species_var.get(),
+                      "NCBI Taxonomy ID": panel.taxonomy_var.get()}
+        elif page == "david" and self.david_panel is not None:
+            panel = self.david_panel
+            values = {"数据类型": panel.dataset_var.get(), "差异方向": panel.direction_var.get(),
+                      "研究物种": panel.species_var.get(), "编号类型": panel.id_type_var.get(),
+                      "EASE 上限": panel.ease_var.get(), "最少基因数": panel.count_var.get()}
+        elif page == "presets" and self.preset_panel is not None:
+            values = {"当前预设": self.preset_panel.preset_var.get(),
+                      "绘图组合": self.preset_panel.graph_summary_var.get()}
+        elif page == "history":
+            values = {"当前成果库": str(self.results_library.root)}
+        return topic_help(page if page in {"maxquant", "preprocess", "acetyl", "annotation", "david",
+                                          "gallery", "presets", "history"} else "overview", values)
+
     def _show_page(self, page: str) -> None:
         if self.running:
             return
@@ -293,14 +338,20 @@ class ProMSApp(tk.Tk):
             self.preparation_var.set("乙酰化组" if page == "acetyl" else "蛋白组")
         self.current_page = page
         for item in self.page_body.winfo_children():
-            if item in (self.preset_panel, self.graph_panel, self.david_panel, self.annotation_panel, self.history_panel):
+            if item in (self.preset_panel, self.graph_panel, self.david_panel, self.annotation_panel, self.history_panel, self.maxquant_panel):
                 item.pack_forget()
             else:
                 item.destroy()
         navigation_page = "preparation" if page in {"preprocess", "acetyl"} else page
         for name, button in self.nav_buttons.items():
             button.configure(bg=NAV_ACTIVE if name == navigation_page else NAV_BG)
-        if page == "preprocess":
+        if page == "maxquant":
+            self.title_label.configure(text="原始结果整理")
+            self.subtitle_label.configure(text="选择数据来源与类型 → 确认样本 → 整理输入表 → 进入后续分析")
+            if self.maxquant_panel is None or not self.maxquant_panel.winfo_exists():
+                self.maxquant_panel = MaxQuantPanel(self.page_body, self)
+            self.maxquant_panel.pack(fill="both", expand=True)
+        elif page == "preprocess":
             self.title_label.configure(text="数据预处理")
             self.subtitle_label.configure(
                 text="选择处理方式生成数据结果，再到绘图工作台自由组合图形")
@@ -462,13 +513,17 @@ class ProMSApp(tk.Tk):
         form = self._create_form(parent, "开始蛋白组预处理", self._start_preprocess)
         data_box = ttk.LabelFrame(form, text="1  输入数据", padding=13)
         data_box.pack(fill="x")
+        import_actions = ttk.Frame(data_box)
+        import_actions.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(10, 0))
+        ttk.Button(import_actions, text="导入与样本设计…", command=lambda: self.open_import_wizard("protein")).pack(side="left")
+        ttk.Button(import_actions, text="运行前检查…", command=lambda: self.check_current_input("preprocess")).pack(side="left", padx=7)
         self._file_row(data_box, "蛋白组 Excel", self.input_var,
                        [("Excel 工作簿", "*.xlsx")], 0)
         self._file_row(data_box, "样本设计 CSV", self.design_var,
                        [("CSV 文件", "*.csv")], 1)
         ttk.Label(
             data_box,
-            text="默认设计为两组各 3 个重复；Excel 样本列须与设计表同名同序。",
+            text="可直接使用规范表；也可用下方导入向导选择工作表、映射列与样本分组。",
             foreground=MUTED, wraplength=410
         ).grid(row=2, column=0, columnspan=3, sticky="w", pady=(7, 0))
 
@@ -487,6 +542,7 @@ class ProMSApp(tk.Tk):
         chart_box.pack(fill="x", pady=(14, 0))
         self._setting_row(chart_box, 0, "字体大小（pt）",
                           self.summary_font_vars["preprocess"])
+        help_button(chart_box, self._module_help_document).grid(row=0, column=2, sticky="e", padx=(8, 0))
         ttk.Label(chart_box, text="完成分析后绘制：上调红色、下调蓝色。",
                   foreground=MUTED).grid(row=1, column=0, columnspan=2,
                                          sticky="w", pady=(8, 0))
@@ -495,6 +551,10 @@ class ProMSApp(tk.Tk):
         form = self._create_form(parent, "开始乙酰化组预处理", self._start_acetyl)
         data_box = ttk.LabelFrame(form, text="1  输入数据", padding=13)
         data_box.pack(fill="x")
+        import_actions = ttk.Frame(data_box)
+        import_actions.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(10, 0))
+        ttk.Button(import_actions, text="导入与样本设计…", command=lambda: self.open_import_wizard("acetyl")).pack(side="left")
+        ttk.Button(import_actions, text="运行前检查…", command=lambda: self.check_current_input("acetyl")).pack(side="left", padx=7)
         self._file_row(data_box, "乙酰化位点 Excel", self.acetyl_input_var,
                        [("Excel 工作簿", "*.xlsx")], 0)
         self._file_row(data_box, "蛋白组中心化 Excel", self.protein_centered_var,
@@ -532,6 +592,7 @@ class ProMSApp(tk.Tk):
         chart_box.pack(fill="x", pady=(14, 0))
         self._setting_row(chart_box, 0, "字体大小（pt）",
                           self.summary_font_vars["acetyl"])
+        help_button(chart_box, self._module_help_document).grid(row=0, column=2, sticky="e", padx=(8, 0))
         ttk.Label(chart_box, text="完成分析后绘制：上调红色、下调蓝色。",
                   foreground=MUTED).grid(row=1, column=0, columnspan=2,
                                          sticky="w", pady=(8, 0))
@@ -754,7 +815,7 @@ class ProMSApp(tk.Tk):
         }[stage]
         self.status_label.configure(text=f"{task_name}运行中；完成后会显示结果。",
                                     fg=BLUE)
-        self._set_log(f"正在调用 R {task_name}模块…\n")
+        self._set_log(f"正在检查输入并准备运行 R {task_name}模块…\n")
         threading.Thread(
             target=self._run_worker,
             args=(stage, args, self.cancel_event),
@@ -762,6 +823,9 @@ class ProMSApp(tk.Tk):
         ).start()
 
     def _cancel_run(self) -> None:
+        if self.current_page == "maxquant" and self.maxquant_panel is not None:
+            self.maxquant_panel.request_cancel()
+            return
         if self.current_page == "annotation" and self.annotation_panel is not None:
             self.annotation_panel.request_cancel()
             return
@@ -779,6 +843,7 @@ class ProMSApp(tk.Tk):
             self.cancel_button.configure(state="disabled")
             self.status_label.configure(text="正在取消本次分析…", fg=BLUE)
 
+    @route_worker("main")
     def _run_worker(self, stage: str, args: tuple[object, ...],
                     cancel_event: threading.Event) -> None:
         try:
@@ -789,6 +854,7 @@ class ProMSApp(tk.Tk):
             else:
                 raise ValueError(f"未知运行模块：{stage}")
         except Exception as exc:
+            note_output_error(exc)
             self.events.put((stage, "error", exc))
         else:
             try:
@@ -799,6 +865,7 @@ class ProMSApp(tk.Tk):
                     font_size=float(args[-1]),
                 )
             except Exception as exc:
+                note_output_error(exc)
                 # The statistics remain valid if rendering the small
                 # summary chart fails; report the plot error separately.
                 summary = exc
@@ -985,7 +1052,7 @@ class ProMSApp(tk.Tk):
     def record_results(self, results: list[tuple[str, RunResult]], *, dataset: str,
                        title: str, status: str = "complete", task_key: str | None = None,
                        project: str | None = None) -> dict | None:
-        """Preserve successful calculations even when a separate archive fails."""
+        """Register the authoritative output files without making another copy."""
         if not results:
             return None
         project_name = project or self.active_project_name or self.project_name_var.get().strip() or "默认项目"
@@ -995,12 +1062,13 @@ class ProMSApp(tk.Tk):
                 status=status, task_key=task_key,
             )
         except Exception as exc:
-            text = f"计算结果已保留，成果库保存失败：{exc}"
+            text = f"计算结果已保留，历史记录更新失败：{exc}"
             self.workspace_notice_var.set(text)
             if hasattr(self, "status_label") and self.status_label.winfo_exists():
                 self.status_label.configure(text=text, fg="#b4233a")
             return None
         self.workspace_notice_var.set(f"已保存到项目：{project_name}")
+        self.autosave_project()
         if self.history_panel is not None and self.history_panel.winfo_exists():
             self.history_panel.refresh()
         return entry
@@ -1108,6 +1176,7 @@ class ProMSApp(tk.Tk):
                 self.close_after_cancel = True
                 self._cancel_run()
             return
+        self.autosave_project()
         self.destroy()
 
     def destroy(self) -> None:

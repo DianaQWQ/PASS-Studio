@@ -85,16 +85,15 @@ read_preprocess_run <- function(run_dir) {
       anyDuplicated(manifest$key) || any(!nzchar(manifest$key))) {
     stop("Invalid preprocess manifest")
   }
-  values <- stats::setNames(manifest$value, manifest$key)
-  required <- c("status", "module", "volcano_input_md5",
+  values <- module_resolve_values(stats::setNames(manifest$value, manifest$key))
+  required <- c("status", "module",
                 "analysis_copy_md5", "pro_centered_md5", "pro_DE_md5")
   if (length(setdiff(required, names(values))) ||
       !identical(values[["status"]], "complete") ||
       !identical(values[["module"]], "preprocess")) {
     stop("Selected directory is not a completed preprocess run")
   }
-  files <- c(volcano_input = "volcano_input.csv",
-             analysis_copy = "analysis.csv",
+  files <- c(analysis_copy = "analysis.csv",
              pro_centered = "pro_centered.xlsx",
              pro_DE = "pro_DE.xlsx")
   paths <- file.path(run_dir, unname(files))
@@ -110,29 +109,9 @@ read_preprocess_run <- function(run_dir) {
     stop("Preprocess result file hash mismatch")
   }
 
-  data <- utils::read.csv(paths[[1L]], check.names = FALSE,
-                          stringsAsFactors = FALSE,
-                          fileEncoding = "UTF-8-BOM", na.strings = "N/A",
-                          colClasses = c("integer", "character", "character",
-                                         "numeric", "numeric"))
-  expected_columns <- c("input_excel_row", "protein_accession", "gene",
-                        "fc", "p_value")
-  if (!identical(names(data), expected_columns) ||
-      !nrow(data) ||
-      anyNA(data$input_excel_row) ||
-      any(data$input_excel_row < 2L) ||
-      anyDuplicated(data$input_excel_row) ||
-      anyNA(data$protein_accession) ||
-      any(!nzchar(trimws(data$protein_accession))) ||
-      anyDuplicated(data$protein_accession) ||
-      anyNA(data$gene) || any(!nzchar(trimws(data$gene))) ||
-      any(!is.na(data$fc) & !is.finite(data$fc)) ||
-      any(!is.na(data$p_value) & (!is.finite(data$p_value) |
-                                    data$p_value < 0 | data$p_value > 1))) {
-    stop("Invalid volcano_input.csv in preprocess result")
-  }
-  list(dir = run_dir, data = data, analysis_path = paths[[2L]],
+  list(dir = run_dir, analysis_path = paths[[1L]],
+       differential_path = paths[[3L]], centered_path = paths[[2L]],
        tracked_files = c(manifest_path, paths),
        tracked_hashes = unname(tools::md5sum(c(manifest_path, paths))),
-       hashes = actual)
+       hashes = stats::setNames(actual, names(files)))
 }

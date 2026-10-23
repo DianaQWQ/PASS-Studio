@@ -1,0 +1,11 @@
+{
+  "url": "https://ftp.ncbi.nlm.nih.gov/genomes/all/annotation_releases/119488/100/GCF_020085105.1_ASM2008510v1/GCF_020085105.1_ASM2008510v1_feature_table.txt.gz",
+  "sha256": "d13fa0ae22d6ad54959a83198a25f425c145a36070c4894f860c96a98a0709f2",
+  "assembly": "GCF_020085105.1",
+  "annotation_release": "100",
+  "bytes": 3560660,
+  "filename": "GCF_020085105.1_ASM2008510v1_feature_table.txt.gz",
+  "compatible_fasta_sha256": [
+    "68e70013532e2125cdee85d357ce25fdc55e26a876dffa596d1e69d4883eb84f"
+  ]
+}

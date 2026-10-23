@@ -193,7 +193,7 @@ class ResultsHistoryUITests(unittest.TestCase):
         with patch.object(app.results_library, "archive_results", side_effect=OSError("disk full")):
             self.assertIsNone(app.record_result(result, dataset="protein", title="仍然完成"))
         self.assertEqual(before, result.files["PNG"].read_bytes())
-        self.assertIn("成果库保存失败", app.workspace_notice_var.get())
+        self.assertIn("历史记录更新失败", app.workspace_notice_var.get())
         app.running = False
 
     def test_result_directory_redirects_but_original_directory_action_does_not(self):

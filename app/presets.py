@@ -18,6 +18,9 @@ from typing import Callable, Iterable
 from uuid import uuid4
 
 from app.acetylation import run_acetyl_preprocess, run_acetyl_volcano
+from app.maxquant_import import run_maxquant_import, settings as maxquant_settings
+from app.preparation import PreparationPlan,default_registry,normalized_plan,run_preparation,pipeline_outputs
+from app.preparation_builtins import legacy_plan
 from app.david_analysis import run_david_analysis
 from app.gene_annotation import run_gene_annotation
 from app.graphs import GraphSource, catalog as graph_catalog, run_graph
@@ -34,11 +37,12 @@ from app.proteomics import (
 
 PRESETS_DIR = APP_DIR / "presets"
 DEFAULT_DESIGN = "bundled:sample-design.csv"
-PRESET_SCHEMA_VERSION = 3
+PRESET_SCHEMA_VERSION = 5
 DAVID_DEFAULTS = {
     "dataset": "protein", "direction": "up", "species": "",
     "ease_threshold": "1.0", "min_count": "2",
     "id_type": "OFFICIAL_GENE_SYMBOL",
+    "background_mode": "david", "background_file": "", "foreground_file": "", "loc_policy": "keep",
 }
 ANNOTATION_DEFAULTS = {"dataset": "protein", "species": "", "taxonomy_id": "", "reference_file": ""}
 
@@ -54,6 +58,8 @@ class WorkflowPreset:
     graph_settings: dict[str, dict[str, str]] = field(default_factory=dict)
     david_settings: dict[str, str] = field(default_factory=dict)
     annotation_settings: dict[str, str] = field(default_factory=dict)
+    maxquant_settings: dict[str, str] = field(default_factory=dict)
+    preparation_settings: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -70,6 +76,8 @@ class BatchItem:
     enzyme_coverage_file: str = ""
     enzyme_points_file: str = ""
     enrichment_path: str = ""
+    maxquant_dir: str = ""
+    preparation_source: str = ""
 
 
 @dataclass(frozen=True)
@@ -121,12 +129,26 @@ class _StageContext:
     david_email: str = ""
 
 
+def preparation_plan(preset,source=""):
+    plan=PreparationPlan.from_dict(preset.preparation_settings) if preset.preparation_settings else legacy_plan(source,preset.maxquant_settings)
+    return normalized_plan(PreparationPlan(plan.source_key,source,plan.datasets,plan.sample_mapping,plan.source_options,plan.dataset_options))
+
+
+def _run_maxquant_stage(context: _StageContext) -> RunResult:
+    source=context.inputs.get("preparation_source") or context.inputs.get("maxquant_dir", "")
+    result=run_preparation(preparation_plan(context.preset,source),cancel_event=context.cancel_event)
+    if result.metrics.get("status")!="complete":
+        raise PipelineError("原始结果整理未全部完成，请查看整理记录："+str(result.run_dir),result.log)
+    return result
+
+
 def _run_preprocess_stage(context: _StageContext) -> RunResult:
-    if context.design_file is None:
+    design = context.inputs.get("design_file") or context.design_file
+    if not design:
         raise PipelineError("预设缺少样本设计 CSV。")
     return run_preprocess(
         context.inputs["protein_file"],
-        str(context.design_file),
+        str(design),
         context.preset.analysis,
         cancel_event=context.cancel_event,
     )
@@ -170,6 +192,7 @@ def _run_david_stage(context: _StageContext) -> RunResult:
         settings["species"], context.david_email,
         ease_threshold=ease_threshold, min_count=min_count,
         cancel_event=context.cancel_event,
+        **({key: settings[key] for key in ("background_mode", "background_file", "foreground_file", "loc_policy") if settings[key] != DAVID_DEFAULTS[key]}),
         **({"id_type": settings["id_type"]} if settings["id_type"] != "OFFICIAL_GENE_SYMBOL" else {}),
     )
 
@@ -184,6 +207,10 @@ def _run_annotation_stage(context: _StageContext) -> RunResult:
 # Registration order controls execution order.  A future module only needs a
 # StageSpec and executor; the batch loop below is independent of module code.
 STAGES: dict[str, StageSpec] = {
+    "maxquant_import": StageSpec("maxquant_import", "原始结果整理", ("preparation_source",),
+        {"protein_file":lambda result:str(result.run_dir/"pro.xlsx"),
+         "ace_file":lambda result:str(result.run_dir/"ace.xlsx"),
+         "design_file":lambda result:str(result.run_dir/"sample-design.csv")}, _run_maxquant_stage),
     "preprocess": StageSpec(
         "preprocess", "蛋白组预处理", ("protein_file",),
         {
@@ -233,8 +260,8 @@ def _run_catalog_graph(context: _StageContext, key: str) -> RunResult:
             settings.update({
                 "species": david_result.metrics["species"],
                 "dataset": "蛋白组" if david_result.metrics["dataset"] == "protein" else "乙酰化组",
-                "direction": david_result.metrics["direction"].title(),
-                "background": "DAVID 默认背景",
+                "direction": "All" if david_result.metrics.get("foreground_file") else david_result.metrics["direction"].title(),
+                "background": david_result.metrics.get("background_label", "自定义背景" if david_result.metrics.get("background") == "custom" else "DAVID 默认背景"),
                 "id_type": david_result.metrics.get("id_type", "OFFICIAL_GENE_SYMBOL"),
             })
     source = GraphSource(
@@ -252,6 +279,13 @@ def _run_catalog_graph(context: _StageContext, key: str) -> RunResult:
     )
     return run_graph(key, source, settings,
                      cancel_event=context.cancel_event)
+
+
+def stage_produced_inputs(spec, preset):
+    if spec.key != "maxquant_import":return spec.produced_inputs
+    plan=preparation_plan(preset);registry=default_registry()
+    keys={output.pipeline_input for key in plan.datasets for output in registry.dataset(plan.source_key,key).outputs if output.pipeline_input}
+    return {key:(lambda result,name=key:pipeline_outputs(result)[name]) for key in keys}
 
 
 def stage_required_inputs(spec: StageSpec, preset: WorkflowPreset) -> tuple[str, ...]:
@@ -301,6 +335,8 @@ for _graph in graph_catalog():
     )
 
 INPUT_LABELS = {
+    "maxquant_dir": "旧版MaxQuant结果目录",
+    "preparation_source": "原始结果位置",
     "gene_annotation_dir": "已完成的 LOC 基因注释结果目录",
     "protein_file": "蛋白组输入 Excel",
     "preprocess_dir": "已完成的蛋白组前处理结果目录",
@@ -319,6 +355,7 @@ INPUT_LABELS = {
 
 
 def _validate_stage_inputs(context: _StageContext, spec: StageSpec) -> None:
+    if spec.key=="maxquant_import":context.inputs["preparation_source"]=context.inputs.get("preparation_source") or context.inputs.get("maxquant_dir", "")
     for name in stage_required_inputs(spec, context.preset):
         if not context.inputs.get(name, "").strip():
             raise PipelineError(f"该行缺少{INPUT_LABELS.get(name, name)}。")
@@ -358,6 +395,7 @@ def _design_path(value: str) -> Path:
 def _validate_preset(
     preset: WorkflowPreset, *, legacy_v1: bool = False,
 ) -> WorkflowPreset:
+    if "maxquant_import" in preset.stages:preparation_plan(preset)
     name = preset.name.strip()
     if not name or len(name) > 80 or any(ord(char) < 32 for char in name):
         raise PipelineError("预设名称须为 1 到 80 个可见字符。")
@@ -410,7 +448,11 @@ def _validate_preset(
             if "id_type" not in preset.david_settings:
                 david_settings["id_type"] = "ENTREZ_GENE_ID"
     if "david_enrichment" in stages:
-        if david_settings["id_type"] not in {"OFFICIAL_GENE_SYMBOL", "ENTREZ_GENE_ID"}:
+        if david_settings["background_mode"] not in {"david", "source", "file"} or david_settings["loc_policy"] not in {"keep", "exclude"}:
+            raise PipelineError("DAVID 背景或 LOC 策略无效。")
+        if david_settings["background_mode"] == "file" and not david_settings["background_file"]:
+            raise PipelineError("请选择自定义背景文件。")
+        if david_settings["id_type"] not in {"OFFICIAL_GENE_SYMBOL", "ENTREZ_GENE_ID", "REFSEQ_PROTEIN"}:
             raise PipelineError("DAVID 编号类型无效。")
         if david_settings["dataset"] not in {"protein", "acetyl"}:
             raise PipelineError("DAVID 数据类型须为蛋白组或乙酰化组。")
@@ -440,6 +482,8 @@ def _validate_preset(
     return WorkflowPreset(
         name=name,
         stages=stages,
+        maxquant_settings=maxquant_settings(preset.maxquant_settings) if "maxquant_import" in stages and not preset.preparation_settings else {},
+        preparation_settings=preparation_plan(preset).to_dict() if "maxquant_import" in stages else {},
         design_file=_portable_design(preset.design_file.strip()),
         analysis={str(k): str(v) for k, v in preset.analysis.items()},
         plot={str(k): str(v) for k, v in preset.plot.items()},
@@ -488,7 +532,7 @@ def load_presets() -> list[WorkflowPreset]:
             with path.open("r", encoding="utf-8") as handle:
                 raw = json.load(handle)
             version = raw.get("schema_version")
-            if version not in (1, 2, PRESET_SCHEMA_VERSION):
+            if version not in (1, 2, 3, 4, PRESET_SCHEMA_VERSION):
                 raise ValueError("不支持的预设版本")
             preset = _validate_preset(WorkflowPreset(
                 name=raw["name"],
@@ -500,6 +544,8 @@ def load_presets() -> list[WorkflowPreset]:
                 graph_settings=raw.get("graph_settings", {}),
                 david_settings=raw.get("david_settings", {}),
                 annotation_settings=raw.get("annotation_settings", {}),
+                maxquant_settings=raw.get("maxquant_settings", {}),
+                preparation_settings=raw.get("preparation_settings", {}),
             ), legacy_v1=version == 1)
         except (
             OSError, ValueError, TypeError, AttributeError, KeyError, PipelineError
@@ -553,7 +599,7 @@ SUMMARY_FIELDS = (
     "protein_file", "ace_file", "protein_centered_file", "preprocess_dir",
     "acetyl_dir", "site_dir", "external_file", "external_file_2",
     "enzyme_coverage_file", "enzyme_points_file",
-    "enrichment_path",
+    "enrichment_path", "maxquant_dir", "preparation_source",
     *(f"{stage}_run_dir" for stage in STAGES),
 )
 
@@ -583,6 +629,8 @@ def _summary_row(item: BatchItem, result: BatchItemResult) -> dict[str, str]:
         "enzyme_coverage_file": item.enzyme_coverage_file,
         "enzyme_points_file": item.enzyme_points_file,
         "enrichment_path": item.enrichment_path,
+        "maxquant_dir": item.maxquant_dir,
+        "preparation_source": item.preparation_source or item.maxquant_dir,
     }
     for stage in STAGES:
         stage_result = result.stage_results.get(stage)
@@ -608,7 +656,7 @@ def run_batch(
         raise PipelineError("批量运行至少需要一行输入。")
     if not all(isinstance(row, BatchItem) for row in rows):
         raise PipelineError("批量输入行格式错误。")
-    design = _design_path(preset.design_file) if "preprocess" in preset.stages else None
+    design = _design_path(preset.design_file) if "preprocess" in preset.stages and "maxquant_import" not in preset.stages else None
     run_dir = _new_batch_dir()
     created_at = datetime.now().isoformat(timespec="seconds")
     if design is not None:
@@ -651,7 +699,7 @@ def run_batch(
                                 "preprocess_dir", "acetyl_dir", "site_dir",
                                 "external_file", "external_file_2",
                                 "enzyme_coverage_file", "enzyme_points_file",
-                                "enrichment_path")
+                                "enrichment_path", "maxquant_dir", "preparation_source")
                 }
                 context = _StageContext(
                     item, preset, design, inputs, completed, cancel_event,
@@ -675,7 +723,7 @@ def run_batch(
                         if progress is not None:
                             progress(BatchProgress(index, len(rows), label, stage,
                                                    "skipped", reason))
-                        blocked_inputs.update(spec.produced_inputs)
+                        blocked_inputs.update(stage_produced_inputs(spec,preset))
                         continue
                     if progress is not None:
                         progress(BatchProgress(index, len(rows), label, stage,
@@ -685,7 +733,7 @@ def run_batch(
                         stage_result = spec.executor(context)
                         produced = {
                             key: accessor(stage_result)
-                            for key, accessor in spec.produced_inputs.items()
+                            for key, accessor in stage_produced_inputs(spec,preset).items()
                         }
                     except Exception as exc:
                         message = _safe_message(exc, david_email)
@@ -694,7 +742,7 @@ def run_batch(
                             "cancelled" if cancel_event is not None
                             and cancel_event.is_set() else "failed"
                         )
-                        blocked_inputs.update(spec.produced_inputs)
+                        blocked_inputs.update(stage_produced_inputs(spec,preset))
                         if isinstance(exc, PipelineError) and exc.log:
                             log_lines.append(_safe_message(exc.log, david_email))
                         if progress is not None:

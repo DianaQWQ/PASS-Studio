@@ -103,6 +103,9 @@ def _manifest(folder: Path, metrics: dict[str, str]) -> None:
         writer.writerows(metrics.items())
 
 
+from app.module_contracts import record_execution
+
+@record_execution("gene_annotation")
 def run_gene_annotation(source: str | Path, dataset: str, species: str,
                         taxonomy_id: str, reference_file: str | Path = "",
                         cancel_event: threading.Event | None = None) -> RunResult:

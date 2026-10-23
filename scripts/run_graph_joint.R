@@ -17,6 +17,7 @@ for (package in c("readxl", "ggplot2")) {
   }
 }
 code_file <- file.path(project_dir, "R", "graph_joint.R")
+source(file.path(project_dir, "R", "config.R"), encoding = "UTF-8")
 source(code_file, encoding = "UTF-8")
 
 read_graph_settings <- function(path) {

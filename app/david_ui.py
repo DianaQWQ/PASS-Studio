@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from app.output_paths import route_worker, note_output_error
+
 import queue
 import threading
 import tkinter as tk
@@ -11,6 +13,7 @@ from tkinter import filedialog, messagebox, scrolledtext, ttk
 from typing import TYPE_CHECKING, Callable
 
 from app.david_analysis import run_david_analysis
+from app.david_inputs import BACKGROUND_CHOICES, LOC_CHOICES
 from app.proteomics import PipelineError, RUNS_DIR, RunResult
 
 if TYPE_CHECKING:
@@ -21,7 +24,7 @@ Runner = Callable[..., RunResult]
 REGISTER_URL = "https://davidbioinformatics.nih.gov/webservice/register.htm"
 DATASETS = {"蛋白组": "protein", "乙酰化组": "acetyl"}
 DIRECTIONS = {"上调": "up", "下调": "down"}
-ID_CHOICES = {"Official Gene Symbol": "OFFICIAL_GENE_SYMBOL", "NCBI GeneID": "ENTREZ_GENE_ID"}
+ID_CHOICES = {"RefSeq Protein（自动去版本号）": "REFSEQ_PROTEIN", "Official Gene Symbol": "OFFICIAL_GENE_SYMBOL", "NCBI GeneID": "ENTREZ_GENE_ID"}
 COMMON_SPECIES = (
     "Siniperca chuatsi", "Danio rerio", "Homo sapiens", "Mus musculus", "Rattus norvegicus",
 )
@@ -43,14 +46,19 @@ class DavidPanel(tk.Frame):
         self.email_var = tk.StringVar(master=app)
         self.ease_var = tk.StringVar(master=app, value="1.0")
         self.count_var = tk.StringVar(master=app, value="2")
-        self.id_type_var = tk.StringVar(master=app, value="Official Gene Symbol")
+        self.id_type_var = tk.StringVar(master=app, value="RefSeq Protein（自动去版本号）")
         self.status_var = tk.StringVar(
             master=app, value="选择预处理或基因注释结果，准备基因列表或在线提交 DAVID。"
         )
+        self.background_mode_var = tk.StringVar(master=app, value="当前数据全部可比较结果")
+        self.background_file_var = tk.StringVar(master=app)
+        self.foreground_file_var = tk.StringVar(master=app)
+        self.loc_policy_var = tk.StringVar(master=app, value="保留 LOC")
         self.result: RunResult | None = None
         self.events: queue.Queue[tuple[str, object]] = queue.Queue()
         self.poll_id: str | None = None
         self.running_mode = ""
+        self.connection_window = None
         self._build()
 
     def _build(self) -> None:
@@ -155,25 +163,48 @@ class DavidPanel(tk.Frame):
         self.count_entry.grid(row=5, column=1, sticky="ew", pady=5)
         ttk.Label(
             david_box,
-            text="默认 EASE 上限 1.0 保留 DAVID 返回的全部条目；绘图时再选展示范围。使用 DAVID 默认背景。",
+            text="默认 EASE 上限 1.0 保留 DAVID 返回的全部条目；绘图时再选展示范围。背景由下方选项决定。",
             foreground="#63758d", wraplength=410,
         ).grid(row=6, column=0, columnspan=2, sticky="w", pady=(7, 0))
         ttk.Label(
             david_box,
-            text="在线接口尚待真实注册账号验证；首次使用请核对物种和结果表。",
+            text="RefSeq 在线链路已验证；自定义背景需核对实际匹配数量与背景名称。",
             foreground="#8a5a19", wraplength=410,
         ).grid(row=7, column=0, columnspan=2, sticky="w", pady=(7, 0))
-        ttk.Button(
-            david_box, text="打开 DAVID Web Service 注册页",
-            command=lambda: webbrowser.open(REGISTER_URL),
-        ).grid(row=8, column=0, columnspan=2, sticky="w", pady=(11, 0))
+        connection_tools = ttk.Frame(david_box)
+        connection_tools.grid(row=8, column=0, columnspan=2, sticky="w", pady=(11, 0))
+        self.connection_button = ttk.Button(
+            connection_tools, text="测试接口连接…", command=self._test_connection,
+        )
+        self.connection_button.pack(side="left")
+        ttk.Button(connection_tools, text="打开注册页",
+                   command=lambda: webbrowser.open(REGISTER_URL)).pack(side="left", padx=(8, 0))
         ttk.Label(david_box, text="提交编号类型").grid(row=9, column=0, sticky="w", pady=(10, 0))
         self.id_type_combo = ttk.Combobox(
             david_box, textvariable=self.id_type_var, values=tuple(ID_CHOICES), state="readonly",
         )
         self.id_type_combo.grid(row=9, column=1, sticky="ew", pady=(10, 0))
-        ttk.Label(david_box, text="LOC 补注结果可选择 NCBI GeneID；仅提交参考已核验的编号。",
+        ttk.Label(david_box, text="RefSeq 使用原始蛋白编号，不使用矫正用编号；LOC 补注结果可选 NCBI GeneID。",
                   foreground="#63758d", wraplength=410).grid(row=10, column=0, columnspan=2, sticky="w", pady=(5, 0))
+
+        self.extra_inputs = []
+        for row, label, variable in ((11, "可选自定义前景列表", self.foreground_file_var), (13, "自定义背景文件", self.background_file_var)):
+            ttk.Label(david_box, text=label).grid(row=row, column=0, sticky="w", pady=(10, 0))
+            entry_row = ttk.Frame(david_box)
+            entry_row.grid(row=row, column=1, sticky="ew", pady=(10, 0))
+            entry_row.grid_columnconfigure(0, weight=1)
+            entry = ttk.Entry(entry_row, textvariable=variable)
+            entry.grid(row=0, column=0, sticky="ew")
+            button = ttk.Button(entry_row, text="选择…", command=lambda v=variable: self._browse_list(v))
+            button.grid(row=0, column=1, padx=(5, 0))
+            self.extra_inputs.extend((entry, button))
+        ttk.Label(david_box, text="背景选择").grid(row=12, column=0, sticky="w", pady=(10, 0))
+        self.background_combo = ttk.Combobox(david_box, textvariable=self.background_mode_var, values=tuple(BACKGROUND_CHOICES), state="readonly")
+        self.background_combo.grid(row=12, column=1, sticky="ew", pady=(10, 0))
+        ttk.Label(david_box, text="LOC 策略").grid(row=14, column=0, sticky="w", pady=(10, 0))
+        self.loc_combo = ttk.Combobox(david_box, textvariable=self.loc_policy_var, values=tuple(LOC_CHOICES), state="readonly")
+        self.loc_combo.grid(row=14, column=1, sticky="ew", pady=(10, 0))
+        ttk.Label(david_box, text="前景留空按上调/下调；PNAD 可选择其 gene_list.txt 和配套 background.txt。导入的基因名会在当前结果内对应为所选编号，不跨物种转换。自动背景：DEP 用 All，DAP 用 All_Filtered；包含非差异结果。导入背景时才使用背景文件框。", foreground="#63758d", wraplength=410).grid(row=15, column=0, columnspan=2, sticky="w", pady=(8, 0))
 
         actions = ttk.Frame(form)
         actions.grid(row=2, column=0, sticky="ew", pady=(16, 0))
@@ -216,6 +247,15 @@ class DavidPanel(tk.Frame):
         self.graph_actions = ttk.Frame(right)
         self.graph_actions.grid(row=4, column=0, sticky="ew", pady=(10, 0))
 
+    def _test_connection(self) -> None:
+        if self.app.running:
+            return
+        if self.connection_window is not None and self.connection_window.winfo_exists():
+            self.connection_window.lift()
+            return
+        from app.david_connection_ui import DavidConnectionDialog
+        self.connection_window = DavidConnectionDialog(self, self.email_var.get().strip())
+
     def _dataset_changed(self, _event: object = None) -> None:
         self.source_var.set(self._current_source())
 
@@ -247,6 +287,11 @@ class DavidPanel(tk.Frame):
         )
         if selected:
             self.source_var.set(selected)
+
+    def _browse_list(self, variable) -> None:
+        selected = filedialog.askopenfilename(parent=self.app, filetypes=(("编号或基因列表", "*.txt *.csv *.tsv *.xlsx"), ("所有文件", "*.*")))
+        if selected:
+            variable.set(selected)
 
     def _start(self, prepare_only: bool) -> None:
         if self.app.running:
@@ -285,6 +330,12 @@ class DavidPanel(tk.Frame):
         dataset = DATASETS[self.dataset_var.get()]
         direction = DIRECTIONS[self.direction_var.get()]
         id_type = ID_CHOICES[self.id_type_var.get()]
+        background_mode = BACKGROUND_CHOICES[self.background_mode_var.get()]
+        background_file = self.background_file_var.get().strip() if background_mode == "file" else ""
+        foreground_file = self.foreground_file_var.get().strip()
+        if background_mode == "file" and not background_file:
+            messagebox.showerror("缺少背景", "请选择自定义背景文件。", parent=self.app)
+            return
         self.app.running = True
         capture = getattr(self.app, "capture_project", None)
         self._history_project = capture() if callable(capture) else None
@@ -299,15 +350,16 @@ class DavidPanel(tk.Frame):
         threading.Thread(
             target=self._worker,
             args=(source, dataset, direction, species, email, ease, count,
-                  self.app.cancel_event, prepare_only, id_type),
+                  self.app.cancel_event, prepare_only, id_type, background_mode, background_file, foreground_file, LOC_CHOICES[self.loc_policy_var.get()]),
             daemon=True,
         ).start()
         self._schedule_poll()
 
+    @route_worker("david")
     def _worker(
         self, source: str, dataset: str, direction: str, species: str,
         email: str, ease: float, count: int, cancel_event: threading.Event,
-        prepare_only: bool, id_type: str,
+        prepare_only: bool, id_type: str, background_mode: str, background_file: str, foreground_file: str, loc_policy: str,
     ) -> None:
         try:
             runner = self.runner or run_david_analysis
@@ -315,9 +367,12 @@ class DavidPanel(tk.Frame):
                 source, dataset, direction, species, email,
                 ease_threshold=ease, min_count=count,
                 cancel_event=cancel_event, prepare_only=prepare_only,
+                background_mode=background_mode, background_file=background_file,
+                foreground_file=foreground_file, loc_policy=loc_policy,
                 **({"id_type": id_type} if id_type != "OFFICIAL_GENE_SYMBOL" else {}),
             )
         except Exception as exc:
+            note_output_error(exc)
             self.events.put(("error", exc))
         else:
             self.events.put(("complete", result))
@@ -327,11 +382,15 @@ class DavidPanel(tk.Frame):
         self.dataset_combo.configure(state="disabled" if running else "readonly")
         self.direction_combo.configure(state="disabled" if running else "readonly")
         self.id_type_combo.configure(state="disabled" if running else "readonly")
+        self.background_combo.configure(state="disabled" if running else "readonly")
+        self.loc_combo.configure(state="disabled" if running else "readonly")
+        for widget in self.extra_inputs:
+            widget.configure(state=state)
         self.species_combo.configure(state=state)
         for widget in (
             self.source_entry, self.browse_button, self.current_button,
             self.email_entry, self.ease_entry, self.count_entry,
-            self.prepare_button, self.run_button,
+            self.prepare_button, self.run_button, self.connection_button,
         ):
             widget.configure(state=state)
         self.cancel_button.configure(state="normal" if running else "disabled")
@@ -425,14 +484,14 @@ class DavidPanel(tk.Frame):
         if panel is not None:
             metrics = self.result.metrics if self.result is not None else {}
             dataset = "乙酰化组" if metrics.get("dataset") == "acetyl" else "蛋白组"
-            direction = "Down" if metrics.get("direction") == "down" else "Up"
+            direction = "All" if metrics.get("foreground_file") else "Down" if metrics.get("direction") == "down" else "Up"
             panel.select_module(
                 module_key, source_values={"enrichment_path": str(source)},
                 parameter_values={
                     "species": metrics.get("species", ""),
                     "dataset": dataset,
                     "direction": direction,
-                    "background": "DAVID 默认背景",
+                    "background": metrics.get("background_label", "自定义背景" if metrics.get("background") == "custom" else "DAVID 默认背景"),
                     "id_type": metrics.get("id_type", "OFFICIAL_GENE_SYMBOL"),
                 },
             )
@@ -450,6 +509,8 @@ class DavidPanel(tk.Frame):
             self.status_var.set("正在取消 DAVID 分析…")
 
     def destroy(self) -> None:
+        if self.connection_window is not None and self.connection_window.winfo_exists():
+            self.connection_window.close()
         if self.poll_id is not None:
             self.after_cancel(self.poll_id)
             self.poll_id = None

@@ -35,7 +35,7 @@ SOAP_ENDPOINT = (
 SOAP_NS = "http://schemas.xmlsoap.org/soap/envelope/"
 SERVICE_NS = "http://service.session.sample"
 ID_TYPE = "OFFICIAL_GENE_SYMBOL"
-ID_TYPES = (ID_TYPE, "ENTREZ_GENE_ID")
+ID_TYPES = (ID_TYPE, "ENTREZ_GENE_ID", "REFSEQ_PROTEIN")
 CATEGORIES = (
     "GOTERM_BP_DIRECT", "GOTERM_CC_DIRECT", "GOTERM_MF_DIRECT",
     "KEGG_PATHWAY",
@@ -125,74 +125,12 @@ def extract_gene_selection(
     cancel_event: threading.Event | None = None,
     id_type: str = ID_TYPE,
 ) -> GeneSelection:
-    """Read a verified preprocessing result and audit each gene-name cell."""
+    """Read a verified result; normalize RefSeq versions without editing sources."""
+    from app.david_inputs import select_table
     _cancelled(cancel_event)
-    if id_type not in ID_TYPES:
-        raise PipelineError("DAVID 编号类型须为 Official Gene Symbol 或 NCBI GeneID。")
-    result, workbook, sheet_name = _source(source_dir, dataset, direction)
-    annotated = result.metrics.get("stage") == "gene-annotation"
-    if id_type == "ENTREZ_GENE_ID" and not annotated:
-        raise PipelineError("NCBI GeneID 模式需要先运行 LOC 基因注释并选择其结果目录。")
-    column = "NCBI GeneID" if id_type == "ENTREZ_GENE_ID" else "Gene name annotated" if annotated else "Gene name"
-    try:
-        book = load_workbook(workbook, read_only=True, data_only=True)
-    except Exception as exc:
-        raise PipelineError(f"无法读取预处理结果 Excel：{exc}") from exc
-    try:
-        if sheet_name not in book.sheetnames:
-            raise PipelineError(f"预处理结果缺少 {sheet_name} 工作表。")
-        rows = book[sheet_name].iter_rows(values_only=True)
-        headers = next(rows, None)
-        if not headers or headers.count(column) != 1 or headers.count("Gene name") != 1:
-            raise PipelineError(f"{sheet_name} 工作表缺少唯一的 {column} 或 Gene name 列。")
-        gene_col = headers.index(column)
-        original_col = headers.index("Gene name")
-        status_col = headers.index("Annotation status") if annotated else None
-        genes: list[str] = []
-        audit: list[dict[str, str]] = []
-        seen: set[str] = set()
-        for position, row in enumerate(rows, start=2):
-            _cancelled(cancel_event)
-            raw = "" if gene_col >= len(row) or row[gene_col] is None else str(row[gene_col])
-            symbol = raw.strip()
-            state = str(row[status_col] or "") if status_col is not None else ""
-            if annotated and (state == "ambiguous" or (id_type == "ENTREZ_GENE_ID" and state not in {"confirmed", "still_LOC"})):
-                decision = "unverified_annotation"
-            elif id_type == "ENTREZ_GENE_ID" and symbol and not re.fullmatch(r"[1-9]\d*", symbol):
-                decision = "invalid_gene_id"
-            elif not symbol or symbol.upper() in {"NA", "N/A", "NULL", "NAN"}:
-                decision = "missing"
-            elif re.search(r"[;,|/\r\n]|\s", symbol):
-                # A composite or ambiguous cell is recorded, never silently split.
-                decision = "ambiguous"
-            elif symbol.casefold() in seen:
-                decision = "duplicate"
-            else:
-                decision = "included"
-                seen.add(symbol.casefold())
-                genes.append(symbol)
-            audit.append({
-                "source_row": str(position), "raw_gene_name": str(row[original_col] or ""),
-                "gene_symbol": symbol, "decision": decision,
-            })
-    finally:
-        book.close()
-    if not genes:
-        raise PipelineError(
-            f"{sheet_name} 没有可提交的单一基因名；请检查基因列与筛选条件。"
-        )
-    return GeneSelection(
-        source_dir=result.run_dir,
-        source_file=workbook,
-        source_sha256=_digest(workbook),
-        dataset=dataset.strip().lower(),
-        direction=direction.strip().lower(),
-        sheet=sheet_name,
-        genes=tuple(genes),
-        audit=tuple(audit),
-        id_type=id_type, gene_column=column,
-        source_species=result.metrics.get("species", "") if annotated else "",
-    )
+    selected = select_table(source_dir, dataset.strip().lower(), direction.strip().lower(), id_type, cancel_event=cancel_event)
+    _cancelled(cancel_event)
+    return selected
 
 
 def _local(element: ET.Element) -> str:
@@ -217,6 +155,8 @@ class DavidSOAPClient:
         if method not in {
             "authenticate", "addList", "setCurrentSpecies", "getCurrentSpecies",
             "setCategories", "getChartReport", "getConversionTypes", "getSpecies",
+            "getAllPopulationNames", "getCurrentPopulation", "setCurrentPopulation",
+            "getCurrentList", "setCurrentList",
         }:
             raise ValueError(f"Unsupported DAVID method: {method}")
         envelope = ET.Element(f"{{{SOAP_NS}}}Envelope")
@@ -298,6 +238,20 @@ def _probability(value: str, field: str, record: int) -> str:
     return result
 
 
+def _fdr_probability(value: str, record: int) -> str:
+    """Normalize the SOAP percentage to the 0-1 scale used by web Chart exports.
+
+    Even an afdr below 1 is a percentage. Missing optional fields stay blank;
+    the original response XML is retained without alteration.
+    """
+    if not value.strip():
+        return ""
+    percent = float(_numeric(value, "FDR 百分数", record))
+    if percent > 100:
+        raise PipelineError(f"DAVID 第 {record} 条结果的 FDR 百分数大于 100。")
+    return str(percent / 100.0)
+
+
 def _chart_row(record: dict[str, str], position: int) -> tuple[str, dict[str, str]] | None:
     category = record.get("categoryName", "").strip()
     kind = "go" if category in CATEGORIES[:3] else "kegg" if category == "KEGG_PATHWAY" else ""
@@ -320,7 +274,7 @@ def _chart_row(record: dict[str, str], position: int) -> tuple[str, dict[str, st
         "Benjamini": _probability(record.get("benjamini", ""), "benjamini", position),
         "Fold Enrichment": _numeric(record.get("foldEnrichment", ""), "foldEnrichment", position),
         "Bonferroni": record.get("bonferroni", ""),
-        "FDR": record.get("afdr", record.get("fdr", "")),
+        "FDR": _fdr_probability(record.get("afdr", record.get("fdr", "")), position),
         "Fisher Exact": record.get("fisher", ""),
         "Full Term": full_term,
         "User Ids": record.get("geneIds", ""),
@@ -390,6 +344,9 @@ def _manifest(path: Path, values: dict[str, str]) -> None:
     temp.replace(path)
 
 
+from app.module_contracts import record_execution
+
+@record_execution("david_enrichment")
 def run_david_analysis(
     source_dir: str | Path,
     dataset: str,
@@ -401,6 +358,10 @@ def run_david_analysis(
     cancel_event: threading.Event | None = None,
     prepare_only: bool = False,
     id_type: str = ID_TYPE,
+    background_mode: str = "david",
+    background_file: str = "",
+    foreground_file: str = "",
+    loc_policy: str = "keep",
 ) -> RunResult:
     """Prepare genes; optionally query DAVID and save chart-compatible CSVs.
 
@@ -412,13 +373,32 @@ def run_david_analysis(
         raise PipelineError("EASE 阈值须在 (0,1]，最小基因数须在 1–100000。")
     if not prepare_only and not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email.strip()):
         raise PipelineError("联网分析需要填写已在 DAVID Web Service 注册的邮箱。")
-    selection = extract_gene_selection(source_dir, dataset, direction, cancel_event, id_type)
+    from app.david_inputs import select_table, apply_file, unique_source_genes
+    if background_mode not in {"david", "source", "file"} or loc_policy not in {"keep", "exclude"}:
+        raise PipelineError("背景选择或 LOC 策略无效。")
+    if background_mode == "file" and not background_file.strip():
+        raise PipelineError("请选择自定义背景文件。")
+    _cancelled(cancel_event)
+    selection = select_table(source_dir, dataset, direction, id_type, background=bool(foreground_file), loc_policy=loc_policy, cancel_event=cancel_event)
+    universe = selection if foreground_file else None
+    if universe is None and background_mode != "david":
+        universe = select_table(source_dir, dataset, direction, id_type, background=True, loc_policy=loc_policy, cancel_event=cancel_event)
+    if foreground_file:
+        selection = apply_file(universe, foreground_file, loc_policy)
+    background = None
+    if background_mode == "source": background = universe
+    elif background_mode == "file": background = apply_file(universe, background_file, loc_policy)
+    if background is not None:
+        missing = {v.casefold() for v in selection.genes} - {v.casefold() for v in background.genes}
+        if missing:
+            raise PipelineError(f"分析列表有 {len(missing)} 个编号不在背景内；未提交。请对前景和背景采用相同数据集及 LOC 策略。")
+    _cancelled(cancel_event)
     if selection.source_species and selection.source_species.casefold() != species_name.casefold():
         raise PipelineError("DAVID 物种必须与基因注释时的物种一致。")
     _cancelled(cancel_event)
     run_dir = _new_run_dir()
     counts = {decision: sum(row["decision"] == decision for row in selection.audit)
-              for decision in ("included", "duplicate", "missing", "ambiguous")}
+              for decision in ("included", "duplicate", "missing", "ambiguous", "invalid_refseq", "invalid_gene_id", "unverified_annotation", "excluded_LOC")}
     metrics = {
         "status": "prepared", "stage": "david-enrichment",
         "created_at": datetime.now().isoformat(timespec="seconds"),
@@ -428,27 +408,56 @@ def run_david_analysis(
         "source_sha256": selection.source_sha256,
         "source_sheet": selection.sheet,
         "species": species_name, "taxonomy_id": taxid,
-        "id_type": id_type, "input_column": selection.gene_column, "background": "DAVID default",
+        "id_type": id_type, "input_column": selection.gene_column,
+        "background": "DAVID default" if background is None else "custom",
+        "background_label": "DAVID 默认背景" if background is None else "自定义背景",
+        "background_mode": background_mode, "loc_policy": loc_policy,
+        "foreground_file": str(Path(foreground_file).resolve()) if foreground_file else "",
+        "foreground_unique_source_genes": str(unique_source_genes(selection)),
+        "background_ids": str(len(background.genes)) if background is not None else "",
+        "background_unique_source_genes": str(unique_source_genes(background)) if background is not None else "",
+        "background_sheet": background.sheet if background is not None else "",
+        "background_file": str(Path(background_file).resolve()) if background_mode == "file" else "",
         "categories": ",".join(CATEGORIES),
         "ease_threshold": str(ease_threshold), "min_count": str(min_count),
         "submitted_genes": str(len(selection.genes)),
         "duplicate_rows": str(counts["duplicate"]),
         "missing_rows": str(counts["missing"]),
         "ambiguous_rows": str(counts["ambiguous"]),
+        "invalid_id_rows": str(counts["invalid_refseq"] + counts["invalid_gene_id"]),
+        "unverified_annotation_rows": str(counts["unverified_annotation"]),
+        "excluded_LOC_rows": str(counts["excluded_LOC"]),
     }
     list_path = run_dir / "gene_list.csv"
     audit_path = run_dir / "gene_audit.csv"
-    list_column = "gene_symbol" if id_type == ID_TYPE else "gene_id"
+    list_column = "refseq_protein" if id_type == "REFSEQ_PROTEIN" else "gene_symbol" if id_type == ID_TYPE else "gene_id"
     _write_csv(list_path, (list_column,),
                [{list_column: name} for name in selection.genes])
     _write_csv(audit_path, AUDIT_FIELDS, selection.audit)
     files = {"基因列表 CSV": list_path, "基因检查 CSV": audit_path}
+    if background is not None:
+        bg_path = run_dir / "background_list.csv"
+        bg_audit = run_dir / "background_audit.csv"
+        _write_csv(bg_path, (list_column,), [{list_column: value} for value in background.genes])
+        _write_csv(bg_audit, AUDIT_FIELDS, background.audit)
+        metrics["background_list_sha256"] = _digest(bg_path)
+        files.update({"背景列表 CSV": bg_path, "背景检查 CSV": bg_audit})
+    for key, original in (("foreground", foreground_file), ("background", background_file if background_mode == "file" else "")):
+        if original:
+            import shutil
+            original_path = Path(original).resolve()
+            before = _digest(original_path)
+            snapshot = run_dir / (key + "_input" + original_path.suffix.lower())
+            shutil.copyfile(original_path, snapshot)
+            if _digest(snapshot) != before or _digest(original_path) != before:
+                raise PipelineError("准备期间自定义输入文件发生变化；未联网提交。")
+            metrics[key + "_file_sha256"] = before
     _manifest(run_dir / "run_info.tsv", metrics)
     if prepare_only:
         metrics.update(status="complete", stage="david-list-prepared")
         _manifest(run_dir / "run_info.tsv", metrics)
         return RunResult(run_dir, metrics, files,
-                         f"已准备 {len(selection.genes)} 个基因；尚未向 DAVID 提交。")
+                         f"已准备 {len(selection.genes)} 个编号；背景：{metrics['background_label']}（{metrics['background_ids'] or '服务默认'}）。尚未向 DAVID 提交。")
 
     try:
         _cancelled(cancel_event)
@@ -460,7 +469,7 @@ def run_david_analysis(
         types, _ = client.call("getConversionTypes")
         if id_type not in ",".join(_return_values(types)):
             raise PipelineError(
-                f"DAVID 当前不接受 {id_type}；未提交基因列表。"
+                f"DAVID 当前接口未列出 {id_type}；未提交。可改用 RefSeq Protein（自动去版本号）或核验后的 NCBI GeneID。"
             )
         _cancelled(cancel_event)
         added, _ = client.call(
@@ -495,6 +504,48 @@ def run_david_analysis(
                 f"DAVID 当前物种序号为 {current_species or '空'}，与所选 {species_name} 不符。"
             )
         _cancelled(cancel_event)
+        if background is not None:
+            current_list, _ = client.call("getCurrentList")
+            foreground_index = _return_text(current_list)
+            if not re.fullmatch(r"\d+", foreground_index):
+                raise PipelineError("无法确认 DAVID 当前前景列表；未进行背景统计。")
+            bg_added, _ = client.call("addList", ",".join(background.genes), id_type,
+                                      "ProMS_PASS_background", 1)
+            bg_fraction = float(_return_text(bg_added))
+            if not math.isfinite(bg_fraction) or not 0 < bg_fraction <= 1:
+                raise PipelineError("DAVID 未识别自定义背景；已停止，未回退到默认背景。")
+            metrics["background_mapping_fraction"] = str(bg_fraction)
+            _cancelled(cancel_event)
+            names, _ = client.call("getAllPopulationNames")
+            population_names = _return_text(names)
+            populations = _species_candidates(population_names)
+            bg_index = _species_index("ProMS_PASS_background", populations)
+            client.call("setCurrentList", foreground_index)
+            # Restore and verify the foreground species after uploading the background.
+            available, _ = client.call("getSpecies")
+            index = _species_index(species_name, _species_candidates(_return_text(available)))
+            client.call("setCurrentSpecies", str(index))
+            current, _ = client.call("getCurrentSpecies")
+            if _return_text(current) != str(index):
+                raise PipelineError("上传背景后前景物种验证失败。")
+            active, _ = client.call("getCurrentList")
+            if _return_text(active) != foreground_index:
+                raise PipelineError("上传背景后前景列表验证失败。")
+            client.call("setCurrentPopulation", str(bg_index))
+        else:
+            names, _ = client.call("getAllPopulationNames")
+            population_names = _return_text(names)
+        active_population, _ = client.call("getCurrentPopulation")
+        population_index = _return_text(active_population)
+        populations = _species_candidates(population_names)
+        if not population_index.isdigit() or int(population_index) >= len(populations):
+            raise PipelineError("DAVID 返回的当前背景序号无效。")
+        if background is not None and population_index != str(bg_index):
+            raise PipelineError("DAVID 未启用所选自定义背景；已停止，未回退到默认背景。")
+        metrics["david_population_index"] = population_index
+        metrics["david_population_name"] = populations[int(population_index)][0]
+        metrics["david_population_candidates"] = population_names
+        _cancelled(cancel_event)
         configured, _ = client.call("setCategories", ",".join(CATEGORIES))
         configured_categories = ",".join(_return_values(configured))
         metrics["david_categories"] = configured_categories
@@ -505,6 +556,8 @@ def run_david_analysis(
         _cancelled(cancel_event)
         (run_dir / "david_chart_response.xml").write_bytes(raw)
         records = _chart_records(report)
+        metrics.update(fdr_source_unit="percent", fdr_output_unit="probability_0_1",
+                       fdr_conversion="divide_by_100")
         rows: dict[str, list[dict[str, str]]] = {"go": [], "kegg": []}
         for position, record in enumerate(records, start=1):
             _cancelled(cancel_event)
@@ -523,9 +576,9 @@ def run_david_analysis(
         _manifest(run_dir / "run_info.tsv", metrics)
         return RunResult(
             run_dir, metrics, files,
-            f"DAVID 分析完成：提交 {len(selection.genes)} 个基因，"
+            f"DAVID 分析完成：提交 {len(selection.genes)} 个编号，"
             f"DAVID 映射比例 {mapped_fraction:.1%}，"
-            f"GO {len(rows['go'])} 条，KEGG {len(rows['kegg'])} 条。"
+            f"GO {len(rows['go'])} 条，KEGG {len(rows['kegg'])} 条。背景：{metrics['david_population_name']}。"
             + ("映射比例较低，请核对物种和基因名称。" if mapped_fraction < .5 else ""),
         )
     except Exception as exc:

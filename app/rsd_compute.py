@@ -241,6 +241,10 @@ def compute_rsd_data(
         if (_md5(source_dir / "analysis.csv") != extra_hashes["source_analysis_md5"]
                 or _md5(source_dir / "sample-design.csv") != extra_hashes["source_design_md5"]):
             raise PipelineError("RSD 来源样本设计或分析配置在计算过程中发生变化。")
+    from app.sample_display import display_mapping
+    _, group_names, display_metadata = display_mapping(source)
+    rows = [(feature, gene, group_names.get(group, group), value) for feature, gene, group, value in rows]
+    case, control = group_names.get(case, case), group_names.get(control, control)
     destination = run_dir / "plot_data.csv"
     with destination.open("x", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle)
@@ -248,13 +252,15 @@ def compute_rsd_data(
         writer.writerows((feature_id, gene, group, repr(value))
                          for feature_id, gene, group, value in rows)
     metadata = {
+        **display_metadata,
         "case_group": case,
         "control_group": control,
         "source_workbook": str(workbook),
         "source_sheet": sheet,
         "source_rows": str(len(matrix)),
         "source_sample_columns": "|".join(intensity),
-        "plot_sample_columns": "|".join(normalized),
+        "plot_sample_columns": "|".join(intensity),
+        "required_derived_columns": "|".join(normalized),
         "source_manifest_md5": manifest_hash,
         "source_workbook_md5": workbook_hash,
         **extra_hashes,

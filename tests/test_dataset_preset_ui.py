@@ -89,7 +89,7 @@ class DatasetPresetWidgetTests(unittest.TestCase):
             with patch.object(presets, "PRESETS_DIR", Path(folder)):
                 saved = presets.save_preset(snapshot)
                 reloaded = presets.load_presets()[0]
-            self.assertEqual(json.loads(saved.read_text(encoding="utf-8"))["schema_version"], 3)
+            self.assertEqual(json.loads(saved.read_text(encoding="utf-8"))["schema_version"], 5)
             self.assertEqual(reloaded.stages, snapshot.stages)
             self.assertEqual(reloaded.graph_settings, original_settings)
 

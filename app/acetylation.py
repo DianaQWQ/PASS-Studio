@@ -114,6 +114,16 @@ def run_acetyl_preprocess(
     if cancel_event is not None and cancel_event.is_set():
         raise PipelineError("本次分析已取消。")
 
+    from app.input_import import prepared_record, prepare_correction_protein
+    mapping = prepared_record(ace_path)
+    bridge = None
+    if mapping is not None:
+        RUNS_DIR.mkdir(parents=True, exist_ok=True)
+        protein_path, bridge = prepare_correction_protein(str(protein_path), mapping, RUNS_DIR)
+        protein_path = Path(protein_path)
+    from app.preflight import check_acetyl, attach_quality
+    report = check_acetyl(ace_path, protein_path, cancel_event)
+    report.require()
     executable = Path(rscript or find_rscript()).expanduser()
     if not executable.is_file():
         raise PipelineError(f"Rscript 不存在：{executable}")
@@ -152,9 +162,11 @@ def run_acetyl_preprocess(
     log = log or ""
     if return_code != 0:
         raise PipelineError(_r_error(log, return_code), log)
-    return _verified_result(
+    result = _verified_result(
         run_dir, ACETYL_FILES, log, expected_stage="acetyl"
     )
+    from app.input_import import attach_input_provenance
+    return attach_quality(attach_input_provenance(result, str(ace_path), bridge), report, "acetyl")
 
 
 def load_acetyl_preprocess_result(path: str | Path) -> RunResult:
@@ -185,6 +197,10 @@ def run_acetyl_volcano(
     cancel_event: threading.Event | None = None,
 ) -> RunResult:
     """Render the corrected acetyl result in a separate, reusable plot run."""
+    from app.graph_custom_volcano import CUSTOM_KEYS, run_custom_volcano
+    if Path(acetyl_dir).is_file():
+        return run_custom_volcano(acetyl_dir, "acetyl", plot, cancel_event)
+    plot = {key: value for key, value in plot.items() if key not in CUSTOM_KEYS}
     preprocess = load_acetyl_preprocess_result(acetyl_dir)
     if not plot:
         raise PipelineError("绘图参数为空。")

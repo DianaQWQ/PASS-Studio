@@ -252,7 +252,11 @@ def _settings(dataset_key: str, chart_key: str,
         if unexpected:
             raise PipelineError("未知绘图参数：" + "、".join(sorted(unexpected)))
         values.update({key: str(value) for key, value in settings.items()})
-    return values
+    try:
+        return {parameter.key: parameter.validate(values[parameter.key])
+                for parameter in chart_parameters(dataset_key, chart_key)}
+    except ValueError as exc:
+        raise PipelineError(str(exc)) from exc
 
 
 def run_dataset_graph(dataset_key: str, chart_key: str, source_dir: str | Path,
@@ -395,7 +399,7 @@ def _register_defaults() -> None:
     legacy = {spec.key: spec for spec in catalog()}
     for key in _COMMON_CHART_KEYS:
         old = legacy["volcano" if key == "volcano" else f"protein_{key}"]
-        description = ("读取当前数据集的预处理结果，独立调整火山图参数。"
+        description = ("读取前处理结果目录或自定义FC/P数据表，独立绘制火山图。"
                        if key == "volcano" else old.description)
         register_chart_type(ChartSpec(key, old.label.split(" · ", 1)[-1], description))
     for dataset_key, label in (("protein", "蛋白组"), ("acetyl", "乙酰化组")):

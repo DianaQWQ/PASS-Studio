@@ -11,3 +11,12 @@ __pycache__/
 .Rlib/
 build/
 dist/
+# Runtime project state and local-only work (shared across fresh clones)
+/.work/
+/logs/
+/presets/
+/workspace-settings.json
+/LOCAL-WORKSPACE.md
+*.proms.json
+*.promspack
+.proms-project-history/

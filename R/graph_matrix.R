@@ -89,6 +89,23 @@ gm_read_source <- function(dataset, source_dir, kind) {
   genes[is.na(genes) | !nzchar(genes)] <- ids[is.na(genes) | !nzchar(genes)]
   source_hashes <- unname(tools::md5sum(tracked_files))
   if (anyNA(source_hashes)) stop("Cannot hash graph source files")
+  display_file <- file.path(source_dir, "sample-display.csv")
+  if (file.exists(display_file)) {
+    display <- utils::read.csv(display_file, check.names = FALSE, stringsAsFactors = FALSE,
+                                fileEncoding = "UTF-8-BOM")
+    if (!identical(names(display), c("canonical", "sample", "group")) ||
+        anyDuplicated(display$canonical) || anyDuplicated(display$sample)) stop("Invalid display sample mapping")
+    matched <- match(samples, display$canonical)
+    if (anyNA(matched)) stop("Display mapping is missing source samples")
+    case_labels <- unique(display$group[matched[groups == case]])
+    control_labels <- unique(display$group[matched[groups == control]])
+    if (length(case_labels) != 1L || length(control_labels) != 1L ||
+        identical(case_labels, control_labels)) stop("Conflicting display group labels")
+    samples <- display$sample[matched]
+    groups <- display$group[matched]
+    case <- case_labels[[1L]]
+    control <- control_labels[[1L]]
+  }
   list(dir = source_dir, workbook = workbook, sheet = sheet,
        data = frame, ids = ids, genes = genes,
        samples = samples, groups = groups, case = case, control = control,

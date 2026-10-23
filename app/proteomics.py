@@ -20,7 +20,8 @@ PROJECT_DIR = (
 )
 APP_DIR = Path(sys.executable).resolve().parent if FROZEN else PROJECT_DIR
 CONFIG_DIR = PROJECT_DIR / "config"
-RUNS_DIR = APP_DIR / "runs"
+from app.output_paths import RuntimeRunRoot
+RUNS_DIR = RuntimeRunRoot(APP_DIR / "runs")
 BUNDLED_R_HOME = PROJECT_DIR / "runtime" / "R"
 
 OUTPUT_FILES = {
@@ -34,7 +35,6 @@ OUTPUT_FILES = {
 PREPROCESS_FILES = {
     "差异分析表": "pro_DE.xlsx",
     "中心化结果表": "pro_centered.xlsx",
-    "火山图输入数据": "volcano_input.csv",
 }
 
 PLOT_FILES = {
@@ -113,7 +113,8 @@ def _read_manifest(path: Path) -> dict[str, str]:
         reader = csv.DictReader(handle, delimiter="\t")
         if reader.fieldnames != ["key", "value"]:
             raise PipelineError(f"运行记录格式错误：{path}")
-        return {row["key"]: row["value"] for row in reader}
+        from app.path_relocation import relocate_values
+        return relocate_values({row["key"]: row["value"] for row in reader})
 
 
 def _require_file(path: str | Path, extension: str, description: str) -> Path:
@@ -127,7 +128,7 @@ def _inside_runs(path: str | Path) -> Path:
     run_dir = Path(path).expanduser().resolve()
     root = RUNS_DIR.resolve()
     if run_dir == root or not run_dir.is_relative_to(root):
-        raise PipelineError("结果目录不在本项目 runs/ 下。")
+        raise PipelineError("结果目录不在本次任务的输出位置内。")
     return run_dir
 
 
@@ -169,16 +170,21 @@ def run_preprocess(
     design = _require_file(design_file, ".csv", "样本设计")
     if not analysis:
         raise PipelineError("分析参数为空。")
+    from app.preflight import check_protein, attach_quality
+    report = check_protein(source, design, analysis, cancel_event)
+    report.require()
     with tempfile.TemporaryDirectory(prefix="proms-pass-") as temp_name:
         analysis_file = Path(temp_name) / "analysis.csv"
         _write_settings(analysis_file, analysis)
-        return _run_cli(
+        result = _run_cli(
             "run_preprocess.R",
             ["--input", str(source), "--design", str(design),
              "--analysis", str(analysis_file)],
             PREPROCESS_FILES, rscript, cancel_event,
             expected_stage="preprocess",
         )
+    from app.input_import import attach_input_provenance
+    return attach_quality(attach_input_provenance(result, str(source)), report, "preprocess")
 
 
 def load_preprocess_result(path: str | Path) -> RunResult:
@@ -195,6 +201,10 @@ def run_volcano(
     cancel_event: threading.Event | None = None,
 ) -> RunResult:
     """Create a volcano figure from a completed preprocessing result."""
+    from app.graph_custom_volcano import CUSTOM_KEYS, run_custom_volcano
+    if Path(preprocess_dir).is_file():
+        return run_custom_volcano(preprocess_dir, "protein", plot, cancel_event)
+    plot = {key: value for key, value in plot.items() if key not in CUSTOM_KEYS}
     preprocess = load_preprocess_result(preprocess_dir)
     if not plot:
         raise PipelineError("绘图参数为空。")
@@ -421,7 +431,7 @@ def run_proteomics(
     except ValueError:
         inside_runs = False
     if not inside_runs or run_dir == expected_root:
-        raise PipelineError("R 流程报告的结果目录不在本项目 runs/ 下。", log)
+        raise PipelineError("R 流程报告的结果目录不在本次任务的输出位置内。", log)
 
     manifest_path = run_dir / "run_info.tsv"
     if not manifest_path.is_file():

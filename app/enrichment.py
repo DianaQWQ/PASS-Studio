@@ -253,7 +253,7 @@ def run_enrichment_graph(kind: str, source: str | Path, settings: dict[str, str]
     direction = settings.get("direction", "Up").strip()
     background = settings.get("background", "DAVID 默认背景").strip()
     id_type = settings.get("id_type", "OFFICIAL_GENE_SYMBOL")
-    if id_type not in {"OFFICIAL_GENE_SYMBOL", "ENTREZ_GENE_ID"}:
+    if id_type not in {"OFFICIAL_GENE_SYMBOL", "ENTREZ_GENE_ID", "REFSEQ_PROTEIN"}:
         raise PipelineError("原分析编号类型无效。")
     settings = {**settings, **plot_settings(kind, settings)}
     records, files = read_david(source, kind, dataset=dataset, direction=direction,
