@@ -210,7 +210,7 @@ class WorkspaceUITests(unittest.TestCase):
         graph._edit_chart("pca")
         self.assertEqual(graph.parameter_vars["font_size"].get(),"13")
         self.assertEqual(list(self.app.preset_panel.rows.values())[0]["label"],"batchA")
-        self.assertEqual(self.app.preset_panel.david_email_var.get(),"")
+        self.assertEqual(self.app.preset_panel.david_email_var.get(),"excluded@example.invalid")
 
     def test_wizard_maps_custom_header_and_applies_without_touching_raw(self):
         raw,plan=raw_workbook(self.root)

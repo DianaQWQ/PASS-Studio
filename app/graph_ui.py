@@ -469,7 +469,7 @@ class LegacyGraphPanel(tk.Frame):
         panel = getattr(self.app, "david_panel", None)
         result = getattr(panel, "result", None)
         if (spec is None or spec.key not in ("go_bubble", "kegg_bubble")
-                or result is None or result.metrics.get("status") != "complete"
+                or result is None or result.metrics.get("status") not in {"complete", "partial"}
                 or result.metrics.get("stage") != "david-enrichment"):
             messagebox.showinfo("当前没有分析结果", "请先在 DAVID 模块完成在线分析，或手动选择已有 Chart 表。", parent=self.app)
             return
@@ -489,10 +489,20 @@ class LegacyGraphPanel(tk.Frame):
             messagebox.showinfo("没有可绘制条目", f"本次 {label} 没有返回条目，请检查分析条件。", parent=self.app)
             return
         metrics = result.metrics
+        selected_direction = self.parameter_vars["direction"].get() if metrics.get("direction") == "both" else ""
+        if selected_direction:
+            kind = "go" if is_go else "kegg"
+            if selected_direction not in {"Up", "Down"}:
+                messagebox.showinfo("选择出图方向", "本次为上下调双表，请选择Up或Down分别绘图。", parent=self.app)
+                return
+            fold = selected_direction.lower()
+            if metrics.get(fold + "_status") != "complete" or int(metrics.get(fold + "_" + kind + "_terms", "0")) == 0:
+                messagebox.showinfo("该方向没有结果", "所选方向尚未成功返回该分类条目，请检查DAVID任务记录。", parent=self.app)
+                return
         self.select_module(spec.key, source_values={"enrichment_path": str(path)}, parameter_values={
             "species": metrics.get("species", ""),
             "dataset": "乙酰化组" if metrics.get("dataset") == "acetyl" else "蛋白组",
-            "direction": "All" if metrics.get("foreground_file") else "Down" if metrics.get("direction") == "down" else "Up",
+            "direction": selected_direction or ("All" if metrics.get("foreground_file") else "Down" if metrics.get("direction") == "down" else "Up"),
             "background": metrics.get("background_label", "自定义背景" if metrics.get("background") == "custom" else "DAVID 默认背景"),
             "id_type": metrics.get("id_type", "OFFICIAL_GENE_SYMBOL"),
         })

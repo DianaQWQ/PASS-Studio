@@ -70,3 +70,7 @@ run_info.tsv 记录 fdr_source_unit=percent、fdr_output_unit=probability_0_1 �
 此规则仅用于解析在线 SOAP 响应。导入网页 Chart 不再除以 100，也不会自动覆盖或转换旧 CSV；旧任务可重新运行以生成独立的新结果。GO/KEGG 绘图当前按 Benjamini 筛选，与本次 FDR 换算独立。
 
 DAVID模块新增“测试接口连接”：可选跟随系统或仅本次直连，检查DNS、官网HTTPS、WSDL、SOAP及可选邮箱认证，报告可复制/另存，不上传实验列表，不保存邮箱。此测试不改变正式分析的网络设置，也不保证大列表分析全程成功。GO和KEGG绘图的输入区新增“使用本次分析结果”，载入本次DAVID对应Chart并同步物种、方向、背景和编号类型；手动导入继续支持。
+
+## 上下调合并入口与邮箱记忆
+
+默认一次分别运行上下调并输出Up/Down双表，注册邮箱仅在本机自动记忆。详见[上下调一起分析](david-paired.md)。

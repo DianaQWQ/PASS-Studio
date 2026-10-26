@@ -25,6 +25,13 @@ def bind_task(root,task):
     try:yield
     finally:_ACTIVE_TASK.reset(task_token);_ACTIVE_ROOT.reset(root_token)
 
+@contextlib.contextmanager
+def scoped_run_root(root):
+    """Nest module outputs within the current task, preserving its error routing."""
+    token=_ACTIVE_ROOT.set(Path(root).expanduser().resolve())
+    try:yield
+    finally:_ACTIVE_ROOT.reset(token)
+
 def note_output_error(error):
     task=_ACTIVE_TASK.get()
     if task is not None:task.errors.append(error)

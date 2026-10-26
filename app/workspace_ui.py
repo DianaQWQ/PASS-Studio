@@ -178,6 +178,7 @@ class WorkspaceMixin:
             self.import_plans=dict(state.get("import_plans",{}))
             self.maxquant_state=dict(state.get("maxquant",{}))
             self.results.update(restored); self.summary_results.update(summaries)
+            self._close_advanced_results()
             for name in ("graph_panel","preset_panel","david_panel","history_panel","maxquant_panel"):
                 panel=getattr(self,name)
                 if panel is not None and panel.winfo_exists():panel.destroy()

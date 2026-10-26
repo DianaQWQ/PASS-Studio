@@ -28,6 +28,7 @@ from app.preset_ui import PresetPanel
 from app.zoom_preview import ZoomImagePreview
 from app.results_library import ResultsLibrary, native_path
 from app.results_history_ui import ResultsHistoryPanel
+from app.recent_results_ui import RecentResultsPanel
 from app.proteomics import (
     CONFIG_DIR,
     FROZEN,
@@ -111,7 +112,6 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
                         else default_results_root)
         self.results_library = ResultsLibrary(results_root)
         self.results_root_var = tk.StringVar(value=str(self.results_library.root))
-        self._history_imported_roots: set[str] = set()
 
         self.analysis_vars = {
             key: tk.StringVar(value=value)
@@ -167,6 +167,8 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
         self.maxquant_panel: MaxQuantPanel | None = None
         self.maxquant_state = {}
         self.history_panel: ResultsHistoryPanel | None = None
+        self.history_dialog: tk.Toplevel | None = None
+        self.recent_results_panel: RecentResultsPanel | None = None
 
         self._configure_style()
         self._build_shell()
@@ -231,7 +233,6 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
         add_group("绘图与流程")
         add_navigation("gallery", "绘图工作台")
         add_navigation("presets", "预设批处理")
-        add_navigation("history", "结果与历史")
 
         project = tk.Frame(nav, bg=NAV_BG)
         project.pack(fill="x", padx=20, pady=(8, 0))
@@ -324,6 +325,9 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
     def _show_page(self, page: str) -> None:
         if self.running:
             return
+        # Old project files may still reference the retired sidebar page.
+        if page == "history":
+            page = "overview"
         if page == "preparation":
             page = "acetyl" if self.preparation_var.get() == "乙酰化组" else "preprocess"
         if page in {"preprocess", "acetyl"}:
@@ -367,15 +371,6 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
             if self.preset_panel is None or not self.preset_panel.winfo_exists():
                 self.preset_panel = PresetPanel(self.page_body, self)
             self.preset_panel.pack(fill="both", expand=True)
-        elif page == "history":
-            self.title_label.configure(text="结果与历史")
-            self.subtitle_label.configure(text="按项目找回任务，预览图片并打开保存位置")
-            if self.history_panel is None or not self.history_panel.winfo_exists():
-                self.history_panel = ResultsHistoryPanel(self.page_body, self)
-            self.history_panel.pack(fill="both", expand=True)
-            root_key = str(self.results_library.root)
-            self.history_panel.refresh(import_legacy=root_key not in self._history_imported_roots)
-            self._history_imported_roots.add(root_key)
         elif page == "overview":
             self.title_label.configure(text="工作台概览")
             self.subtitle_label.configure(text="本地运行 · 原始材料只读 · 结果可追溯")
@@ -392,33 +387,53 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
             self._build_placeholder("图形绘制")
 
     def _build_overview(self) -> None:
-        box = tk.Frame(self.page_body, bg="white", padx=32, pady=30)
-        box.pack(fill="x")
+        box = tk.Frame(self.page_body, bg="white", padx=20, pady=16)
+        box.pack(fill="x", pady=(0, 12))
         tk.Label(box, text="选择数据，自由组合图形", bg="white", fg=TEXT,
-                 font=("Segoe UI", 17, "bold")).pack(anchor="w")
-        tk.Label(
-            box, text="数据预处理 → 选择数据集 → 勾选火山图、PCA 等图形 → 运行与预览",
-            bg="white", fg=MUTED, font=("Segoe UI", 11)
-        ).pack(anchor="w", pady=(9, 22))
-        ttk.Button(box, text="选择数据预处理方式",
-                   command=lambda: self._show_page("preparation")).pack(anchor="w")
-        ttk.Button(box, text="进入绘图工作台",
-                   command=lambda: self._show_page("gallery")).pack(anchor="w", pady=(9, 0))
-        ttk.Button(box, text="进入 DAVID 富集分析",
-                   command=lambda: self._show_page("david")).pack(anchor="w", pady=(9, 0))
-        for title, body in [
-            ("已接入 · 蛋白组预处理", "输入校验、中心化、差异分析与独立运行记录"),
-            ("已接入 · 乙酰化组预处理", "合并乙酰化位点，按蛋白组丰度矫正并生成差异结果"),
-            ("已接入 · DAVID 富集分析", "从差异结果准备基因列表，选择物种并获取 GO / KEGG 结果"),
-            ("已接入 · 绘图工作台", "数据和图形独立选择，支持同时生成多张图与切换预览"),
-            ("已接入 · 预设批处理", "保存模块组合与参数，为多组数据顺序运行并汇总结果"),
-        ]:
-            card = tk.Frame(self.page_body, bg="white", padx=28, pady=18)
-            card.pack(fill="x", pady=(14, 0))
-            tk.Label(card, text=title, bg="white", fg=TEXT,
-                     font=("Segoe UI", 12, "bold")).pack(anchor="w")
-            tk.Label(card, text=body, bg="white", fg=MUTED,
-                     font=("Segoe UI", 10)).pack(anchor="w", pady=(5, 0))
+                 font=("Segoe UI", 15, "bold")).pack(anchor="w")
+        tk.Label(box, text="原始结果整理 → 数据预处理 → DAVID 分析 / 绘图；也可用预设批量运行。",
+                 bg="white", fg=MUTED, font=("Segoe UI", 10)).pack(anchor="w", pady=(5, 10))
+        actions = ttk.Frame(box)
+        actions.pack(fill="x")
+        for label, page in (("原始结果整理", "maxquant"), ("数据预处理", "preparation"),
+                            ("绘图工作台", "gallery"), ("DAVID 分析", "david")):
+            ttk.Button(actions, text=label, command=lambda target=page: self._show_page(target)).pack(
+                side="left", padx=(0, 7))
+        self.recent_results_panel = RecentResultsPanel(self.page_body, self)
+        self.recent_results_panel.pack(fill="both", expand=True)
+
+    def _refresh_results_views(self) -> None:
+        for panel in (self.recent_results_panel, self.history_panel):
+            if panel is not None and panel.winfo_exists():
+                panel.refresh()
+
+    def _close_advanced_results(self) -> None:
+        if self.history_dialog is not None and self.history_dialog.winfo_exists():
+            self.history_dialog.destroy()
+        self.history_dialog = None
+        self.history_panel = None
+        self._refresh_results_views()
+
+    def show_advanced_results(self, selected_id: str | None = None):
+        """Low-frequency search and migration tools; never auto-import old runs."""
+        if self.history_dialog is None or not self.history_dialog.winfo_exists():
+            dialog = tk.Toplevel(self)
+            self.history_dialog = dialog
+            dialog.title("高级结果管理")
+            dialog.geometry("1060x760")
+            dialog.minsize(980, 660)
+            dialog.protocol("WM_DELETE_WINDOW", self._close_advanced_results)
+            self.history_panel = ResultsHistoryPanel(dialog, self)
+            self.history_panel.pack(fill="both", expand=True, padx=12, pady=12)
+        self.history_dialog.deiconify()
+        self.history_dialog.lift()
+        panel = self.history_panel
+        panel.refresh()
+        if selected_id and selected_id in panel.entries:
+            panel.task_tree.selection_set(selected_id)
+            panel.task_tree.focus(selected_id)
+            panel._select_task()
+        return panel
 
     def _build_placeholder(self, title: str) -> None:
         box = tk.Frame(self.page_body, bg="white", padx=36, pady=32)
@@ -1007,8 +1022,7 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
         self.active_project_name = None
         self.workspace_notice_var.set(f"当前项目：{name}")
         self._set_project_controls(False)
-        if self.history_panel is not None and self.history_panel.winfo_exists():
-            self.history_panel.refresh()
+        self._refresh_results_views()
         return True
 
     def choose_results_root(self) -> bool:
@@ -1032,8 +1046,7 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
         self.results_library = library
         self.results_root_var.set(str(library.root))
         self.workspace_notice_var.set("保存位置已更改，用于后续任务。")
-        if self.history_panel is not None and self.history_panel.winfo_exists():
-            self.history_panel.refresh()
+        self._refresh_results_views()
         return True
 
     def record_result(self, result: RunResult, *, dataset: str, title: str,
@@ -1062,8 +1075,7 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
             return None
         self.workspace_notice_var.set(f"已保存到项目：{project_name}")
         self.autosave_project()
-        if self.history_panel is not None and self.history_panel.winfo_exists():
-            self.history_panel.refresh()
+        self._refresh_results_views()
         return entry
 
     def _open_current_project_results(self) -> None:
@@ -1072,7 +1084,7 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
         if folder.is_dir():
             self._open_raw_path(folder)
         else:
-            self._show_page("history")
+            self._show_page("overview")
 
     def _open_path(self, path: Path) -> None:
         path = native_path(path)

@@ -20,7 +20,7 @@ class DavidBackgroundUITests(unittest.TestCase):
         state=self.app.capture_workspace();self.assertNotIn('ephemeral@example.invalid',json.dumps(state))
         self.app.apply_workspace(state);self.app.update()
         for key,value in fields.items():self.assertEqual(getattr(self.app.david_panel,key+'_var').get(),value)
-        self.assertEqual(self.app.david_panel.email_var.get(),'')
+        self.assertEqual(self.app.david_panel.email_var.get(),'ephemeral@example.invalid')
     def test_batch_preset_roundtrip_background_files_and_id_type(self):
         self.app._show_page('presets');panel=self.app.preset_panel
         panel.stage_vars['david_enrichment'].set(True)

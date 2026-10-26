@@ -143,14 +143,22 @@ class ResultsHistoryPanel(ttk.Frame):
         self.app.choose_results_root()
 
     def import_legacy(self) -> None:
+        if self.app.running:
+            self.message_var.set("任务运行中，完成后可导入旧记录。")
+            return
         self.refresh(import_legacy=True)
+        self.app._refresh_results_views()
 
     def choose_legacy_root(self) -> None:
+        if self.app.running:
+            self.message_var.set("任务运行中，完成后可导入旧记录。")
+            return
         folder = filedialog.askdirectory(
             title="选择以前版本的 runs 文件夹", initialdir=str(self.app.runs_dir.parent), parent=self,
         )
         if folder:
             self.refresh(import_legacy=True, legacy_root=Path(folder))
+            self.app._refresh_results_views()
 
     def refresh(self, *, import_legacy: bool = False, legacy_root: Path | None = None) -> None:
         self.library_path_var.set(str(self.app.results_library.root))

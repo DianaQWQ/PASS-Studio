@@ -1,7 +1,7 @@
 """Prepare differential gene lists and query DAVID's stateful Web Service.
 
 Every invocation creates a new run directory.  Source workbooks are read only;
-the user's registered email is used for authentication and is never persisted.
+the registered email is used for authentication and never stored in analysis outputs.
 """
 
 from __future__ import annotations
@@ -379,6 +379,12 @@ def run_david_analysis(
         raise PipelineError("背景选择或 LOC 策略无效。")
     if background_mode == "file" and not background_file.strip():
         raise PipelineError("请选择自定义背景文件。")
+    if direction.strip().lower() == "both":
+        from app.david_pair import run_david_pair
+        return run_david_pair(source_dir, dataset, species, email, ease_threshold=ease_threshold,
+            min_count=min_count, cancel_event=cancel_event, prepare_only=prepare_only, id_type=id_type,
+            background_mode=background_mode, background_file=background_file,
+            foreground_file=foreground_file, loc_policy=loc_policy)
     _cancelled(cancel_event)
     selection = select_table(source_dir, dataset, direction, id_type, background=bool(foreground_file), loc_policy=loc_policy, cancel_event=cancel_event)
     universe = selection if foreground_file else None

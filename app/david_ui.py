@@ -13,6 +13,7 @@ from tkinter import filedialog, messagebox, scrolledtext, ttk
 from typing import TYPE_CHECKING, Callable
 
 from app.david_analysis import run_david_analysis
+from app.david_email_settings import email_variable
 from app.david_inputs import BACKGROUND_CHOICES, LOC_CHOICES
 from app.proteomics import PipelineError, RUNS_DIR, RunResult
 
@@ -23,7 +24,7 @@ if TYPE_CHECKING:
 Runner = Callable[..., RunResult]
 REGISTER_URL = "https://davidbioinformatics.nih.gov/webservice/register.htm"
 DATASETS = {"蛋白组": "protein", "乙酰化组": "acetyl"}
-DIRECTIONS = {"上调": "up", "下调": "down"}
+DIRECTIONS = {"上下调一起": "both", "上调": "up", "下调": "down"}
 ID_CHOICES = {"RefSeq Protein（自动去版本号）": "REFSEQ_PROTEIN", "Official Gene Symbol": "OFFICIAL_GENE_SYMBOL", "NCBI GeneID": "ENTREZ_GENE_ID"}
 COMMON_SPECIES = (
     "Siniperca chuatsi", "Danio rerio", "Homo sapiens", "Mus musculus", "Rattus norvegicus",
@@ -40,10 +41,10 @@ class DavidPanel(tk.Frame):
         self.app = app
         self.runner = runner
         self.dataset_var = tk.StringVar(master=app, value="蛋白组")
-        self.direction_var = tk.StringVar(master=app, value="上调")
+        self.direction_var = tk.StringVar(master=app, value="上下调一起")
         self.source_var = tk.StringVar(master=app, value=app.preprocess_dir_var.get())
         self.species_var = tk.StringVar(master=app)
-        self.email_var = tk.StringVar(master=app)
+        self.email_var = email_variable(app)
         self.ease_var = tk.StringVar(master=app, value="1.0")
         self.count_var = tk.StringVar(master=app, value="2")
         self.id_type_var = tk.StringVar(master=app, value="RefSeq Protein（自动去版本号）")
@@ -123,7 +124,7 @@ class DavidPanel(tk.Frame):
         self.current_button.grid(row=0, column=2, padx=(6, 0))
         ttk.Label(
             source_box,
-            text="从上调或下调表提取编号；NCBI GeneID 仅兼容已有核验历史结果。",
+            text="默认一次分别分析上调和下调，输出Up/Down双表；NCBI GeneID兼容已有核验结果。",
             foreground="#63758d", wraplength=410,
         ).grid(row=3, column=0, sticky="w", pady=(9, 0))
 
@@ -148,7 +149,7 @@ class DavidPanel(tk.Frame):
         self.email_entry = ttk.Entry(david_box, textvariable=self.email_var)
         self.email_entry.grid(row=2, column=1, sticky="ew", pady=5)
         ttk.Label(
-            david_box, text="仅在线提交时需要；此页面不会保存邮箱到设置文件。",
+            david_box, text="自动记住本机邮箱，重启后填入；可修改，不写入项目或分析结果。",
             foreground="#63758d", wraplength=410,
         ).grid(row=3, column=0, columnspan=2, sticky="w", pady=(0, 7))
         ttk.Label(david_box, text="EASE 上限").grid(
@@ -336,6 +337,12 @@ class DavidPanel(tk.Frame):
         if background_mode == "file" and not background_file:
             messagebox.showerror("缺少背景", "请选择自定义背景文件。", parent=self.app)
             return
+        if direction == "both" and foreground_file:
+            messagebox.showerror("自定义前景未区分方向", "自定义前景列表请选择单独上调/下调模式；上下调一起模式使用前处理结果的两份差异列表。", parent=self.app)
+            return
+        self.result = None
+        for container in (self.file_actions, self.graph_actions):
+            for child in container.winfo_children(): child.destroy()
         self.app.running = True
         capture = getattr(self.app, "capture_project", None)
         self._history_project = capture() if callable(capture) else None
@@ -424,7 +431,7 @@ class DavidPanel(tk.Frame):
                 try:
                     record(payload, dataset=payload.metrics.get("dataset", "other"),
                            title="DAVID 基因列表" if mode == "prepare" else "DAVID 富集分析",
-                           label="DAVID 结果", project=getattr(self, "_history_project", None),
+                           label="DAVID 结果", status=payload.metrics.get("status", "complete"), project=getattr(self, "_history_project", None),
                            task_key=f"david:{payload.run_dir}")
                 except Exception:
                     pass  # Archiving must not discard a completed analysis.
@@ -445,19 +452,31 @@ class DavidPanel(tk.Frame):
             self.status_var.set("基因列表已准备完成；填写注册邮箱后可在线获取 GO / KEGG。")
         else:
             self.status_var.set(f"DAVID 分析完成：{result.run_dir.name}")
+        if result.metrics.get("status") != "complete":
+            self.status_var.set("上下调任务" + {"partial":"部分完成", "failed":"未完成", "cancelled":"已取消"}.get(result.metrics.get("status"), "未完成") + "，请查看各方向状态。")
         self._set_log(result.log + f"\n结果目录：{result.run_dir}\n")
         for container in (self.file_actions, self.graph_actions):
             for child in container.winfo_children():
                 child.destroy()
-        ttk.Button(
-            self.file_actions, text="打开结果目录",
-            command=lambda path=result.run_dir: self.app._open_path(path),
-        ).pack(side="left", padx=(0, 7), pady=3)
-        for label, path in result.files.items():
-            ttk.Button(
-                self.file_actions, text=label,
-                command=lambda output=path: self.app._open_path(output),
-            ).pack(side="left", padx=(0, 7), pady=3)
+        entries = [("打开结果目录", result.run_dir)] + [
+            (label, path) for label, path in result.files.items()
+            if not (result.metrics.get("direction") == "both" and label in {"GO Chart", "KEGG Chart"})]
+        for index, (label, path) in enumerate(entries):
+            button = ttk.Button(self.file_actions, text=label,
+                                command=lambda output=path: self.app._open_path(output))
+            if result.metrics.get("direction") == "both":
+                button.grid(row=index // 2, column=index % 2, padx=(0, 7), pady=3, sticky="w")
+            else:
+                button.pack(side="left", padx=(0, 7), pady=3)
+        if result.metrics.get("direction") == "both":
+            for row, direction in enumerate(("up", "down")):
+                for col, (key, label, title) in enumerate((("go_bubble", "GO Chart", "GO"), ("kegg_bubble", "KEGG Chart", "KEGG"))):
+                    kind = "go" if key == "go_bubble" else "kegg"
+                    path = result.files.get(label)
+                    if result.metrics.get(direction + "_status") == "complete" and int(result.metrics.get(direction + "_" + kind + "_terms", "0")) > 0 and path and path.is_file():
+                        ttk.Button(self.graph_actions, text=("上调" if direction == "up" else "下调") + " · " + title,
+                                   command=lambda module=key, output=path, fold=direction: self._open_graph(module, output, fold)).grid(row=row, column=col, padx=4, pady=3, sticky="w")
+            return
         for key, label, button_text in (
             ("go_bubble", "GO Chart", "绘制 GO 图"),
             ("kegg_bubble", "KEGG Chart", "绘制 KEGG 图"),
@@ -473,7 +492,7 @@ class DavidPanel(tk.Frame):
                     command=lambda module=key, output=path: self._open_graph(module, output),
                 ).pack(side="left", padx=(0, 8), pady=3)
 
-    def _open_graph(self, module_key: str, source: Path) -> None:
+    def _open_graph(self, module_key: str, source: Path, selected_direction: str = "") -> None:
         if not source.is_file():
             messagebox.showerror(
                 "结果文件不存在", f"找不到结果文件：{source}", parent=self.app,
@@ -484,7 +503,7 @@ class DavidPanel(tk.Frame):
         if panel is not None:
             metrics = self.result.metrics if self.result is not None else {}
             dataset = "乙酰化组" if metrics.get("dataset") == "acetyl" else "蛋白组"
-            direction = "All" if metrics.get("foreground_file") else "Down" if metrics.get("direction") == "down" else "Up"
+            direction = selected_direction.title() if selected_direction else "All" if metrics.get("foreground_file") else "Down" if metrics.get("direction") == "down" else "Up"
             panel.select_module(
                 module_key, source_values={"enrichment_path": str(source)},
                 parameter_values={

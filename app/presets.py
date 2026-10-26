@@ -185,7 +185,7 @@ def _run_david_stage(context: _StageContext) -> RunResult:
         min_count = int(settings["min_count"])
     except ValueError as exc:
         raise PipelineError("DAVID EASE 阈值和最小基因数须填写数字。") from exc
-    return run_david_analysis(
+    result = run_david_analysis(
         context.inputs[source_key], settings["dataset"], settings["direction"],
         settings["species"], context.david_email,
         ease_threshold=ease_threshold, min_count=min_count,
@@ -193,8 +193,9 @@ def _run_david_stage(context: _StageContext) -> RunResult:
         **({key: settings[key] for key in ("background_mode", "background_file", "foreground_file", "loc_policy") if settings[key] != DAVID_DEFAULTS[key]}),
         **({"id_type": settings["id_type"]} if settings["id_type"] != "OFFICIAL_GENE_SYMBOL" else {}),
     )
-
-
+    if result.metrics.get("status") != "complete":
+        raise PipelineError("DAVID上下调任务未全部完成：" + str(result.run_dir), result.log)
+    return result
 
 
 # Registration order controls execution order.  A future module only needs a
@@ -243,6 +244,9 @@ def _run_catalog_graph(context: _StageContext, key: str) -> RunResult:
     enrichment_path = context.inputs.get("enrichment_path", "")
     settings = context.preset.graph_settings.get(key, {}).copy()
     if key in {"go_bubble", "kegg_bubble"} and "david_enrichment" in context.preset.stages:
+        if david_result is not None and david_result.metrics.get("direction") == "both":
+            from app.david_pair import run_paired_graph
+            return run_paired_graph(key, david_result, settings, context.cancel_event)
         path_key = "go_enrichment_path" if key == "go_bubble" else "kegg_enrichment_path"
         enrichment_path = context.inputs.get(path_key, "")
         if david_result is not None:
@@ -424,8 +428,8 @@ def _validate_preset(
             raise PipelineError("DAVID 编号类型无效。")
         if david_settings["dataset"] not in {"protein", "acetyl"}:
             raise PipelineError("DAVID 数据类型须为蛋白组或乙酰化组。")
-        if david_settings["direction"] not in {"up", "down"}:
-            raise PipelineError("DAVID 差异方向须为上调或下调。")
+        if david_settings["direction"] not in {"up", "down", "both"}:
+            raise PipelineError("DAVID 差异方向须为上下调一起、上调或下调。")
         if not david_settings["species"]:
             raise PipelineError("请选择本次 DAVID 分析物种。")
         try:

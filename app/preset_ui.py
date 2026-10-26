@@ -29,6 +29,7 @@ from app.presets import (
     STAGES,
 )
 from app.david_analysis import SPECIES_TAXIDS
+from app.david_email_settings import email_variable
 from app.david_inputs import BACKGROUND_CHOICES, LOC_CHOICES
 from app.data_workflow import (
     chart_catalog,
@@ -58,7 +59,7 @@ STAGE_LABELS = {key: spec.label for key, spec in STAGES.items()}
 STAGE_ORDER = tuple(STAGES)
 GRAPH_SPECS = {spec.key: spec for spec in graph_catalog()}
 DAVID_DATASETS = {"蛋白组": "protein", "乙酰化组": "acetyl"}
-DAVID_DIRECTIONS = {"上调": "up", "下调": "down"}
+DAVID_DIRECTIONS = {"上下调一起": "both", "上调": "up", "下调": "down"}
 DAVID_IDS = {"RefSeq Protein（自动去版本号）": "REFSEQ_PROTEIN", "Official Gene Symbol": "OFFICIAL_GENE_SYMBOL", "NCBI GeneID": "ENTREZ_GENE_ID"}
 FIELD_LABELS = {
     "preparation_source": "原始结果位置",
@@ -106,11 +107,11 @@ class PresetPanel(tk.Frame):
             key: tk.StringVar(
                 master=app,
                 value="蛋白组" if key == "dataset" else
-                      "上调" if key == "direction" else "RefSeq Protein（自动去版本号）" if key == "id_type" else "当前数据全部可比较结果" if key == "background_mode" else "保留 LOC" if key == "loc_policy" else value,
+                      "上下调一起" if key == "direction" else "RefSeq Protein（自动去版本号）" if key == "id_type" else "当前数据全部可比较结果" if key == "background_mode" else "保留 LOC" if key == "loc_policy" else value,
             )
             for key, value in DAVID_DEFAULTS.items()
         }
-        self.david_email_var = tk.StringVar(master=app)
+        self.david_email_var = email_variable(app)
         self.info_var = tk.StringVar(master=app)
         self.count_var = tk.StringVar(master=app, value="共 0 组")
         self.status_var = tk.StringVar(master=app, value="等待添加数据")
@@ -185,13 +186,13 @@ class PresetPanel(tk.Frame):
         ttk.Entry(david_box, textvariable=self.david_vars["min_count"], width=12).grid(
             row=2, column=3, sticky="w", pady=(5, 0))
         ttk.Label(david_box, text="注册邮箱").grid(row=2, column=4, sticky="w", pady=(5, 0))
-        ttk.Entry(david_box, textvariable=self.david_email_var, show="*", width=25).grid(
+        ttk.Entry(david_box, textvariable=self.david_email_var, width=25).grid(
             row=2, column=5, sticky="ew", pady=(5, 0))
         ttk.Label(david_box, text="编号类型").grid(row=3, column=0, sticky="w", pady=(5, 0))
         ttk.Combobox(david_box, textvariable=self.david_vars["id_type"], values=tuple(DAVID_IDS),
                      state="readonly", width=22).grid(row=3, column=1, columnspan=3, sticky="w", pady=(5, 0))
         ttk.Label(
-            david_box, text="邮箱仅用于本次联网运行，不写入预设、批次清单或结果记录。",
+            david_box, text="邮箱自动保存在本机并与DAVID页面共用，不写入预设、项目包或结果记录。",
             foreground="#63758d",
         ).grid(row=4, column=0, columnspan=6, sticky="w", pady=(5, 0))
 
@@ -976,7 +977,6 @@ class PresetPanel(tk.Frame):
                 return
         warnings = self._row_warnings(preset)
         items = tuple(BatchItem(**self.rows[iid]) for iid in row_ids)
-        self.david_email_var.set("")
         self._run_project = _project_snapshot(self.app)
         self._run_preset = preset
         self.batch_entry = None

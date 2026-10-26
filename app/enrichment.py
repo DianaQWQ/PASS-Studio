@@ -55,14 +55,20 @@ def _files(source: str | Path) -> list[Path]:
     return candidates
 
 
-def _tables(path: Path):
+def _tables(path: Path, direction: str | None = None):
     if path.suffix.lower() == ".xlsx":
         try:
             book = load_workbook(path, read_only=True, data_only=True)
         except Exception as exc:
             raise PipelineError(f"无法读取 Excel：{path.name}：{exc}") from exc
         try:
+            paired = {sheet.title.casefold() for sheet in book.worksheets}.issuperset({"up", "down"})
+            wanted = (direction or "").casefold()
+            if paired and wanted not in {"up", "down"}:
+                raise PipelineError("上下调双表请分别选择 Up 或 Down 出图；不能合并两次富集统计。")
             for sheet in book:
+                if paired and sheet.title.casefold() != wanted:
+                    continue
                 rows = sheet.iter_rows(values_only=True)
                 # Only DAVID Chart tables need a full scan. Workbooks may also
                 # contain large quantification/detail sheets unrelated to GO.
@@ -145,7 +151,7 @@ def read_david(source: str | Path, kind: str, *, dataset: str, direction: str,
     for path in files:
         if cancel_event is not None and cancel_event.is_set():
             raise PipelineError("DAVID 导入已取消。")
-        for sheet, rows in _tables(path):
+        for sheet, rows in _tables(path, direction):
             match = _header(rows)
             if match is None:
                 continue

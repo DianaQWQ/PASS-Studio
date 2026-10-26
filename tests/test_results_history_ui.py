@@ -63,7 +63,7 @@ class ResultsHistoryUITests(unittest.TestCase):
         self.assertFalse((self.root / "runs").exists())
         self.assertFalse((self.root / "项目结果").exists())
         self.assertFalse((self.root / "workspace-settings.json").exists())
-        self.assertIn("history", app.nav_buttons)
+        self.assertNotIn("history", app.nav_buttons)
 
     def test_deep_library_image_remains_previewable(self):
         app = self._app()
@@ -73,7 +73,7 @@ class ResultsHistoryUITests(unittest.TestCase):
         entry = app.record_result(self._result("deep-source"), dataset="protein", title="深层路径成果")
         self.assertIsNotNone(entry)
         self.assertGreater(len(entry["images"][0]), 260)
-        app._show_page("history")
+        app.show_advanced_results()
         app.update()
         self.assertEqual(app.history_panel.selected_entry["id"], entry["id"])
         self.assertIsNotNone(app.history_panel.preview.image_path)
@@ -83,8 +83,9 @@ class ResultsHistoryUITests(unittest.TestCase):
         app = self._app()
         result = self._result("old-pca")
         original = result.files["PNG"].read_bytes()
-        app._show_page("history")
+        app.show_advanced_results()
         panel = app.history_panel
+        panel.import_legacy()
         self.assertTrue(panel.selected_entry["legacy"])
         panel.organize_legacy()
         archived = panel.selected_entry
@@ -126,7 +127,7 @@ class ResultsHistoryUITests(unittest.TestCase):
         reopened = self._app()
         self.assertEqual(reopened.project_name_var.get(), "课题 A")
         self.assertEqual(reopened.results_library.root, custom_root)
-        reopened._show_page("history")
+        reopened.show_advanced_results()
         panel = reopened.history_panel
         self.assertEqual(len(panel.task_tree.get_children()), 1)
         self.assertEqual(panel.selected_entry["id"], entry["id"])
@@ -140,7 +141,7 @@ class ResultsHistoryUITests(unittest.TestCase):
         app.destroy()
         reopened = self._app()
         self.assertEqual(reopened.project_name_var.get(), "直接运行的课题")
-        reopened._show_page("history")
+        reopened.show_advanced_results()
         self.assertEqual(reopened.history_panel.selected_entry["id"], entry["id"])
 
     def test_history_filters_preview_and_missing_image_message(self):
@@ -149,7 +150,7 @@ class ResultsHistoryUITests(unittest.TestCase):
         first = app.record_result(self._result("one"), dataset="protein", title="火山图")
         app.record_result(self._result("two", "acetyl"), dataset="acetyl", title="PCA")
         app.record_result(self._result("three"), dataset="protein", title="其他项目", project="B")
-        app._show_page("history")
+        app.show_advanced_results()
         panel = app.history_panel
         self.assertEqual(len(panel.task_tree.get_children()), 2)
         panel.query_var.set("火山图")
@@ -203,7 +204,7 @@ class ResultsHistoryUITests(unittest.TestCase):
         with patch.object(app, "_open_raw_path") as opener:
             app._open_path(result.run_dir)
             opener.assert_called_once_with(Path(entry["image_folder"]))
-        app._show_page("history")
+        app.show_advanced_results()
         panel = app.history_panel
         with patch.object(app, "_open_raw_path") as opener:
             panel._open_source()
@@ -213,9 +214,10 @@ class ResultsHistoryUITests(unittest.TestCase):
         result = self._result("old-run")
         original = {path.name: path.read_bytes() for path in result.run_dir.iterdir()}
         app = self._app()
-        app._show_page("history")
+        app.show_advanced_results()
         # Legacy records can use their own historical project label.
         panel = app.history_panel
+        panel.import_legacy()
         self.assertFalse(panel.current_project_only.get())
         entries = list(panel.entries.values())
         self.assertEqual(len(entries), 1)
@@ -265,7 +267,7 @@ class ResultsHistoryUITests(unittest.TestCase):
         result = self._result("previous-version")
         app = self._app()
         app.runs_dir = self.root / "new-version" / "runs"
-        app._show_page("history")
+        app.show_advanced_results()
         panel = app.history_panel
         self.assertEqual(len(panel.entries), 0)
         with patch.object(history.filedialog, "askdirectory", return_value=str(result.run_dir.parent)):
@@ -279,7 +281,7 @@ class ResultsHistoryUITests(unittest.TestCase):
         app = self._app()
         old = app.record_result(self._result("old-location"), dataset="protein", title="旧图")
         original = native_path(old["images"][0]).read_bytes()
-        app._show_page("history")
+        app.show_advanced_results()
         panel = app.history_panel
         app._show_page("gallery")
         selected = self.root / "自定义成果"
@@ -296,7 +298,7 @@ class ResultsHistoryUITests(unittest.TestCase):
         app.destroy()
         reopened = self._app()
         self.assertEqual(reopened.results_root_var.get(), str(selected))
-        reopened._show_page("history")
+        reopened.show_advanced_results()
         self.assertEqual(reopened.history_panel.selected_entry["id"], entry["id"])
 
     def test_location_cancel_busy_and_preference_failure_preserve_current_root(self):
