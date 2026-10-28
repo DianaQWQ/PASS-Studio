@@ -186,14 +186,16 @@ def run_preprocess(
             expected_stage="preprocess",
         )
     from app.input_import import attach_input_provenance
-    return attach_quality(attach_input_provenance(result, str(source)), report, "preprocess")
+    from app.analysis_data import publish
+    return publish(attach_quality(attach_input_provenance(result, str(source)), report, "preprocess"), "protein")
 
 
 def load_preprocess_result(path: str | Path) -> RunResult:
     """Load a completed preprocessing result, including from another installation."""
-    return _verified_result(
+    from app.analysis_data import validate
+    return validate(_verified_result(
         path, PREPROCESS_FILES, require_runs=False, expected_stage="preprocess"
-    )
+    ), "protein")
 
 
 def run_volcano(
@@ -239,7 +241,8 @@ def _run_cli(
         raise PipelineError("本次分析已取消。")
     command = [str(executable), "--vanilla", str(script), *options,
                "--runs-dir", str(RUNS_DIR)]
-    child_env = os.environ.copy()
+    from app.paper_style import r_environment
+    child_env = r_environment(os.environ)
     for key in ("LC_ALL", "LC_COLLATE", "LC_CTYPE", "LC_MONETARY", "LC_TIME"):
         if child_env.get(key) == "C.UTF-8":
             child_env.pop(key)
@@ -355,7 +358,8 @@ def run_proteomics(
             "--runs-dir",
             str(RUNS_DIR),
         ]
-        child_env = os.environ.copy()
+        from app.paper_style import r_environment
+        child_env = r_environment(os.environ)
         for key in ("LC_ALL", "LC_COLLATE", "LC_CTYPE", "LC_MONETARY", "LC_TIME"):
             if child_env.get(key) == "C.UTF-8":
                 child_env.pop(key)

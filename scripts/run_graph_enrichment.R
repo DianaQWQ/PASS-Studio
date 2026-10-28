@@ -10,6 +10,7 @@ project_dir <- normalizePath(file.path(dirname(script_file), ".."),
                              winslash = "/", mustWork = TRUE)
 project_lib <- file.path(project_dir, ".Rlib")
 if (dir.exists(project_lib)) .libPaths(c(project_lib, .libPaths()))
+source(file.path(project_dir,"R","paper_style.R"), encoding="UTF-8")
 source(file.path(project_dir, "R", "graph_enrichment.R"), encoding = "UTF-8")
 
 main <- function() {

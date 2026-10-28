@@ -117,10 +117,10 @@ make_protein_volcano <- function(result, analysis, preset) {
 }
 
 save_protein_volcano <- function(plot, preset, run_dir) {
-  for (extension in c("pdf", "png")) {
+  for (extension in c("pdf", "png", "svg")) {
     path <- file.path(run_dir, paste0("protein_volcano.", extension))
     if (file.exists(path)) stop("Refusing to overwrite plot: ", path)
-    ggplot2::ggsave(filename = path, plot = plot,
+    paper_save(filename = path, plot = plot,
                     width = preset$width_in, height = preset$height_in,
                     units = "in", dpi = preset$dpi)
   }

@@ -56,3 +56,10 @@ config_font_size <- function(values, default = 11) {
   config_number(values, "font_size", lower = 6, upper = 36,
                 inclusive_lower = TRUE)
 }
+
+# Shared presentation helpers are loaded beside this config, including tests.
+local({
+  origin <- tryCatch(sys.frame(1)$ofile, error=function(e) NULL)
+  helper <- if (!is.null(origin)) file.path(dirname(origin),'paper_style.R') else file.path(getwd(),'R','paper_style.R')
+  if (file.exists(helper)) sys.source(helper,envir=.GlobalEnv)
+})

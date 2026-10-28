@@ -75,10 +75,11 @@ main <- function() {
                    na = "N/A", fileEncoding = "UTF-8")
   pdf_file <- file.path(run_dir, "site_volcano.pdf")
   png_file <- file.path(run_dir, "site_volcano.png")
-  ggplot2::ggsave(pdf_file, graph$plot, width = settings$width_in,
+  paper_save(pdf_file, graph$plot, width = settings$width_in,
                   height = settings$height_in, units = "in")
-  ggplot2::ggsave(png_file, graph$plot, width = settings$width_in,
+  paper_save(png_file, graph$plot, width = settings$width_in,
                   height = settings$height_in, units = "in", dpi = settings$dpi)
+  paper_save(file.path(run_dir,"site_volcano.svg"), graph$plot, width=settings$width_in, height=settings$height_in, units="in")
   assert_module_hashes(tracked, hashes, "Site volcano source/config/code")
   outputs <- c(file.path(run_dir, "plot.csv"), plot_csv, pdf_file, png_file)
   output_hashes <- unname(tools::md5sum(outputs))

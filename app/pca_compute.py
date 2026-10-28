@@ -176,8 +176,8 @@ def compute_pca_scores(
         if source.metrics.get("module") != "preprocess":
             raise PipelineError("请选择蛋白组预处理结果。")
         columns, samples, groups, case, control = _protein_columns(source)
-        workbook = source_dir / "pro_centered.xlsx"
-        sheet = "Normalized_FC_Pval"
+        from app.analysis_data import table_for
+        workbook, sheet = table_for(source, dataset, "matrix")
         expected_hash = source.metrics.get("pro_centered_md5", "")
         identifier = "Protein accession"
         needed = ([identifier, "Gene name"] + columns +
@@ -192,8 +192,8 @@ def compute_pca_scores(
         plot_columns = ["Corrected_" + sample for sample in samples]
         groups = ["SCRaV"] * 3 + ["Con"] * 3
         case, control = "SCRaV", "Con"
-        workbook = source_dir / "ace_pro_merged.xlsx"
-        sheet = "All_Filtered"
+        from app.analysis_data import table_for
+        workbook, sheet = table_for(source, dataset, "matrix")
         expected_hash = source.metrics.get("workbook_md5", "")
         identifier = "ACE protein accession"
         needed = ([identifier, "Gene name"] + columns + plot_columns +

@@ -342,6 +342,8 @@ class PresetPanel(tk.Frame):
             run_box, text="一键批量运行", style="Run.TButton", command=self._start
         )
         self.run_button.grid(row=0, column=0, sticky="w")
+        self.resume_button = ttk.Button(run_box, text="继续未完成批次…", command=self._resume)
+        self.resume_button.grid(row=4, column=0, columnspan=4, sticky="w", pady=(8, 0))
         self.cancel_button = ttk.Button(
             run_box, text="取消", command=self.request_cancel, state="disabled"
         )
@@ -670,6 +672,9 @@ class PresetPanel(tk.Frame):
             for child in fields.winfo_children():
                 child.destroy()
             variables = {}
+            from app.paper_style import KEYS
+            from app.paper_style_ui import style_button
+            visible_row=0
             for index, parameter in enumerate(GRAPH_SPECS[key].parameters):
                 previous = (
                     self.app.plot_vars.get(parameter.key) if key == "volcano" else
@@ -680,10 +685,14 @@ class PresetPanel(tk.Frame):
                 value = draft.get(key, {}).get(parameter.key, fallback)
                 variable = tk.StringVar(master=dialog, value=value)
                 variables[parameter.key] = variable
+                if parameter.key in KEYS: continue
+                index=visible_row; visible_row+=1
                 ttk.Label(fields, text=parameter.label).grid(
                     row=index, column=0, sticky="w", padx=(0, 8), pady=5)
                 ttk.Entry(fields, textvariable=variable).grid(
                     row=index, column=1, sticky="ew", pady=5)
+
+            if any(key in KEYS for key in variables): style_button(fields,variables,row=visible_row)
 
         def switch(_event: object = None) -> None:
             save_active()
@@ -699,6 +708,12 @@ class PresetPanel(tk.Frame):
             self.graph_settings = draft
             dialog.destroy()
 
+        def apply_all_styles():
+            from app.paper_style import KEYS
+            save_active()
+            shared={key:value for key,value in draft[active].items() if key in KEYS or key in ("font_size","dpi")}
+            for key in selected: draft.setdefault(key,{}).update(shared)
+        ttk.Button(buttons,text="样式应用到所选图形",command=apply_all_styles).pack(side="left",padx=(0,8))
         ttk.Button(buttons, text="取消", command=dialog.destroy).pack(side="right")
         ttk.Button(buttons, text="保存参数", command=accept).pack(side="right",
                                                              padx=(0, 8))
@@ -950,7 +965,26 @@ class PresetPanel(tk.Frame):
                                          for key in missing))
         return warnings
 
-    def _start(self) -> None:
+    def _resume(self) -> None:
+        if self.app.running: return
+        selected = filedialog.askopenfilename(parent=self.app, title="选择批处理续跑记录", filetypes=(("续跑记录", "resume.json"),))
+        if not selected: return
+        try:
+            from app.resume_store import read_checkpoint
+            config = read_checkpoint(selected, "batch")["config"]
+            preset = WorkflowPreset(**{**config["preset"], "stages": tuple(config["preset"]["stages"])})
+            self.presets[preset.name] = preset
+            self.preset_var.set(preset.name)
+            self._select_preset()
+            for iid in self.table.get_children(): self.table.delete(iid)
+            self.rows.clear()
+            for row in config["items"]:
+                self._append_row(row)
+        except Exception as exc:
+            messagebox.showerror("无法续跑", str(exc), parent=self.app); return
+        self._start(selected, preset)
+
+    def _start(self, resume_from=None, resume_preset=None) -> None:
         if self.app.running:
             return
         stages = self._selected_stages()
@@ -965,6 +999,7 @@ class PresetPanel(tk.Frame):
         preset = self._snapshot(current.name if current else "临时预设")
         if current is not None and preset != current:
             preset = self._snapshot(("临时修改 · " + current.name)[:80])
+        if resume_preset is not None: preset = resume_preset
         david_email = self.david_email_var.get().strip() if "david_enrichment" in stages else ""
         if "david_enrichment" in stages:
             if not preset.david_settings.get("species"):
@@ -997,20 +1032,21 @@ class PresetPanel(tk.Frame):
             self.table.set(iid, "status", "等待")
         threading.Thread(
             target=self._worker,
-            args=(preset, items, self.app.cancel_event, david_email), daemon=True,
+            args=(preset, items, self.app.cancel_event, david_email, resume_from), daemon=True,
         ).start()
         self.poll_id = self.after(120, self._poll)
 
     @route_worker("preset")
     def _worker(
         self, preset: WorkflowPreset, items: tuple[BatchItem, ...],
-        cancel_event: threading.Event, david_email: str,
+        cancel_event: threading.Event, david_email: str, resume_from=None,
     ) -> None:
         try:
             result = run_batch(
                 preset, items, cancel_event=cancel_event,
                 progress=lambda progress: self.events.put(("progress", progress)),
                 david_email=david_email,
+                **({"resume_from": resume_from} if resume_from else {}),
             )
         except Exception as exc:
             note_output_error(exc)

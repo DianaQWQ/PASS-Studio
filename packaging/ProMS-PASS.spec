@@ -31,7 +31,7 @@ a = Analysis(
         "app.david_connection", "app.david_connection_ui", "app.david_pair", "app.david_email_settings",
         "app.legacy_results",
         "app.data_workflow",
-        "app.module_contracts", "app.xlsx_reader", "app.result_sources", "app.input_import", "app.input_ui", "app.workspace_ui",
+        "app.paper_style", "app.paper_style_ui", "app.pca_vector", "app.analysis_data", "app.resume_store", "app.module_contracts", "app.xlsx_reader", "app.result_sources", "app.input_import", "app.input_ui", "app.workspace_ui",
         "app.project_files", "app.path_relocation", "app.preflight", "app.sample_display",
         "app.results_library", "app.results_history_ui", "app.recent_results_ui", "app.output_paths",
         "app.maxquant_import", "app.maxquant_ui", "app.maxquant_reference", "app.maxquant_peptides",

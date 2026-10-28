@@ -52,7 +52,8 @@ def _new_run_dir() -> Path:
 
 
 def _r_environment(executable: Path) -> dict[str, str]:
-    child_env = os.environ.copy()
+    from app.paper_style import r_environment
+    child_env = r_environment(os.environ)
     for key in ("LC_ALL", "LC_COLLATE", "LC_CTYPE", "LC_MONETARY", "LC_TIME"):
         if child_env.get(key) == "C.UTF-8":
             child_env.pop(key)
@@ -166,7 +167,8 @@ def run_acetyl_preprocess(
         run_dir, ACETYL_FILES, log, expected_stage="acetyl"
     )
     from app.input_import import attach_input_provenance
-    return attach_quality(attach_input_provenance(result, str(ace_path), bridge), report, "acetyl")
+    from app.analysis_data import publish
+    return publish(attach_quality(attach_input_provenance(result, str(ace_path), bridge), report, "acetyl"), "acetyl")
 
 
 def load_acetyl_preprocess_result(path: str | Path) -> RunResult:
@@ -187,7 +189,8 @@ def load_acetyl_preprocess_result(path: str | Path) -> RunResult:
                 checksum.update(chunk)
         if checksum.hexdigest() != expected:
             raise PipelineError(f"乙酰化预处理结果已发生变化：{result.files[label]}")
-    return result
+    from app.analysis_data import validate
+    return validate(result, "acetyl")
 
 
 def run_acetyl_volcano(

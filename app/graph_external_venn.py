@@ -20,6 +20,7 @@ DEFAULTS = {
     "label_a": "Proteomics",
     "label_b": "Acetylomics",
     "title": "Identified protein overlap",
+    "width_in": "6", "height_in": "4.5",
     "dpi": "300",
 }
 

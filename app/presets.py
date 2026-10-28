@@ -125,6 +125,7 @@ class _StageContext:
     completed: dict[str, RunResult]
     cancel_event: threading.Event | None
     david_email: str = ""
+    resume_from: str | None = None
 
 
 def preparation_plan(preset,source=""):
@@ -153,12 +154,9 @@ def _run_preprocess_stage(context: _StageContext) -> RunResult:
 
 
 def _run_volcano_stage(context: _StageContext) -> RunResult:
-    return run_volcano(
-        context.inputs["preprocess_dir"],
-        {**context.preset.plot,
-         **context.preset.graph_settings.get("volcano", {})},
-        cancel_event=context.cancel_event,
-    )
+    from app.paper_style import styled_call
+    settings = {**context.preset.plot, **context.preset.graph_settings.get("volcano", {})}
+    return styled_call(run_volcano, settings, context.inputs["preprocess_dir"], cancel_event=context.cancel_event)
 
 
 def _run_acetyl_stage(context: _StageContext) -> RunResult:
@@ -169,12 +167,9 @@ def _run_acetyl_stage(context: _StageContext) -> RunResult:
 
 
 def _run_acetyl_volcano_stage(context: _StageContext) -> RunResult:
-    return run_acetyl_volcano(
-        context.inputs["acetyl_dir"],
-        {**context.preset.acetyl_plot,
-         **context.preset.graph_settings.get("acetyl_volcano", {})},
-        cancel_event=context.cancel_event,
-    )
+    from app.paper_style import styled_call
+    settings = {**context.preset.acetyl_plot, **context.preset.graph_settings.get("acetyl_volcano", {})}
+    return styled_call(run_acetyl_volcano, settings, context.inputs["acetyl_dir"], cancel_event=context.cancel_event)
 
 
 def _run_david_stage(context: _StageContext) -> RunResult:
@@ -190,11 +185,14 @@ def _run_david_stage(context: _StageContext) -> RunResult:
         settings["species"], context.david_email,
         ease_threshold=ease_threshold, min_count=min_count,
         cancel_event=context.cancel_event,
+        **({"resume_from": context.resume_from} if context.resume_from else {}),
         **({key: settings[key] for key in ("background_mode", "background_file", "foreground_file", "loc_policy") if settings[key] != DAVID_DEFAULTS[key]}),
         **({"id_type": settings["id_type"]} if settings["id_type"] != "OFFICIAL_GENE_SYMBOL" else {}),
     )
     if result.metrics.get("status") != "complete":
-        raise PipelineError("DAVID上下调任务未全部完成：" + str(result.run_dir), result.log)
+        error = PipelineError("DAVID上下调任务未全部完成：" + str(result.run_dir), result.log)
+        error.partial_result = result
+        raise error
     return result
 
 
@@ -630,6 +628,7 @@ def run_batch(
     cancel_event: threading.Event | None = None,
     progress: Callable[[BatchProgress], None] | None = None,
     david_email: str = "",
+    resume_from: str | Path | None = None,
 ) -> BatchResult:
     """Run selected modules for each row, retaining every failure in a summary.
 
@@ -644,6 +643,11 @@ def run_batch(
         raise PipelineError("批量输入行格式错误。")
     design = _design_path(preset.design_file) if "preprocess" in preset.stages and "maxquant_import" not in preset.stages else None
     run_dir = _new_batch_dir()
+    from app.resume_store import Checkpoint, input_snapshot
+    config = {"preset": asdict(preset), "items": [asdict(item) for item in rows]}
+    snapshot = input_snapshot(config)
+    if design is not None: snapshot.update(input_snapshot(str(design.resolve())))
+    checkpoint = Checkpoint(run_dir, "batch", config, snapshot, resume_from)
     created_at = datetime.now().isoformat(timespec="seconds")
     if design is not None:
         # A snapshot makes the batch repeatable if an external CSV later changes.
@@ -716,12 +720,22 @@ def run_batch(
                                                "started", f"正在运行{spec.label}"))
                     try:
                         _validate_stage_inputs(context, spec)
-                        stage_result = spec.executor(context)
+                        step_key = f"{index}:{stage}"
+                        context.resume_from = checkpoint.data.get("partial", {}).get(step_key) if stage == "david_enrichment" else None
+                        stage_result = checkpoint.get(step_key)
+                        if stage_result is None:
+                            stage_result = spec.executor(context)
+                            checkpoint.put(step_key, stage_result)
+                        else:
+                            log_lines.append(f"已校验并复用：{label} · {spec.label}")
                         produced = {
                             key: accessor(stage_result)
                             for key, accessor in stage_produced_inputs(spec,preset).items()
                         }
                     except Exception as exc:
+                        partial = getattr(exc, "partial_result", None)
+                        if partial is not None and (partial.run_dir / "resume.json").is_file():
+                            checkpoint.partial(f"{index}:{stage}", partial)
                         message = _safe_message(exc, david_email)
                         failures.append((stage, message))
                         status = (

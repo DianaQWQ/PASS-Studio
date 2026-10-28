@@ -110,6 +110,7 @@ def _draw_chart(run_dir: Path, up: int, down: int, dataset: str, font_size: floa
         "font.sans-serif": [FONT_FAMILY, "Arial", "Helvetica"],
         "pdf.fonttype": 42,
         "ps.fonttype": 42,
+        "svg.fonttype": "none",
         "axes.unicode_minus": False,
     }):
         fig, ax = plt.subplots(figsize=(5.8, 4.4), facecolor="white")
@@ -140,6 +141,8 @@ def _draw_chart(run_dir: Path, up: int, down: int, dataset: str, font_size: floa
                 pad=14, loc="center",
             )
             fig.tight_layout(pad=0.5)
+            from app.paper_style import apply_mpl, style_scope
+            with style_scope({"font_size":str(font_size)}): apply_mpl(fig)
             for extension in ("png", "pdf", "svg"):
                 output = run_dir / f"graph.{extension}"
                 if output.exists():

@@ -59,6 +59,7 @@ main <- function() {
   png <- file.path(run_dir, "external_venn.png")
   draw_external_venn(pdf, counts, settings, "pdf")
   draw_external_venn(png, counts, settings, "png")
+  draw_external_venn(file.path(run_dir,"external_venn.svg"),counts,settings,"svg")
   assert_module_hashes(tracked, hashes, "External Venn inputs/code")
   output <- c(file.path(run_dir, "settings.csv"), detail, summary, pdf, png)
   out_hashes <- unname(tools::md5sum(output))

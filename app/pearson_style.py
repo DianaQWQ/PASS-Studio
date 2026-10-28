@@ -147,10 +147,12 @@ def render_pearson_style(
     mat_left, mat_bottom, mat_size = 0.35, 0.23, 0.49
     cell = mat_size / number
     font_scale = font_size / 8.0
-    fontsize = min(8.0, max(4.0, 8.0 * 6 / number)) * font_scale
-    number_fontsize = min(8.0, max(3.0, 8.0 * 6 / number)) * font_scale
+    from app.paper_style import size
+    fontsize = size("tick", min(8.0, max(4.0, 8.0 * 6 / number)) * font_scale)
+    number_fontsize = size("label", min(8.0, max(3.0, 8.0 * 6 / number)) * font_scale)
     legend_fontsize = (min(8.0, 8.0 * 6 /
                            max(6, len(case_group), len(control_group))) * font_scale)
+    legend_fontsize = size("legend", legend_fontsize)
     text_color = "#222222"
     with rc_context({
         "font.family": ["Arial", "DejaVu Sans"],
@@ -214,8 +216,10 @@ def render_pearson_style(
                             fontsize=legend_fontsize, color=text_color)
             if title:
                 figure.text(0.5, 0.975, title, ha="center", va="top",
-                            fontsize=9 * font_scale, fontweight="bold", color=text_color)
+                            fontsize=size("title",9 * font_scale), fontweight="bold", color=text_color, gid="paper-title")
 
+            from app.paper_style import apply_mpl
+            apply_mpl(figure)
             payloads: dict[str, bytes] = {}
             for extension in ("png", "pdf", "svg"):
                 stream = io.BytesIO()

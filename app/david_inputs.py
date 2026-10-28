@@ -50,7 +50,11 @@ def select_table(source_dir, dataset, direction, id_type, *, background=False, l
         raise PipelineError("DAVID 编号类型或 LOC 策略无效。")
     result, workbook, sheet = d._source(source_dir, dataset, direction)
     if background:
-        sheet = "All" if dataset == "protein" else "All_Filtered"
+        if result.metrics.get("stage") == "gene-annotation":
+            sheet = "All" if dataset == "protein" else "All_Filtered"
+        else:
+            from app.analysis_data import table_for
+            workbook, sheet = table_for(result, dataset, "all")
     annotated = result.metrics.get("stage") == "gene-annotation"
     if id_type == "ENTREZ_GENE_ID" and not annotated:
         raise PipelineError("NCBI GeneID 模式仅支持已有的已核验历史注释结果；当前预处理结果请改用 RefSeq Protein 或 Official Gene Symbol。")

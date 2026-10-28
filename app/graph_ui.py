@@ -402,11 +402,16 @@ class LegacyGraphPanel(tk.Frame):
         if spec is None:
             return
         saved = self.saved_settings.get(spec.key, {})
+        from app.paper_style import KEYS
+        from app.paper_style_ui import style_button
+        visible_row=0
         for index, parameter in enumerate(spec.parameters):
             variable = tk.StringVar(
                 master=self.app, value=saved.get(parameter.key, str(parameter.default))
             )
             self.parameter_vars[parameter.key] = variable
+            if parameter.key in KEYS: continue
+            index=visible_row; visible_row+=1
             ttk.Label(self.settings_box, text=parameter.label).grid(
                 row=index, column=0, sticky="w", padx=(0, 8), pady=5
             )
@@ -419,6 +424,7 @@ class LegacyGraphPanel(tk.Frame):
             else:
                 widget = ttk.Entry(self.settings_box, textvariable=variable)
             widget.grid(row=index, column=1, sticky="ew", pady=5)
+        if spec.parameters: style_button(self.settings_box,self.parameter_vars,row=visible_row)
         if not spec.parameters:
             ttk.Label(
                 self.settings_box, text="此图形使用内置参数。", foreground="#63758d",
@@ -1028,18 +1034,34 @@ class GraphPanel(tk.Frame):
                   foreground="#63758d").grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 8))
         saved = self._chart_settings.get((self.dataset_key, chart_key), {})
         parameters = tuple(self.workflow.chart_parameters(self.dataset_key, chart_key))
+        from app.paper_style import KEYS
+        from app.paper_style_ui import style_button
+        visible_row=1
         for row, parameter in enumerate(parameters, start=1):
             variable = tk.StringVar(master=self, value=saved.get(parameter.key, str(parameter.default)))
             self._parameter_vars[parameter.key] = variable
+            if parameter.key in KEYS: continue
+            row=visible_row; visible_row+=1
             ttk.Label(self.chart_settings_box, text=parameter.label).grid(row=row, column=0, sticky="w", padx=(0, 8), pady=4)
             if parameter.choices:
                 widget = ttk.Combobox(self.chart_settings_box, textvariable=variable, values=parameter.choices, state="readonly")
             else:
                 widget = ttk.Entry(self.chart_settings_box, textvariable=variable)
             widget.grid(row=row, column=1, sticky="ew", pady=4)
+        if parameters:
+            style_button(self.chart_settings_box,self._parameter_vars,row=visible_row)
+            ttk.Button(self.chart_settings_box,text="样式应用到勾选图形",command=self._apply_dataset_style).grid(row=visible_row+1,column=0,columnspan=2,sticky="ew")
         if not parameters:
             ttk.Label(self.chart_settings_box, text="此图形使用内置参数。", foreground="#63758d").grid(row=1, column=0, columnspan=2)
         self._remember_selection()
+
+    def _apply_dataset_style(self):
+        from app.paper_style import KEYS
+        self._remember_chart_settings()
+        shared={key:var.get() for key,var in self._parameter_vars.items() if key in KEYS or key in ("font_size","dpi")}
+        for key,var in self.chart_vars.items():
+            if var.get(): self._chart_settings.setdefault((self.dataset_key,key),{}).update(shared)
+        self.status_var.set("字体、线宽和DPI已应用到勾选图形，各图尺寸与分析参数分别保留。")
 
     def _choose_dataset_source(self) -> None:
         spec = self.datasets.get(self.dataset_var.get())

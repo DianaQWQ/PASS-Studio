@@ -49,7 +49,7 @@ def _workbook(path, headings, tables):
 
 def run_david_pair(source_dir, dataset, species, email, *, ease_threshold=1.0, min_count=2,
                    cancel_event=None, prepare_only=False, id_type='OFFICIAL_GENE_SYMBOL',
-                   background_mode='david', background_file='', foreground_file='', loc_policy='keep'):
+                   background_mode='david', background_file='', foreground_file='', loc_policy='keep', resume_from=None):
     from app import david_analysis as d
     if foreground_file:
         raise PipelineError('自定义前景列表没有上下调分类；请选择单独上调/下调模式运行该列表。')
@@ -58,6 +58,12 @@ def run_david_pair(source_dir, dataset, species, email, *, ease_threshold=1.0, m
     common = dict(ease_threshold=ease_threshold, min_count=min_count, cancel_event=cancel_event,
                   id_type=id_type, background_mode=background_mode, background_file=background_file,
                   foreground_file='', loc_policy=loc_policy)
+    from app.resume_store import Checkpoint, input_snapshot
+    config = dict(source_dir=str(Path(source_dir).resolve()), dataset=dataset, species=species,
+                  ease_threshold=ease_threshold, min_count=min_count, prepare_only=prepare_only,
+                  id_type=id_type, background_mode=background_mode,
+                  background_file=str(background_file), foreground_file='', loc_policy=loc_policy)
+    checkpoint = Checkpoint(folder, 'david-pair', config, input_snapshot(config), resume_from)
     results = {}; states = {}; errors = {}; probes = {}
     # Validate both lists/backgrounds locally before uploading either foreground.
     for direction in ('up', 'down'):
@@ -91,11 +97,14 @@ def run_david_pair(source_dir, dataset, species, email, *, ease_threshold=1.0, m
             expected = probes[direction].metrics['source_sha256']
             if d._digest(Path(probes[direction].metrics['source_file'])) != expected:
                 raise PipelineError('来源结果在上下调检查后发生变化，已停止提交。')
-            with scoped_run_root(folder / '分析记录' / direction / '富集分析'):
-                result = d.run_david_analysis(source_dir, dataset, direction, species, email,
-                                              prepare_only=False, **common)
+            result = checkpoint.get(direction)
+            if result is None:
+                with scoped_run_root(folder / '分析记录' / direction / '富集分析'):
+                    result = d.run_david_analysis(source_dir, dataset, direction, species, email,
+                                                 prepare_only=False, **common)
             if result.metrics.get('source_sha256') != expected:
                 raise PipelineError('DAVID来源与已检查工作簿不一致。')
+            checkpoint.put(direction, result)
             results[direction] = result
             states[direction] = 'complete'
         except Exception as exc:
@@ -142,7 +151,7 @@ def run_david_pair(source_dir, dataset, species, email, *, ease_threshold=1.0, m
     summary_file = folder / 'analysis_summary.csv'
     with summary_file.open('x', encoding='utf-8-sig', newline='') as handle:
         writer = csv.DictWriter(handle, fieldnames=tuple(summary[0])); writer.writeheader(); writer.writerows(summary)
-    files = {'上下调基因列表 Excel': gene_file, '上下调运行状态': summary_file}
+    files = {'上下调基因列表 Excel': gene_file, '上下调运行状态': summary_file, '续跑记录': checkpoint.path}
     if not prepare_only:
         chart_file = folder / 'DAVID_results.xlsx'
         _workbook(chart_file, d.CHART_FIELDS, chart_tables)

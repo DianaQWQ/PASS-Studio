@@ -218,6 +218,8 @@ class DavidPanel(tk.Frame):
             command=lambda: self._start(False),
         )
         self.run_button.pack(side="left", padx=(8, 0))
+        self.resume_button = ttk.Button(self.run_button.master, text="继续未完成方向…", command=self._resume)
+        self.resume_button.pack(side="left", padx=(8, 0))
         self.cancel_button = ttk.Button(
             actions, text="取消", state="disabled", command=self.request_cancel,
         )
@@ -294,7 +296,27 @@ class DavidPanel(tk.Frame):
         if selected:
             variable.set(selected)
 
-    def _start(self, prepare_only: bool) -> None:
+    def _resume(self) -> None:
+        if self.app.running: return
+        selected = filedialog.askopenfilename(parent=self.app, title="选择 DAVID 续跑记录", filetypes=(("续跑记录", "resume.json"),))
+        if not selected: return
+        try:
+            from app.resume_store import read_checkpoint
+            config = read_checkpoint(selected, "david-pair")["config"]
+            if config.get("prepare_only"): raise ValueError("列表准备记录尚未联网，请正常开始在线分析。")
+            for variable, mapping, key in ((self.dataset_var, DATASETS, "dataset"), (self.id_type_var, ID_CHOICES, "id_type"),
+                (self.background_mode_var, BACKGROUND_CHOICES, "background_mode"), (self.loc_policy_var, LOC_CHOICES, "loc_policy")):
+                variable.set(next(label for label, value in mapping.items() if value == config[key]))
+            self.direction_var.set(next(label for label, value in DIRECTIONS.items() if value == "both"))
+            for variable, key in ((self.source_var, "source_dir"), (self.species_var, "species"),
+                (self.ease_var, "ease_threshold"), (self.count_var, "min_count"), (self.background_file_var, "background_file")):
+                variable.set(str(config[key]))
+            self.foreground_file_var.set("")
+        except Exception as exc:
+            messagebox.showerror("无法续跑", str(exc), parent=self.app); return
+        self._start(False, selected)
+
+    def _start(self, prepare_only: bool, resume_from=None) -> None:
         if self.app.running:
             return
         source = self.source_var.get().strip()
@@ -357,7 +379,7 @@ class DavidPanel(tk.Frame):
         threading.Thread(
             target=self._worker,
             args=(source, dataset, direction, species, email, ease, count,
-                  self.app.cancel_event, prepare_only, id_type, background_mode, background_file, foreground_file, LOC_CHOICES[self.loc_policy_var.get()]),
+                  self.app.cancel_event, prepare_only, id_type, background_mode, background_file, foreground_file, LOC_CHOICES[self.loc_policy_var.get()], resume_from),
             daemon=True,
         ).start()
         self._schedule_poll()
@@ -366,7 +388,7 @@ class DavidPanel(tk.Frame):
     def _worker(
         self, source: str, dataset: str, direction: str, species: str,
         email: str, ease: float, count: int, cancel_event: threading.Event,
-        prepare_only: bool, id_type: str, background_mode: str, background_file: str, foreground_file: str, loc_policy: str,
+        prepare_only: bool, id_type: str, background_mode: str, background_file: str, foreground_file: str, loc_policy: str, resume_from=None,
     ) -> None:
         try:
             runner = self.runner or run_david_analysis
@@ -376,6 +398,7 @@ class DavidPanel(tk.Frame):
                 cancel_event=cancel_event, prepare_only=prepare_only,
                 background_mode=background_mode, background_file=background_file,
                 foreground_file=foreground_file, loc_policy=loc_policy,
+                **({"resume_from": resume_from} if resume_from else {}),
                 **({"id_type": id_type} if id_type != "OFFICIAL_GENE_SYMBOL" else {}),
             )
         except Exception as exc:
@@ -397,7 +420,7 @@ class DavidPanel(tk.Frame):
         for widget in (
             self.source_entry, self.browse_button, self.current_button,
             self.email_entry, self.ease_entry, self.count_entry,
-            self.prepare_button, self.run_button, self.connection_button,
+            self.prepare_button, self.run_button, self.connection_button, self.resume_button,
         ):
             widget.configure(state=state)
         self.cancel_button.configure(state="normal" if running else "disabled")

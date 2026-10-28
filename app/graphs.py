@@ -214,6 +214,8 @@ def catalog() -> tuple[GraphSpec, ...]:
                       GraphParameter("label_a", "第一组图例", "Proteomics"),
                       GraphParameter("label_b", "第二组图例", "Acetylomics"),
                       GraphParameter("title", "图标题", "Identified protein overlap"),
+                      GraphParameter("width_in", "宽度（英寸）", "6"),
+                      GraphParameter("height_in", "高度（英寸）", "4.5"),
                       GraphParameter("dpi", "PNG 分辨率", "300"),
                   ), "外部鉴定表"),
         GraphSpec("enzyme_coverage", "乙酰化酶 · 家族覆盖柱图", "external",
@@ -252,10 +254,11 @@ def catalog() -> tuple[GraphSpec, ...]:
             return "10"
         return "11"
 
+    from app.paper_style import STYLE_FIELDS
     return tuple(
         replace(spec, parameters=tuple(parameter_metadata(p, spec.key) for p in spec.parameters + (
-            GraphParameter("font_size", "字体大小（pt）", font_default(spec.key)),
-        ))) if spec.key != "site_count" else spec
+            GraphParameter("font_size", "字体大小（pt）", "9"),
+        ) + STYLE_FIELDS)) if spec.key != "site_count" else spec
         for spec in specs
     )
 
@@ -266,14 +269,15 @@ def _run_graph_impl(spec_key: str, source: GraphSource,
     spec = next((item for item in catalog() if item.key == spec_key), None)
     if spec is None:
         raise PipelineError(f"未知图形模块：{spec_key}")
-    values = {field.key: field.default for field in spec.parameters}
+    from app.paper_style import KEYS
+    values = {field.key: field.default for field in spec.parameters if field.key not in KEYS}
     if settings:
         unexpected = set(settings) - set(values)
         if unexpected:
             raise PipelineError("未知绘图参数：" + "、".join(sorted(unexpected)))
         values.update(settings)
     try:
-        values = {p.key: p.validate(values[p.key]) for p in spec.parameters}
+        values = {p.key: p.validate(values[p.key]) for p in spec.parameters if p.key not in KEYS}
     except ValueError as exc:
         raise PipelineError(str(exc)) from exc
     if spec_key == "volcano":
@@ -334,7 +338,12 @@ def run_graph(spec_key: str, source: GraphSource,
             chart = "volcano" if spec_key in ("volcano","acetyl_volcano") else spec_key.split("_",1)[1]
             report = check_dataset_graphs(spec.source_kind,(chart,),source_dir,{chart:settings or {}},cancel_event)
             report.require()
-    result = _run_graph_impl(spec_key, source, settings, cancel_event)
+    from app.paper_style import style_scope, strip_settings, attach_export_record
+    # Validate shared fields before creating any output or launching R.
+    values = {p.key:p.default for p in spec.parameters}; values.update(settings or {})
+    with style_scope(values):
+        result = _run_graph_impl(spec_key, source, strip_settings(settings or {}), cancel_event)
+    if spec_key != "site_count": result = attach_export_record(result, values)
     if isinstance(result, RunResult) and (result.run_dir/"run_info.tsv").is_file():
         contract = get_module(spec_key)
         file = result.run_dir/"module.json"

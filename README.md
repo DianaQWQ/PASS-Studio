@@ -133,3 +133,11 @@ DAVID 页面新增 RefSeq Protein（自动去版本号），以及默认背景�
 - 所有新分析创建独立结果；原始数据和已有结果不覆盖。详细规则见 [MaxQuant整理](docs/maxquant-import.md)。
 
 LOC注释模块已移除；MaxQuant基因名匹配保留。旧结果和旧项目兼容规则见 docs/loc-module-removed.md。
+
+## 论文出图样式与导出
+
+绘图参数中的“论文样式与导出…”支持独立文字字号、统一字体、单栏/双栏尺寸与批量应用。所有绘图模块输出PNG/PDF/SVG，PCA PDF升级为矢量。详见[论文样式与导出](docs/paper-style-export.md)。
+
+## 数据接口与失败续跑
+
+新预处理结果带版本化数据说明；旧结果只读兼容。预设批处理和 DAVID 上下调支持手动恢复检查点并仅重试未完成步骤，详见 [数据接口与失败续跑](docs/data-contract-resume.md)。

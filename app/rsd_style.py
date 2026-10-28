@@ -133,7 +133,7 @@ def render_rsd_style(
             ]
             if title:
                 figure.text(0.5, 0.975, title, ha="center", va="top",
-                            fontsize=10 * font_scale, weight="bold")
+                            fontsize=10 * font_scale, weight="bold", gid="paper-title")
             for ax, group, panel, color in zip(
                 axes, (case_group, control_group), ("A", "B"),
                 (CASE_COLOR, CONTROL_COLOR),
@@ -200,6 +200,8 @@ def render_rsd_style(
                         ha="left", va="top", fontsize=14 * font_scale,
                         weight="bold")
 
+            from app.paper_style import apply_mpl
+            apply_mpl(figure)
             payloads: dict[str, bytes] = {}
             for extension in ("png", "pdf", "svg"):
                 stream = io.BytesIO()

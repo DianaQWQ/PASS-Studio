@@ -199,8 +199,8 @@ def compute_pearson_data(
 
     if dataset == "protein":
         intensity, samples, groups, case, control, extra_hashes = _protein_design(source)
-        workbook = source_dir / "pro_centered.xlsx"
-        sheet = "Normalized_FC_Pval"
+        from app.analysis_data import table_for
+        workbook, sheet = table_for(source, dataset, "qc")
         expected_hash = source.metrics.get("pro_centered_md5", "")
         identifier = "Protein accession"
         normalized = ["Normalized " + sample for sample in samples]
@@ -212,8 +212,8 @@ def compute_pearson_data(
         normalized = ["Corrected_" + sample for sample in samples]
         groups = ["SCRaV"] * 3 + ["Con"] * 3
         case, control = "SCRaV", "Con"
-        workbook = source_dir / "ace_pro_merged.xlsx"
-        sheet = "Merged_Data"
+        from app.analysis_data import table_for
+        workbook, sheet = table_for(source, dataset, "qc")
         expected_hash = source.metrics.get("workbook_md5", "")
         identifier = "ACE protein accession"
         needed = ([identifier, "Gene name"] + intensity + normalized +

@@ -96,13 +96,14 @@ main <- function(args) {
   if (!file.copy(settings_file, outputs[["settings"]], overwrite = FALSE)) {
     stop("Could not snapshot graph settings")
   }
-  ggplot2::ggsave(outputs[["png"]], result$plot, width = result$width,
+  paper_save(outputs[["png"]], result$plot, width = result$width,
                   height = result$height, units = "in", dpi = parsed$dpi,
                   bg = "white", limitsize = FALSE)
-  ggplot2::ggsave(outputs[["pdf"]], result$plot,
+  paper_save(outputs[["pdf"]], result$plot,
                   device = grDevices::cairo_pdf, width = result$width,
                   height = result$height, units = "in", bg = "white",
                   limitsize = FALSE)
+  paper_save(file.path(run_dir,"graph.svg"),result$plot,width=result$width,height=result$height,units="in",limitsize=FALSE)
   if (!identical(unname(tools::md5sum(tracked)), unname(hashes))) {
     stop("Graph input or code changed while writing outputs")
   }

@@ -116,6 +116,8 @@ def _source(source_dir: str | Path, dataset: str, direction: str) -> tuple[RunRe
             "Up (FC>=1.5 & P<0.05)" if fold == "up"
             else "Down (FC<=0.667 & P<0.05)"
         )
+    from app.analysis_data import table_for
+    workbook, sheet = table_for(result, name, fold)
     return result, workbook, sheet
 
 
@@ -363,6 +365,7 @@ def run_david_analysis(
     background_file: str = "",
     foreground_file: str = "",
     loc_policy: str = "keep",
+    resume_from: str | Path | None = None,
 ) -> RunResult:
     """Prepare genes; optionally query DAVID and save chart-compatible CSVs.
 
@@ -384,7 +387,9 @@ def run_david_analysis(
         return run_david_pair(source_dir, dataset, species, email, ease_threshold=ease_threshold,
             min_count=min_count, cancel_event=cancel_event, prepare_only=prepare_only, id_type=id_type,
             background_mode=background_mode, background_file=background_file,
-            foreground_file=foreground_file, loc_policy=loc_policy)
+            foreground_file=foreground_file, loc_policy=loc_policy, resume_from=resume_from)
+    if resume_from:
+        raise PipelineError("方向续跑只支持上下调一起模式。")
     _cancelled(cancel_event)
     selection = select_table(source_dir, dataset, direction, id_type, background=bool(foreground_file), loc_policy=loc_policy, cancel_event=cancel_event)
     universe = selection if foreground_file else None

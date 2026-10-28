@@ -64,9 +64,10 @@ main <- function() {
                    na = "N/A", fileEncoding = "UTF-8")
   pdf <- file.path(run_dir, "enzyme_graph.pdf")
   png <- file.path(run_dir, "enzyme_graph.png")
-  ggplot2::ggsave(pdf, graph, width = width, height = height, units = "in")
-  ggplot2::ggsave(png, graph, width = width, height = height,
+  paper_save(pdf, graph, width = width, height = height, units = "in")
+  paper_save(png, graph, width = width, height = height,
                   units = "in", dpi = dpi)
+  paper_save(file.path(run_dir,"enzyme_graph.svg"), graph, width=width, height=height, units="in")
   assert_module_hashes(tracked, hashes, "Enzyme graph input/config/code")
   outputs <- c(file.path(run_dir, "settings.csv"), data_path, pdf, png)
   output_hashes <- unname(tools::md5sum(outputs))

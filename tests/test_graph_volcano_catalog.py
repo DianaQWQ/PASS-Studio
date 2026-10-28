@@ -21,10 +21,8 @@ class VolcanoCatalogTests(unittest.TestCase):
                 parameters = {p.key: p.default for p in spec.parameters}
                 self.assertIn("font_size", parameters)
                 self.assertEqual(len(parameters), len(spec.parameters))
-                if spec.key in {"go_bubble", "kegg_bubble"}:
-                    self.assertEqual(parameters["font_size"], "12")
-                else:
-                    self.assertIn(parameters["font_size"], {"8", "10", "11"})
+                self.assertEqual(parameters["font_size"], "9")
+                self.assertEqual(parameters["paper_style"], "论文统一")
 
     def test_both_volcanoes_expose_the_original_plot_settings(self) -> None:
         specs = {spec.key: spec for spec in catalog()}
@@ -38,9 +36,11 @@ class VolcanoCatalogTests(unittest.TestCase):
                 defaults = {parameter.key: parameter.default
                             for parameter in spec.parameters}
                 from app.graph_custom_volcano import CUSTOM_KEYS
+                from app.paper_style import KEYS
+                defaults={k:v for k,v in defaults.items() if k not in KEYS}
                 self.assertEqual(set(defaults) - set(CUSTOM_KEYS), set(starter))
                 self.assertTrue(set(CUSTOM_KEYS) <= set(defaults))
-                expected = dict(starter)
+                expected = {**starter,"font_size":"9"}
                 if key == "acetyl_volcano":
                     expected["title"] = "乙酰化组火山图"
                 self.assertEqual({key: value for key, value in defaults.items() if key not in CUSTOM_KEYS}, expected)
@@ -58,6 +58,8 @@ class VolcanoCatalogTests(unittest.TestCase):
                 defaults = {field.key: field.default
                             for spec in catalog() if spec.key == key
                             for field in spec.parameters}
+                from app.paper_style import strip_settings
+                defaults=strip_settings(defaults)
                 defaults["title"] = "Custom"
                 runner.assert_called_once_with(directory, defaults,
                                                cancel_event=event)

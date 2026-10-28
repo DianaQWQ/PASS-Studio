@@ -174,6 +174,11 @@ def _font(size_px: int, text: str = "", *, bold: bool = False) -> ImageFont.Free
     # Arial is the source figure's typeface.  YaHei covers Chinese UI titles.
     cjk = any(ord(char) >= 0x2E80 for char in text)
     names = (["msyhbd.ttc" if bold else "msyh.ttc"] if cjk else [])
+    from app.paper_style import current
+    style=current()
+    if style and not cjk:
+        from matplotlib import font_manager
+        names.append(font_manager.findfont(font_manager.FontProperties(family=style["paper_font"],weight="bold" if bold else "normal")))
     names.extend(["arialbd.ttf" if bold else "arial.ttf", "DejaVuSans.ttf"])
     for name in names:
         candidates = (Path("C:/Windows/Fonts") / name, name)
@@ -274,7 +279,7 @@ def render_pca_style(
 
     Axes, labels and ellipses come from the supplied score table.  ``case_group``
     receives the original blue and ``control_group`` the original red.  The
-    PDF embeds the same 300 dpi raster artwork as the PNG; SVG is vector.
+    PDF and SVG contain vector geometry and text, with matching physical sizes.
     """
     source = Path(scores_csv).expanduser().resolve()
     if not source.is_file():
@@ -315,8 +320,9 @@ def render_pca_style(
     width, height = round(width_in * dpi), round(height_in * dpi)
     sx, sy = width / 1500, height / 1290
     left, top, right, bottom = 155 * sx, 100 * sy, 1365 * sx, 1135 * sy
-    font_px = max(1, round(font_size * dpi / 72))
-    tick_width = max(1, round(3 * sx))
+    from app.paper_style import current, size
+    font_px = max(1, round(size("label",font_size) * dpi / 72))
+    tick_width = max(1, round(current()["paper_line_width"]*dpi/72 if current() else 3*sx))
     dot_radius = 18 * min(sx, sy)
 
     def px(x: float, y: float) -> tuple[float, float]:
@@ -324,15 +330,16 @@ def render_pca_style(
                 bottom - (y - ylo) / (yhi - ylo) * (bottom - top))
 
     pixels = {score: px(score.x, score.y) for score in scores}
-    image = Image.new("RGB", (width, height), BACKGROUND)
+    image = Image.new("RGB", (width, height), "#ffffff" if current() else BACKGROUND)
     draw = ImageDraw.Draw(image)
-    regular = _font(font_px)
-    title_font = _font(font_px, title, bold=True)
+    regular = _font(max(1,round(size("tick",font_size)*dpi/72)))
+    axis_font = _font(max(1,round(size("axis",font_size)*dpi/72)))
+    title_font = _font(max(1,round(size("title",font_size)*dpi/72)), title, bold=True)
     x_label = "PC1" if pc1_pct is None else f"PC1 ({pc1_pct:.1f}%)"
     y_label = "PC2" if pc2_pct is None else f"PC2 ({pc2_pct:.1f}%)"
 
     legend_rows = [(case_group, BLUE), (control_group, RED)]
-    legend_font = {name: _font(font_px, name) for name, _ in legend_rows}
+    legend_font = {name: _font(max(1,round(size("legend",font_size)*dpi/72)), name) for name, _ in legend_rows}
     legend_text_width = max(draw.textbbox((0, 0), name, font=legend_font[name])[2]
                             for name, _ in legend_rows)
     legend_w = max(245 * sx, legend_text_width + 105 * sx)
@@ -420,13 +427,13 @@ def render_pca_style(
                   fill=TEXT, font=font)
 
     centered(title, width / 2, 24 * sy, title_font)
-    centered(x_label, (left + right) / 2, 1194 * sy, regular)
+    centered(x_label, (left + right) / 2, 1194 * sy, axis_font)
     y_label_img = Image.new("RGBA", (height, max(90 * max(1, round(sx)),
                                                 2 * font_px)),
                             (0, 0, 0, 0))
     y_draw = ImageDraw.Draw(y_label_img)
     y_draw.text((height / 2, y_label_img.height / 2), y_label,
-                fill=TEXT, font=regular, anchor="mm")
+                fill=TEXT, font=axis_font, anchor="mm")
     y_label_img = y_label_img.rotate(90, expand=True)
     image.paste(y_label_img, (round(7 * sx),
                               round((height - y_label_img.height) / 2)),
@@ -494,10 +501,11 @@ def render_pca_style(
 
     png_data = io.BytesIO()
     image.save(png_data, format="PNG", dpi=(dpi, dpi), optimize=True)
-    pdf_data = io.BytesIO()
-    image.save(pdf_data, format="PDF", resolution=dpi, title=title)
-    payloads = {"png": png_data.getvalue(), "pdf": pdf_data.getvalue(),
-                "svg": "\n".join(svg).encode("utf-8")}
+    from app.pca_vector import finish_svg, pdf_from_svg
+    svg_text=finish_svg("\n".join(svg),dpi,font_size,title,(case_group,control_group))
+    if current(): svg_text=svg_text.replace(f'fill="{BACKGROUND}"','fill="#ffffff"')
+    payloads = {"png": png_data.getvalue(), "pdf": pdf_from_svg(svg_text,width_in,height_in,dpi),
+                "svg": svg_text.encode("utf-8")}
     destination = Path(output_dir).expanduser().resolve()
     destination.mkdir(parents=True, exist_ok=True)
     outputs = {kind: destination / f"{output_stem}.{kind}" for kind in payloads}

@@ -102,7 +102,7 @@ write_enrichment_bubble <- function(data_path, settings_path, kind, output_prefi
   if (any(file.exists(targets))) stop("Refusing to overwrite an enrichment plot")
   settings <- enrichment_plot_settings(settings_path)
   data <- read_enrichment_plot_data(data_path, kind)
-  plot <- enrichment_bubble_plot(data, kind, settings)
+  plot <- paper_plot(enrichment_bubble_plot(data, kind, settings))
   if (!isTRUE(capabilities("cairo"))) {
     stop("This R runtime needs Cairo support to export GO/KEGG PNG, PDF and SVG")
   }
@@ -113,10 +113,10 @@ write_enrichment_bubble <- function(data_path, settings_path, kind, output_prefi
                      type = "cairo", bg = "white")
     } else if (type == "pdf") {
       grDevices::cairo_pdf(filename = path, width = settings$width_in,
-                           height = settings$height_in, family = "sans", bg = "white")
+                           height = settings$height_in, family = paper_family(), bg = "white")
     } else {
       grDevices::svg(filename = path, width = settings$width_in,
-                     height = settings$height_in, family = "sans", bg = "white",
+                     height = settings$height_in, family = paper_family(), bg = "white",
                      onefile = FALSE)
     }
     on.exit(grDevices::dev.off(), add = TRUE)

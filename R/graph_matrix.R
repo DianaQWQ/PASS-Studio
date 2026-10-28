@@ -237,7 +237,7 @@ gm_heatmap <- function(source, settings, kind) {
     cluster_cols = column_cluster,
     show_rownames = TRUE, show_colnames = TRUE,
     border_color = NA,
-    cellwidth = 14,
+    cellwidth = if (paper_active()) NA else 14,
     cellheight = if (kind == "heatmap_six") 24 else 30,
     fontsize_row = (if (kind == "heatmap_six") 14 else 16) *
       settings$font_size / 11,
@@ -248,7 +248,7 @@ gm_heatmap <- function(source, settings, kind) {
   if (kind == "heatmap_mean" && ncol(display) > 0L) {
     ord <- if (inherits(heat$tree_col, "hclust")) heat$tree_col$order else seq_len(ncol(display))
     marks <- regulation[ord]
-    colors <- ifelse(marks == "Up", "#E69F00", "#009E73")
+    colors <- if (paper_active()) ifelse(marks == "Up", "#D65F5F", "#4878D1") else ifelse(marks == "Up", "#E69F00", "#009E73")
     runs <- rle(marks)
     run_end <- cumsum(runs$lengths)
     run_start <- c(1L, utils::head(run_end, -1L) + 1L)
@@ -281,19 +281,20 @@ gm_make <- function(source, settings, kind) {
 }
 
 gm_save <- function(result, settings, run_dir) {
-  for (extension in c("pdf", "png")) {
+  for (extension in c("pdf", "png", "svg")) {
     path <- file.path(run_dir, paste0("graph.", extension))
     if (file.exists(path)) stop("Refusing to overwrite graph output: ", path)
     if (extension == "pdf") {
-      grDevices::pdf(path, width = settings$width, height = settings$height,
-                     useDingbats = FALSE)
+      grDevices::cairo_pdf(path, width = settings$width, height = settings$height, family=paper_family())
+    } else if (extension == "svg") {
+      grDevices::svg(path, width=settings$width, height=settings$height, family=paper_family())
     } else {
       grDevices::png(path, width = settings$width, height = settings$height,
                      units = "in", res = settings$dpi)
     }
     tryCatch({
       grid::grid.newpage()
-      grid::grid.draw(result$gtable)
+      grid::grid.draw(paper_grob(result$gtable))
     }, finally = grDevices::dev.off())
   }
 }
