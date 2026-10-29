@@ -105,6 +105,21 @@ class PresetOverviewTests(unittest.TestCase):
             self.finish(payload)
         self.assertEqual(threads, [(threading.get_ident(), folder / '结果说明.html')])
 
+    def test_configuration_scrolls_without_hiding_result_controls(self):
+        self.app.geometry('1240x870+0+0')
+        self.app.deiconify()
+        self.app.update()
+        canvas = self.panel.content_canvas
+        self.assertGreater(self.panel.content_frame.winfo_height(), canvas.winfo_height())
+        button = self.panel.open_overview_button
+        root_bottom = self.app.winfo_rooty() + self.app.winfo_height()
+        self.assertLessEqual(button.winfo_rooty() + button.winfo_height(), root_bottom)
+        canvas.yview_moveto(1.0)
+        self.app.update_idletasks()
+        table = self.panel.table
+        self.assertLess(table.winfo_rooty(), canvas.winfo_rooty() + canvas.winfo_height())
+        self.assertGreater(canvas.yview()[0], 0)
+
     def test_cancel_and_close_does_not_launch_overview(self):
         self.panel.auto_open_overview_var.set(True)
         self.app.close_after_cancel = True

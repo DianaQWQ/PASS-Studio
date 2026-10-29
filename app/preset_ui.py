@@ -131,9 +131,23 @@ class PresetPanel(tk.Frame):
 
     def _build(self) -> None:
         self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(1, weight=1)
+        self.grid_rowconfigure(0, weight=1)
 
-        preset_box = ttk.LabelFrame(self, text="1  预设模块组合", padding=12)
+        # Keep execution/result controls visible on ordinary laptop displays.
+        self.content_canvas = tk.Canvas(self, highlightthickness=0, bg="#f3f6fa")
+        self.content_canvas.grid(row=0, column=0, sticky="nsew")
+        content_scroll = ttk.Scrollbar(self, orient="vertical", command=self.content_canvas.yview)
+        content_scroll.grid(row=0, column=1, sticky="ns")
+        self.content_canvas.configure(yscrollcommand=content_scroll.set)
+        self.content_frame = ttk.Frame(self.content_canvas)
+        self.content_frame.grid_columnconfigure(0, weight=1)
+        content_window = self.content_canvas.create_window((0, 0), window=self.content_frame, anchor="nw")
+        self.content_frame.bind("<Configure>", lambda _event: self.content_canvas.configure(
+            scrollregion=self.content_canvas.bbox("all")))
+        self.content_canvas.bind("<Configure>", lambda event: self.content_canvas.itemconfigure(
+            content_window, width=event.width))
+
+        preset_box = ttk.LabelFrame(self.content_frame, text="1  预设模块组合", padding=12)
         preset_box.grid(row=0, column=0, sticky="ew")
         preset_box.grid_columnconfigure(1, weight=1)
         ttk.Label(preset_box, text="选择预设").grid(row=0, column=0, sticky="w", padx=(0, 9))
@@ -278,7 +292,7 @@ class PresetPanel(tk.Frame):
             foreground="#63758d", wraplength=910,
         ).grid(row=6, column=0, columnspan=3, sticky="w", pady=(7, 0))
 
-        data_box = ttk.LabelFrame(self, text="2  批量数据", padding=12)
+        data_box = ttk.LabelFrame(self.content_frame, text="2  批量数据", padding=12)
         data_box.grid(row=1, column=0, sticky="nsew", pady=(14, 0))
         data_box.grid_rowconfigure(1, weight=1)
         data_box.grid_columnconfigure(0, weight=1)
@@ -338,7 +352,7 @@ class PresetPanel(tk.Frame):
         ).grid(row=2, column=0, sticky="w", pady=(8, 0))
 
         run_box = ttk.LabelFrame(self, text="3  运行与结果", padding=12)
-        run_box.grid(row=2, column=0, sticky="ew", pady=(14, 0))
+        run_box.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(14, 0))
         run_box.grid_columnconfigure(1, weight=1)
         self.run_button = ttk.Button(
             run_box, text="一键批量运行", style="Run.TButton", command=self._start
