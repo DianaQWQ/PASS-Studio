@@ -21,6 +21,7 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.utils import get_column_letter
 
 from app.maxquant_peptides import PeptideDetails, literal_cell
+from app.maxquant_flags import is_decoy
 from app.module_contracts import record_execution
 from app.maxquant_reference import search_reference, fasta_annotations, ncbi_annotations
 from app.proteomics import RUNS_DIR, PipelineError, RunResult
@@ -205,7 +206,7 @@ def _gene(row, accession, annotations):
 def _flags(row, values, protein):
     reasons = []
     # Classify the row by MaxQuant's own flags, never by candidate accession prefixes.
-    if values["remove_reverse"] == "true" and row.get("Reverse") == "+":
+    if values["remove_reverse"] == "true" and is_decoy(row):
         reasons.append("reverse")
     if values["remove_contaminants"] == "true" and row.get("Potential contaminant", row.get("Contaminant")) == "+":
         reasons.append("contaminant")
@@ -352,7 +353,7 @@ def run_maxquant_import(source_dir, sample_mapping=None, options=None, cancel_ev
                         gene, gene_status = _gene(row, accession, annotations) if accession else ("", "unmapped")
                         if gene_status == "accession_placeholder" and accession in fasta and fasta[accession][0]:
                             gene=fasta[accession][0];gene_status="search_fasta_explicit_gene"
-                        if not reasons and fasta and accession not in fasta and not (row.get("Reverse")=="+" or row.get("Potential contaminant",row.get("Contaminant"))=="+" or accession.startswith(("REV__","CON__"))):
+                        if not reasons and fasta and accession not in fasta and not (is_decoy(row) or row.get("Potential contaminant",row.get("Contaminant"))=="+" or accession.startswith(("REV__","CON__"))):
                             raise PipelineError(f"{paths[key].name} 第{row_number}行代表蛋白 {accession} 不在所选搜索 FASTA 中；请核对 FASTA。")
                         position = str(row.get("Position", "")) if not protein else ""
                         if not reasons and protein:
@@ -417,7 +418,7 @@ def run_maxquant_import(source_dir, sample_mapping=None, options=None, cancel_ev
         if placeholder:
             warnings.append(f"{placeholder}条输出记录尚无明确基因名，Gene name 暂存其 accession；详见整理明细。这些编号不能当作已核验的 Official Gene Symbol。可选择本次搜索对应的 NCBI feature table/GFF 后重整，或后续按 RefSeq 进行注释。")
         settings_file=folder/"import-settings.json"
-        settings_file.write_text(json.dumps({"schema_version":1,"options":values,"sample_mapping":[asdict(s) for s in samples],"canonical":canonical,"source_sha256":hashes,"source_paths":{k:str(v) for k,v in paths.items()},"source_snapshots":snapshot_paths,"search_reference":info["search_reference"],"gene_matching":"exact accession including version; no previous experimental workbooks","counts":dict(counts),"warnings":warnings,"site_sequence_field":"Modified sequence or Acetyl (K) Probabilities; kept as source text","protein_group_policy":"one row per group; first majority accession; never explode shared intensity","flag_filter_policy":"row Reverse/Potential contaminant (+) only; candidate REV__/CON__ prefixes never exclude a row; other quality filters apply independently","peptide_details":peptide_details.summary},ensure_ascii=False,indent=2),encoding="utf-8")
+        settings_file.write_text(json.dumps({"schema_version":1,"options":values,"sample_mapping":[asdict(s) for s in samples],"canonical":canonical,"source_sha256":hashes,"source_paths":{k:str(v) for k,v in paths.items()},"source_snapshots":snapshot_paths,"search_reference":info["search_reference"],"gene_matching":"exact accession including version; no previous experimental workbooks","counts":dict(counts),"warnings":warnings,"site_sequence_field":"Modified sequence or Acetyl (K) Probabilities; kept as source text","protein_group_policy":"one row per group; first majority accession; never explode shared intensity","flag_filter_policy":"row Reverse/Decoy/Potential contaminant (+) only; either Reverse or Decoy marks a decoy row; candidate REV__/CON__ prefixes never exclude a row; other quality filters apply independently","peptide_details":peptide_details.summary},ensure_ascii=False,indent=2),encoding="utf-8")
         report=folder/"整理报告.txt"
         log="\n".join(warnings)+"\n\n肽段第二部分："+"、".join(peptide_details.summary["worksheets"])+"；Intensity为原始evidence信号，保留全部候选编号；唯一性按Peptide ID关联，空评分保持空值。\n\n"+"\n".join(f"{key}: {value}" for key,value in sorted(counts.items()))
         detail_counts = peptide_details.summary["counts"]
@@ -428,7 +429,7 @@ def run_maxquant_import(source_dir, sample_mapping=None, options=None, cancel_ev
                 f"其中MATCH：{detail_counts.get('missing_modified_sequence_match', 0)}条；"
                 f"MS/MS：{detail_counts.get('missing_modified_sequence_msms', 0)}条；"
                 f"类型未明确：{detail_counts.get('missing_modified_sequence_unknown', 0)}条。")
-        log += ("\n\n主表反向库/污染物筛选：只按本行 Reverse / Potential contaminant 的 + 标记及对应开关删除。"
+        log += ("\n\n主表反向库/污染物筛选：只按本行 Reverse 或 Decoy 任一为 +、Potential contaminant 为 + 的标记及对应开关删除。"
                 "未标记时，候选编号含 REV__ / CON__（包括全部成员带前缀）均不触发这两项删除。"
                 "Only identified by site、位点定位概率、特异肽段门槛及输入有效性检查仍独立执行。")
         report.write_text(log,encoding="utf-8")

@@ -16,6 +16,7 @@ from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from app.proteomics import PipelineError
+from app.maxquant_flags import is_decoy
 
 MAX_DATA_ROWS = 1_048_575  # Excel row limit minus the header.
 HEADERS = (
@@ -169,7 +170,7 @@ class PeptideDetails:
                 counts["excluded_sample"] += 1
                 continue
             reasons = []
-            if self.options["remove_reverse"] == "true" and row.get("Reverse") == "+":
+            if self.options["remove_reverse"] == "true" and is_decoy(row):
                 reasons.append("reverse")
             if self.options["remove_contaminants"] == "true" and row.get("Potential contaminant", row.get("Contaminant")) == "+":
                 reasons.append("contaminant")
@@ -266,7 +267,7 @@ class PeptideDetails:
                    "worksheets": names, "columns": HEADERS, "counts": dict(counts),
                    "representative_policy": "first Leading razor protein; then first Leading proteins; then first Proteins; retain all candidates",
                    "unique_join": "evidence.Peptide ID equals peptides.id; Sequence must match",
-                   "filter_policy": "selected experiments; evidence row Reverse/Potential contaminant only; independent of main-sheet filters",
+                   "filter_policy": "selected experiments; evidence row Reverse/Decoy/Potential contaminant only; either Reverse or Decoy marks a decoy row; independent of main-sheet filters",
                    "intensity_policy": "raw evidence Intensity; missing remains blank; no allocation, normalization, correction or deduplication",
                    "sequence_policy": "Modified sequence is source text; never filled or reconstructed; appended Type, identification label and missing reason explain source blanks",
                    "experiment_mapping": self.mapping}

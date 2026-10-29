@@ -57,6 +57,49 @@ class MaxQuantRowFlagTests(unittest.TestCase):
             self.assertEqual(rows[identifier]['status'], 'excluded')
             self.assertEqual(rows[identifier]['reasons'], reason)
 
+    def test_decoy_column_without_reverse_filters_both_primary_tables(self):
+        f = self.fixture
+        fixtures.write_tsv(f.txt / 'proteinGroups.txt',
+                           ['Decoy' if key == 'Reverse' else key for key in fixtures.PH],
+                           [f.pro, {**f.pro, 'id': '11', 'Decoy': '+'}])
+        fixtures.write_tsv(f.txt / 'Acetyl (K)Sites.txt',
+                           ['Decoy' if key == 'Reverse' else key for key in fixtures.AH],
+                           [f.ace, {**f.ace, 'id': '21', 'Decoy': '+', 'Proteins': ''}])
+        result = f.run_import()
+        self.assertEqual(result.metrics['protein_output'], '1')
+        self.assertEqual(result.metrics['acetyl_output'], '1')
+        self.assertEqual(result.metrics['protein_excluded_reverse'], '1')
+        self.assertEqual(result.metrics['acetyl_excluded_reverse'], '1')
+        self.assertEqual(f.rows(result.run_dir / 'pro.xlsx')[1],
+                         ('P2', 'beta [species]', 'gene2', 3, 4, 5, 6, 1, 2, 3))
+        self.assertEqual(f.rows(result.run_dir / 'ace.xlsx', 2)[0],
+                         ('P2', 22, 'K', 'beta [species]', 'gene2', 'AK(1)R', 40, 50, 60, 10, 20, 30))
+        with (result.run_dir / '整理明细.csv').open(encoding='utf-8-sig') as stream:
+            audit = {row['maxquant_id']: row for row in csv.DictReader(stream)}
+        self.assertEqual(audit['11']['reasons'], 'reverse')
+        self.assertEqual(audit['21']['reasons'], 'reverse')
+
+    def test_either_explicit_decoy_flag_wins_without_double_counting(self):
+        for flags in ({'Decoy': '+'}, {'Reverse': '', 'Decoy': '+'},
+                      {'Reverse': '+', 'Decoy': ''}, {'Reverse': '+', 'Decoy': '+'}):
+            for protein in (True, False):
+                with self.subTest(flags=flags, protein=protein):
+                    self.assertEqual(_flags(flags, settings(), protein), ['reverse'])
+                    self.assertEqual(_flags(flags, settings({'remove_reverse': 'false'}), protein), [])
+        self.assertEqual(_flags({'Reverse': '', 'Decoy': '', 'Protein IDs': 'REV__R1'},
+                                settings(), True), [])
+
+    def test_disabling_reverse_filter_retains_valid_decoy_flagged_primary_rows(self):
+        f = self.fixture
+        fixtures.write_tsv(f.txt / 'proteinGroups.txt', [*fixtures.PH, 'Decoy'],
+                           [f.pro, {**f.pro, 'id': '11', 'Majority protein IDs': 'P1', 'Decoy': '+'}])
+        fixtures.write_tsv(f.txt / 'Acetyl (K)Sites.txt', [*fixtures.AH, 'Decoy'],
+                           [f.ace, {**f.ace, 'id': '21', 'Protein': 'P1',
+                                    'Leading proteins': 'P1', 'Position': '11', 'Decoy': '+'}])
+        result = f.run_import({'remove_reverse': 'false'})
+        self.assertEqual(result.metrics['protein_output'], '2')
+        self.assertEqual(result.metrics['acetyl_output'], '2')
+
     def test_unflagged_all_prefix_groups_are_retained_as_requested(self):
         f = self.fixture
         for i, accession in enumerate(('REV__R1', 'CON__C1', 'REV__R2')):

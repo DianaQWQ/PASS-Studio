@@ -40,7 +40,7 @@ TOPICS = {
     "maxquant": ("MaxQuant 原始结果整理",(
         ("功能边界","将已完成搜索的 proteinGroups.txt 与 Acetyl (K)Sites.txt 整理为 pro.xlsx 和 ace.xlsx；不运行 MaxQuant 搜索，也不计算归一化、FC、P值或蛋白丰度矫正。矫正仍在后续乙酰化组预处理中完成。"),
         ("强度与样本","pro 读取 LFQ intensity；ace 只读取 Intensity 样本总列，不叠加 ___1/___2/___3 分项。样本按分组映射到 SCRaV/Con 标准列，原名保存在 sample-mapping.csv。乙酰化要求三对三。"),
-        ("筛选","反向库/污染物只按本行Reverse或Potential contaminant的+标记及对应开关删除；未标记时，候选中出现REV__/CON__（包括全部成员带前缀）均不触发这两项删除。其他质量筛选独立执行。蛋白组默认排除 Only identified by site。K位点定位概率默认≥0.75，设为0关闭；Unique peptides 默认0，不附加门槛。原始零值、全零行保留，缺失强度按0记录；非数字/负数/无穷强度报错。每条排除原因写入明细。"),
+        ("筛选","反向库按本行Reverse或Decoy任一为+及对应开关删除；污染物按本行Potential contaminant的+标记及对应开关删除。未标记时，候选中出现REV__/CON__（包括全部成员带前缀）均不触发这两项删除。其他质量筛选独立执行。蛋白组默认排除 Only identified by site。K位点定位概率默认≥0.75，设为0关闭；Unique peptides 默认0，不附加门槛。原始零值、全零行保留，缺失强度按0记录；非数字/负数/无穷强度报错。每条排除原因写入明细。"),
         ("蛋白组与基因注释","一个蛋白组只输出一行，选第一 Majority protein ID 作代表，完整成员保留在明细；不向多蛋白复制同一强度。基因名优先按完整 accession 匹配本次搜索的同版 NCBI feature table/GFF，其次明确基因字段或本次FASTA的GN/LOC标签；禁止使用旧 pro/ace 表作参照；歧义和缺失用accession占位并标记，不猜测名称。原始LOC保持原样。"),
         ("位点字段","使用 MaxQuant Protein/Position 的对应代表位点；没有时按 Leading proteins 与 Positions within proteins 对齐。Modified sequence列保留来源文本；缺少时使用 Acetyl (K) Probabilities 标注肽段，仅作标签，不代表重建完整修饰肽。"),
         ("肽段明细（第二部分）","pro.xlsx、ace.xlsx在首表Sheet1之后自动附加Peptide_quant，从本次evidence.txt保留所选样本的逐条肽段观测；用Peptide ID对应peptides.txt的id，精确补充Unique (Groups)和Unique (Proteins)。明细保留全部候选蛋白、Leading信息、分组ID、Raw file、原样本名和规范样本名，以及修饰、鉴定质量和Intensity。组唯一不等于单个蛋白唯一；Intensity不是蛋白LFQ，不向候选蛋白分摊或复制。末尾新增Type（原始值）、鉴定方式、修饰序列空缺原因三列：MATCH表示匹配转移，MS/MS表示直接鉴定；源类型缺失或未知时明确标记。Modified sequence保留原值，不按修饰名称补写位置；空白不代表未修饰，MS/MS记录为空时提示回查。整理报告汇总空白及其鉴定类型数量。共31列，Gene name (reference)与首表Gene name区分。第二部分仅附在原整理的pro/ace；向导input.xlsx及后续预处理输出不重复附带大肽段表，需回原整理工作簿查看。"),
@@ -144,7 +144,7 @@ TOPICS = {
              "图形参数窗口右上角 ? 可查看当前图；蛋白组预处理使用保存的分析参数，乙酰化使用固定修正版规则。"
              "邮箱仅供当次联网使用，不写入预设。"),
             ("失败续跑", "点击“继续未完成批次”，选择旧批次技术结果内的resume.json，恢复原输入和参数。核对文件与软件版本后复用成功步骤，重试失败步骤。修改过输入、参数、输出或软件版本时应重新运行。每次续跑保存到新目录，旧结果保留；旧版本没有续跑记录时不能直接续跑。"),
-            ("结果", "生成批次汇总与逐模块结果。请检查每项的实际状态；勾选模块不表示运行已成功。"+COMMON_OUTPUT),
+            ("结果", "生成批次汇总与逐模块结果。网页总览保存在本次任务输出目录的结果说明.html，与图表和完整结果同级；运行结束可点击“查看结果网页总览”，也可勾选结束后自动打开。部分成功、取消或全失败时按实际保存结果显示；新任务开始会清除上一任务的网页入口。请检查每项的实际状态；勾选模块不表示运行已成功。"+COMMON_OUTPUT),
         ),
         ("app/presets.py", "app/preset_ui.py"),
     ),

@@ -217,6 +217,46 @@ class MaxQuantPeptideTests(unittest.TestCase):
             self.assertIsNone(row[key], key)
         self.assertEqual(row['Mass error [ppm]'], -12.5)
 
+    def test_decoy_only_schema_filters_empty_candidate_record_before_validation(self):
+        header = ['Decoy' if key == 'Reverse' else key for key in EVIDENCE_HEADER]
+        decoy = {**self.evidence, 'id': '8', 'Decoy': '+', 'Proteins': '',
+                 'Leading razor protein': '', 'Leading proteins': 'REV__P2'}
+        self.write_details([self.evidence, decoy], evidence_header=header)
+        paths = [self.txt / name for name in ('evidence.txt', 'peptides.txt')]
+        before = {path: hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}
+        result = self.run_import()
+        for name in ('pro.xlsx', 'ace.xlsx'):
+            rows = self.details(result, name)
+            self.assertEqual(len(rows), 1)
+            self.assertEqual((rows[0]['ID'], rows[0]['Intensity']), ('7', 12345.5))
+        self.assertEqual(result.metrics['peptide_excluded_reverse'], '1')
+        self.assertEqual(result.metrics['peptide_excluded_flag'], '1')
+        self.assertEqual(before, {path: hashlib.sha256(path.read_bytes()).hexdigest() for path in paths})
+
+    def test_both_decoy_columns_are_honored_and_row_is_counted_once(self):
+        header = (*EVIDENCE_HEADER, 'Decoy')
+        rows = [self.evidence,
+                {**self.evidence, 'id': '8', 'Reverse': '', 'Decoy': '+'},
+                {**self.evidence, 'id': '9', 'Reverse': '+', 'Decoy': ''},
+                {**self.evidence, 'id': '10', 'Reverse': '+', 'Decoy': '+'}]
+        self.write_details(rows, evidence_header=header)
+        result = self.run_import()
+        self.assertEqual(len(self.details(result)), 1)
+        self.assertEqual(result.metrics['peptide_excluded_reverse'], '3')
+        self.assertEqual(result.metrics['peptide_excluded_flag'], '3')
+        retained = self.run_import({'remove_reverse': 'false'})
+        self.assertEqual([row['ID'] for row in self.details(retained)], ['7', '8', '9', '10'])
+
+    def test_empty_candidates_still_fail_when_not_excluded_as_decoy(self):
+        header = ['Decoy' if key == 'Reverse' else key for key in EVIDENCE_HEADER]
+        missing = {**self.evidence, 'Proteins': ''}
+        self.write_details([missing], evidence_header=header)
+        with self.assertRaisesRegex(PipelineError, '代表蛋白不在 Proteins'):
+            self.run_import()
+        self.write_details([{**missing, 'Decoy': '+'}], evidence_header=header)
+        with self.assertRaisesRegex(PipelineError, '代表蛋白不在 Proteins'):
+            self.run_import({'remove_reverse': 'false'})
+
     def test_match_blanks_are_explained_in_both_files_without_fabricated_sequence(self):
         import json
         rows = [{**self.evidence, 'id': str(i), 'Type': kind,

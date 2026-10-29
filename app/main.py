@@ -367,7 +367,7 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
         elif page == "presets":
             self.title_label.configure(text="预设批处理")
             self.subtitle_label.configure(
-                text="保存模块组合和参数；为多组数据一键顺序运行并生成批次汇总")
+                text="保存模块组合和参数；一键顺序运行，生成批次汇总和结果网页总览")
             if self.preset_panel is None or not self.preset_panel.winfo_exists():
                 self.preset_panel = PresetPanel(self.page_body, self)
             self.preset_panel.pack(fill="both", expand=True)

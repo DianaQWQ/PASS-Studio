@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import csv
 import hashlib
-import html
 import json
 import os
 import re
@@ -18,7 +17,6 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Sequence
-from urllib.parse import quote
 
 if TYPE_CHECKING:
     from app.proteomics import RunResult
@@ -189,35 +187,8 @@ def _image_folder(images: list[str], fallback: Path) -> str:
 
 
 def _report(task: dict, destination: Path) -> None:
-    esc = lambda value: html.escape(str(value), quote=True)
-    images = []
-    for filename in task["images"]:
-        path = Path(filename)
-        try:
-            href = quote(path.relative_to(Path(task["folder"])).as_posix(), safe="/") if not task["legacy"] else path.as_uri()
-        except ValueError:
-            href = path.as_uri()
-        link = f'<a href="{esc(href)}">{esc(path.name)}</a>'
-        if path.suffix.lower() == ".png":
-            link += f'<br><img loading="lazy" src="{esc(href)}" alt="{esc(path.stem)}">'
-        images.append(f"<li>{link}</li>")
-    warnings = "".join(f"<li>{esc(value)}</li>" for value in task["warnings"])
-    sources = "".join(f"<li>{esc(value)}</li>" for value in task["source_dirs"])
-    body = (
-        '<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
-        f'<title>{esc(task["title"])}</title>'
-        '<style>body{font:16px Arial,sans-serif;max-width:1100px;margin:32px auto;padding:0 24px;line-height:1.65}'
-        'img{max-width:100%;max-height:700px}code{overflow-wrap:anywhere}li{margin:12px 0}</style>'
-        f'<h1>{esc(task["title"])}</h1><p>项目：{esc(task["project"])}　数据集：{esc(task["dataset"])}</p>'
-        f'<p>时间：{esc(task["created_at"])}　状态：{esc(task["status"])}</p>'
-        f'<h2>结果图片</h2><ul>{"".join(images) or "<li>本次没有图片。</li>"}</ul>'
-        '<h2>数据与参数</h2><p>完整文件、校验值与运行参数记录在 '
-        '<a href="task.json">task.json</a> 中。每个模块的运行目录保留完整来源链。</p>'
-        f'<h2>技术运行目录</h2><ul>{sources}</ul>'
-        + (f'<h2>提示</h2><ul>{warnings}</ul>' if warnings else "")
-        + '</html>'
-    )
-    destination.write_text(body, encoding="utf-8")
+    from app.result_figures import write_figure_report
+    write_figure_report(task, destination)
 
 
 class ResultsLibrary:
@@ -266,6 +237,14 @@ class ResultsLibrary:
                             if isinstance(record, dict) and "source_dir" in record:record["source_dir"] = relocate(record["source_dir"])
                     if "image_folder" in task:
                         task["image_folder"] = relocate(task["image_folder"])
+                    for figure in task.get("figures", []):
+                        if not isinstance(figure, dict):
+                            continue
+                        if "source_dir" in figure:
+                            figure["source_dir"] = relocate(figure["source_dir"])
+                        for field in ("files", "sources"):
+                            if isinstance(figure.get(field), dict):
+                                figure[field] = {key: relocate(value) for key, value in figure[field].items()}
                     for record in task.get("records", []):
                         if not isinstance(record, dict):
                             continue
@@ -640,6 +619,12 @@ class ResultsLibrary:
         if not folder.is_relative_to(self.root):raise ValueError("任务不在当前保存位置内")
         with self._lock:
             task=json.loads((folder/"执行信息.json").read_text(encoding="utf-8"))
+            previous_figures = []
+            if (folder / "task.json").is_file():
+                try:
+                    previous_figures = json.loads((folder / "task.json").read_text(encoding="utf-8")).get("figures", [])
+                except (OSError, ValueError):
+                    pass
             task.update(folder=str(folder),metadata_folder=str(folder),legacy=False,images=[],source_dirs=[],records=[],warnings=[])
             run_root=folder/"完整结果"
             known={_identity(result.run_dir):(label,result) for label,result in results}
@@ -679,7 +664,11 @@ class ResultsLibrary:
             elif any(value not in ("complete",) for value in statuses):task["status"]="partial" if "complete" in statuses else "failed"
             else:task["status"]="complete" if statuses else "running"
             if requested_status in ("partial","failed","cancelled"):task["status"]=requested_status
-            task["image_folder"]=_image_folder(task["images"],run_root)
+            from app.result_figures import figure_catalog, materialize_figures
+            task['figures'] = materialize_figures(figure_catalog(task, prefer_saved=False),
+                                                 folder / '图表', previous=previous_figures)
+            task['images'] = [path for figure in task['figures'] for path in figure['files'].values()]
+            task["image_folder"] = str(folder / '图表') if (folder / '图表').is_dir() else _image_folder(task['images'], run_root)
             _write_json(folder/"task.json",task)
             _report(task,folder/"结果说明.html")
             try:self._index()

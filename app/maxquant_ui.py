@@ -26,7 +26,7 @@ def settings_dialog(parent, initial, on_save):
         path=filedialog.askopenfilename(parent=dialog,filetypes=[("NCBI 注释","*.txt *.gz *.gff *.gff3")])
         if path:vars["reference_file"].set(path)
     ttk.Button(body,text="选择参照表…",command=browse).grid(row=8,column=0,sticky="w",pady=6)
-    for row,(key,label) in enumerate((("remove_reverse","排除 Reverse"),("remove_contaminants","排除 Potential contaminant"),("remove_site_only","蛋白组排除 Only identified by site")),9):
+    for row,(key,label) in enumerate((("remove_reverse","排除 Reverse / Decoy"),("remove_contaminants","排除 Potential contaminant"),("remove_site_only","蛋白组排除 Only identified by site")),9):
         ttk.Checkbutton(body,text=label,variable=vars[key],onvalue="true",offvalue="false").grid(row=row,column=0,sticky="w")
     ttk.Label(body,text="预设中的此阶段固定输出两表，要求两组各三重复；样本名无法识别时请先在独立模块整理。\n不计算归一化、FC/P 或蛋白丰度矫正。",wraplength=540).grid(row=12,column=0,sticky="w",pady=10)
     def save():
@@ -70,7 +70,7 @@ class MaxQuantPanel(tk.Frame):
         fasta_entry=ttk.Entry(form,textvariable=self.option_vars["fasta_file"]);fasta_entry.grid(row=9,column=0,sticky="ew",pady=3);self.controls.append(fasta_entry)
         ttk.Label(form,text="下行是本次搜索 FASTA。基因名来自同版 NCBI 注释或明确的 GN/LOC 字段；禁止复用旧 pro/ace 表。未匹配者用 accession 占位并标记。",wraplength=490,foreground="#63758d").grid(row=10,column=0,sticky="w",pady=(3,8))
         filters=ttk.LabelFrame(form,text="整理筛选",padding=8);filters.grid(row=11,column=0,sticky="ew")
-        for row,(key,label) in enumerate((("remove_reverse","排除 Reverse"),("remove_contaminants","排除污染物"),("remove_site_only","蛋白组排除 Only identified by site"))):
+        for row,(key,label) in enumerate((("remove_reverse","排除 Reverse / Decoy"),("remove_contaminants","排除污染物"),("remove_site_only","蛋白组排除 Only identified by site"))):
             b=ttk.Checkbutton(filters,text=label,variable=self.option_vars[key],onvalue="true",offvalue="false");b.grid(row=row,column=0,columnspan=2,sticky="w");self.controls.append(b)
         for row,(key,label) in enumerate((("localization_min","K 位点定位概率 ≥"),("min_unique_peptides","蛋白组最少 Unique peptides")),3):
             ttk.Label(filters,text=label).grid(row=row,column=0,sticky="w",pady=4)

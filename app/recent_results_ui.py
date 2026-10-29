@@ -9,6 +9,7 @@ from tkinter import ttk
 from app.results_history_ui import DATASET_LABELS, STATUS_LABELS
 from app.results_library import native_path
 from app.zoom_preview import ZoomImagePreview
+from app.result_figures import figure_catalog, preferred_path, figure_caption
 
 
 class ResultPreview(tk.Toplevel):
@@ -18,15 +19,16 @@ class ResultPreview(tk.Toplevel):
         super().__init__(app)
         self.app = app
         self.title("结果预览 · " + str(entry.get("title", "任务")))
-        self.geometry("960x650")
-        self.minsize(760, 480)
+        self.geometry("1100x720")
+        self.minsize(900, 540)
         self.columnconfigure(0, weight=1)
         self.rowconfigure(1, weight=1)
-        self.paths = [native_path(path) for path in entry.get("images", [])]
+        self.figures = figure_catalog(entry)
+        self.paths = [preferred_path(figure) for figure in self.figures]
         self.folder = native_path(entry["folder"])
         toolbar = ttk.Frame(self, padding=10)
         toolbar.grid(row=0, column=0, sticky="ew")
-        ttk.Label(toolbar, text="PNG 可缩放、拖动；PDF / SVG 可双击打开原文件。").pack(side="left")
+        ttk.Label(toolbar, text=f"共 {len(self.figures)} 张图；同一图形的 PNG / PDF / SVG 合并显示。").pack(side="left")
         ttk.Button(toolbar, text="打开任务文件夹",
                    command=lambda: app._open_raw_path(self.folder)).pack(side="right")
         panes = ttk.Panedwindow(self, orient="horizontal")
@@ -34,19 +36,31 @@ class ResultPreview(tk.Toplevel):
         files = ttk.Frame(panes)
         files.columnconfigure(0, weight=1)
         files.rowconfigure(0, weight=1)
-        self.image_list = tk.Listbox(files, exportselection=False, width=29, relief="flat")
+        self.image_list = tk.Listbox(files, exportselection=False, width=35, relief="flat")
         self.image_list.grid(row=0, column=0, sticky="nsew")
         scroll = ttk.Scrollbar(files, command=self.image_list.yview)
         scroll.grid(row=0, column=1, sticky="ns")
         self.image_list.configure(yscrollcommand=scroll.set)
         panes.add(files, weight=0)
-        self.preview = ZoomImagePreview(panes, initial_text="此任务没有图片，可打开任务文件夹查看表格。")
-        panes.add(self.preview, weight=1)
-        for path in self.paths:
-            try:
-                label = str(path.relative_to(self.folder))
-            except ValueError:
-                label = path.name
+        viewer = ttk.Frame(panes)
+        viewer.columnconfigure(0, weight=1)
+        viewer.rowconfigure(2, weight=1)
+        self.caption_var = tk.StringVar(master=self)
+        ttk.Label(viewer, textvariable=self.caption_var, wraplength=510, justify="left").grid(
+            row=0, column=0, sticky="ew", pady=(0, 6))
+        formats = ttk.Frame(viewer)
+        formats.grid(row=1, column=0, sticky="w", pady=(0, 6))
+        self.format_buttons = {}
+        for extension in ('.png', '.pdf', '.svg'):
+            button = ttk.Button(formats, text="打开 " + extension[1:].upper(),
+                                command=lambda ext=extension: self._open_format(ext), state="disabled")
+            button.pack(side="left", padx=(0, 6))
+            self.format_buttons[extension] = button
+        self.preview = ZoomImagePreview(viewer, initial_text="此任务没有图片，可打开任务文件夹查看表格。")
+        self.preview.grid(row=2, column=0, sticky="nsew")
+        panes.add(viewer, weight=1)
+        for path, figure in zip(self.paths, self.figures):
+            label = figure.get('display_title', figure['title'])
             self.image_list.insert("end", label + ("（文件缺失）" if not path.is_file() else ""))
         self.image_list.bind("<<ListboxSelect>>", self._select_image)
         self.image_list.bind("<Double-1>", self._open_image)
@@ -62,6 +76,11 @@ class ResultPreview(tk.Toplevel):
         if not selected:
             return
         path = self.paths[selected[0]]
+        figure = self.figures[selected[0]]
+        self.caption_var.set(figure_caption(figure))
+        for extension, button in self.format_buttons.items():
+            value = figure['files'].get(extension)
+            button.configure(state="normal" if value and native_path(value).is_file() else "disabled")
         if not path.is_file():
             self.preview.clear(f"图片已移动或缺失：\n{path}")
         elif path.suffix.lower() != ".png":
@@ -77,6 +96,13 @@ class ResultPreview(tk.Toplevel):
         selected = self.image_list.curselection()
         if selected:
             self.app._open_raw_path(self.paths[selected[0]])
+
+    def _open_format(self, extension):
+        selected = self.image_list.curselection()
+        if selected:
+            path = self.figures[selected[0]]['files'].get(extension)
+            if path and native_path(path).is_file():
+                self.app._open_raw_path(native_path(path))
 
 
 class RecentResultsPanel(ttk.Frame):

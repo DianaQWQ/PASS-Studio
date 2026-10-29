@@ -16,7 +16,7 @@ from app import maxquant_import as native
 SOURCE_PARAMETERS=(
     ParameterSpec("reference_file","基因名称对照文件","",kind="file",description="与本次搜索数据库配套的 NCBI 注释（feature table / GFF），禁止使用旧 pro/ace 表。识别到已配套版本时自动填写。"),
     ParameterSpec("fasta_file","本次搜索使用的蛋白库","",kind="file",description="搜索使用的 FASTA 文件。保留基因字段、蛋白说明和编号核对依据。"),
-    ParameterSpec("remove_reverse","去除反向库记录","true",("true","false"),kind="boolean",description="只按本行 Reverse=+ 排除；不根据候选编号中的 REV__ 前缀删除。"),
+    ParameterSpec("remove_reverse","去除反向库/Decoy记录","true",("true","false"),kind="boolean",description="本行 Reverse 或 Decoy 任一为 + 时排除；不根据候选编号中的 REV__ 前缀删除。"),
     ParameterSpec("remove_contaminants","去除污染物记录","true",("true","false"),kind="boolean",description="只按本行 Potential contaminant=+ 排除；不根据候选编号中的 CON__ 前缀删除。"),
 )
 

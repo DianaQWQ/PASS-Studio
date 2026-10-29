@@ -10,6 +10,7 @@ from tkinter import filedialog, ttk
 from app.zoom_preview import ZoomImagePreview
 from app.results_library import native_path
 from app.proteomics import RunResult
+from app.result_figures import figure_catalog, preferred_path, figure_caption
 
 
 DATASET_LABELS = {
@@ -38,6 +39,8 @@ class ResultsHistoryPanel(ttk.Frame):
         self.entries: dict[str, dict] = {}
         self.selected_entry: dict | None = None
         self.image_paths: list[Path] = []
+        self.figures: list[dict] = []
+        self.caption_var = tk.StringVar(master=self)
         self._dataset_keys: dict[str, str | None] = {"全部数据集": None}
         self.columnconfigure(0, weight=1)
         self.rowconfigure(3, weight=1)
@@ -87,7 +90,7 @@ class ResultsHistoryPanel(ttk.Frame):
         for key, label, width in (
             ("time", "生成时间", 146), ("title", "任务", 210),
             ("dataset", "数据集", 105), ("project", "项目", 130),
-            ("status", "状态", 80), ("images", "图片", 48),
+            ("status", "状态", 80), ("images", "图表", 48),
         ):
             self.task_tree.heading(key, text=label)
             self.task_tree.column(key, width=width, minwidth=45, stretch=key in {"title", "project"})
@@ -105,7 +108,7 @@ class ResultsHistoryPanel(ttk.Frame):
                   foreground="#63758d").grid(row=0, column=0, sticky="w", pady=(9, 6))
         actions = ttk.Frame(detail)
         actions.grid(row=1, column=0, sticky="ew", pady=(0, 8))
-        self.images_button = ttk.Button(actions, text="打开图片目录", state="disabled",
+        self.images_button = ttk.Button(actions, text="打开图表目录", state="disabled",
                                         command=self._open_images)
         self.images_button.pack(side="left")
         self.folder_button = ttk.Button(actions, text="打开任务文件夹", state="disabled",
@@ -125,8 +128,8 @@ class ResultsHistoryPanel(ttk.Frame):
         image_frame = ttk.Frame(viewer)
         image_frame.columnconfigure(0, weight=1)
         image_frame.rowconfigure(1, weight=1)
-        ttk.Label(image_frame, text="任务图片（双击打开原文件）").grid(row=0, column=0, sticky="w")
-        self.image_list = tk.Listbox(image_frame, exportselection=False, width=27,
+        ttk.Label(image_frame, text="图表（同图三种格式合并显示）").grid(row=0, column=0, sticky="w")
+        self.image_list = tk.Listbox(image_frame, exportselection=False, width=34,
                                       height=9, font=("Segoe UI", 9), relief="flat")
         self.image_list.grid(row=1, column=0, sticky="nsew", pady=(5, 0))
         image_scroll = ttk.Scrollbar(image_frame, command=self.image_list.yview)
@@ -135,8 +138,22 @@ class ResultsHistoryPanel(ttk.Frame):
         self.image_list.bind("<<ListboxSelect>>", self._select_image)
         self.image_list.bind("<Double-1>", self._open_image)
         viewer.add(image_frame, weight=0)
-        self.preview = ZoomImagePreview(viewer, initial_text="选择任务图片，在此缩放预览 PNG")
-        viewer.add(self.preview, weight=1)
+        preview_frame = ttk.Frame(viewer)
+        preview_frame.columnconfigure(0, weight=1)
+        preview_frame.rowconfigure(2, weight=1)
+        ttk.Label(preview_frame, textvariable=self.caption_var, wraplength=500, justify="left").grid(
+            row=0, column=0, sticky="ew", pady=(0, 5))
+        formats = ttk.Frame(preview_frame)
+        formats.grid(row=1, column=0, sticky="w", pady=(0, 5))
+        self.format_buttons = {}
+        for extension in ('.png', '.pdf', '.svg'):
+            button = ttk.Button(formats, text="打开 " + extension[1:].upper(), state="disabled",
+                                command=lambda ext=extension: self._open_format(ext))
+            button.pack(side="left", padx=(0, 6))
+            self.format_buttons[extension] = button
+        self.preview = ZoomImagePreview(preview_frame, initial_text="选择任务图片，在此缩放预览 PNG")
+        self.preview.grid(row=2, column=0, sticky="nsew")
+        viewer.add(preview_frame, weight=1)
         panes.add(detail, weight=3)
 
     def _choose_root(self) -> None:
@@ -203,7 +220,7 @@ class ResultsHistoryPanel(ttk.Frame):
             self.task_tree.insert("", "end", iid=identifier, values=(
                 str(entry.get("created_at", "")).replace("T", " ")[:19],
                 entry.get("title", ""), DATASET_LABELS.get(entry.get("dataset"), entry.get("dataset", "")),
-                entry.get("project", ""), status, len(entry.get("images", [])),
+                entry.get("project", ""), status, len(figure_catalog(entry)),
             ))
         prefix = f"已导入 {imported} 条旧记录；" if import_legacy else ""
         self.message_var.set(f"{prefix}找到 {len(entries)} 项任务，按生成时间从新到旧排列。")
@@ -218,6 +235,10 @@ class ResultsHistoryPanel(ttk.Frame):
     def _clear_selection(self) -> None:
         self.selected_entry = None
         self.image_paths = []
+        self.figures = []
+        self.caption_var.set("")
+        for button in self.format_buttons.values():
+            button.configure(state="disabled")
         self.image_list.delete(0, "end")
         self.source_var.set("")
         self.source_combo.configure(values=())
@@ -232,14 +253,12 @@ class ResultsHistoryPanel(ttk.Frame):
         if not selected or selected[0] not in self.entries:
             return
         entry = self.selected_entry = self.entries[selected[0]]
-        self.image_paths = [native_path(path) for path in entry.get("images", [])]
+        self.figures = figure_catalog(entry)
+        self.image_paths = [preferred_path(figure) for figure in self.figures]
         self.image_list.delete(0, "end")
         folder = native_path(entry.get("folder", ""))
-        for path in self.image_paths:
-            try:
-                name = str(path.relative_to(folder))
-            except ValueError:
-                name = path.name
+        for path, figure in zip(self.image_paths, self.figures):
+            name = figure.get('display_title', figure['title'])
             self.image_list.insert("end", f"{name}{'（文件缺失）' if not path.is_file() else ''}")
         sources = [str(path) for path in entry.get("source_dirs", [])]
         self.source_combo.configure(values=sources)
@@ -269,6 +288,9 @@ class ResultsHistoryPanel(ttk.Frame):
             self.image_list.see(preferred)
             self._select_image()
         else:
+            self.caption_var.set("")
+            for button in self.format_buttons.values():
+                button.configure(state="disabled")
             self.preview.clear("此任务没有可预览图片；可打开任务文件夹查看数据。")
 
     def _select_image(self, _event: object = None) -> None:
@@ -276,6 +298,11 @@ class ResultsHistoryPanel(ttk.Frame):
         if not selected:
             return
         path = self.image_paths[selected[0]]
+        figure = self.figures[selected[0]]
+        self.caption_var.set(figure_caption(figure))
+        for extension, button in self.format_buttons.items():
+            value = figure['files'].get(extension)
+            button.configure(state="normal" if value and native_path(value).is_file() else "disabled")
         if not path.is_file():
             self.preview.clear(f"图片已移动或缺失：\n{path}")
         elif path.suffix.lower() != ".png":
@@ -325,6 +352,13 @@ class ResultsHistoryPanel(ttk.Frame):
         selected = self.image_list.curselection()
         if selected:
             self.app._open_raw_path(self.image_paths[selected[0]])
+
+    def _open_format(self, extension):
+        selected = self.image_list.curselection()
+        if selected:
+            path = self.figures[selected[0]]['files'].get(extension)
+            if path and native_path(path).is_file():
+                self.app._open_raw_path(native_path(path))
 
     def _open_images(self) -> None:
         if self.selected_entry and self.selected_entry.get("image_folder"):

@@ -1,4 +1,4 @@
-# Build a portable one-folder Windows package without replacing an older build.
+﻿# Build a portable one-folder Windows package without replacing an older build.
 $ErrorActionPreference = 'Stop'
 $project = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $python = Join-Path $project '.venv\Scripts\python.exe'
@@ -37,13 +37,13 @@ try {
     New-Item -ItemType Directory -Path $examples, $docs | Out-Null
     Copy-Item -LiteralPath (Join-Path $project 'config\batch-template.csv') -Destination $examples
     Copy-Item -LiteralPath (Join-Path $project 'config\enzyme-coverage-reference.csv') -Destination $examples
-    Copy-Item -LiteralPath (Join-Path $project 'docs\graph-modules.md') -Destination $docs
-    Copy-Item -LiteralPath (Join-Path $project 'docs\module-help.md') -Destination $docs
-    Copy-Item -LiteralPath (Join-Path $project 'docs\workspace-core.md') -Destination $docs
-    Copy-Item -LiteralPath (Join-Path $project 'docs\preset-batch.md') -Destination $docs
-    Copy-Item -LiteralPath (Join-Path $project 'docs\data-workbench.md') -Destination $docs
-    Copy-Item -LiteralPath (Join-Path $project 'docs\results-library.md') -Destination $docs
-    Copy-Item -LiteralPath (Join-Path $project 'docs\go-kegg-integration.md') -Destination $docs
+    # Ship the five maintained documents; historical snapshots stay in source.
+    foreach ($docName in @('README.md', 'AGENTS.md', 'CHANGELOG.md')) {
+        Copy-Item -LiteralPath (Join-Path $project $docName) -Destination $package
+    }
+    foreach ($docName in @('DEVELOPMENT.md', 'METHODS.md')) {
+        Copy-Item -LiteralPath (Join-Path $project ('docs\' + $docName)) -Destination $docs
+    }
 } finally {
     Pop-Location
 }

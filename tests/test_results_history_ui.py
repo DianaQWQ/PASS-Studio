@@ -95,6 +95,29 @@ class ResultsHistoryUITests(unittest.TestCase):
         self.assertEqual(result.files["PNG"].read_bytes(), original)
         self.assertTrue(native_path(archived["image_folder"]).is_dir())
 
+    def test_history_lists_named_figures_instead_of_format_duplicates(self):
+        app = self._app()
+        result = self._result('named')
+        metrics = {**result.metrics, 'stage':'graph_matrix', 'module':'graph_matrix', 'kind':'heatmap_mean'}
+        with (result.run_dir / 'run_info.tsv').open('w', encoding='utf-8', newline='') as stream:
+            writer = csv.writer(stream, delimiter='\t')
+            writer.writerow(('key','value'))
+            writer.writerows(metrics.items())
+        for extension in ('pdf','svg'):
+            path = result.run_dir / ('graph.' + extension)
+            path.write_bytes(extension.encode())
+            result.files[extension.upper()] = path
+        result = RunResult(result.run_dir, metrics, result.files, '')
+        app.record_result(result, dataset='protein', title='热图')
+        panel = app.show_advanced_results()
+        app.update()
+        self.assertEqual(panel.image_list.size(), 1)
+        self.assertIn('差异热图_组均值', panel.image_list.get(0))
+        self.assertIn('两组', panel.caption_var.get())
+        selected = panel.task_tree.selection()[0]
+        self.assertEqual(int(panel.task_tree.item(selected, 'values')[-1]), 1)
+        self.assertEqual(str(panel.format_buttons['.svg'].cget('state')), 'normal')
+
     def test_frozen_defaults_are_stable_user_paths_without_creating_them(self):
         user_home = self.root / "user"
         local = self.root / "local-appdata"

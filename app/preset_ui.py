@@ -40,6 +40,7 @@ from app.data_workflow import (
 )
 from app.graphs import catalog as graph_catalog
 from app.proteomics import CONFIG_DIR, PipelineError, RunResult
+from app.results_library import native_path
 from app.graph_ui import (
     _image_folder, _open_raw_path, _project_snapshot, _release_project,
     _result_dataset, _save_result_entry,
@@ -121,6 +122,7 @@ class PresetPanel(tk.Frame):
         self.poll_id: str | None = None
         self.batch_result: BatchResult | None = None
         self.batch_entry: dict | None = None
+        self.auto_open_overview_var = tk.BooleanVar(master=app, value=False)
         self._run_project: str | None = None
         self._run_preset: WorkflowPreset | None = None
         self._build()
@@ -343,13 +345,19 @@ class PresetPanel(tk.Frame):
         )
         self.run_button.grid(row=0, column=0, sticky="w")
         self.resume_button = ttk.Button(run_box, text="继续未完成批次…", command=self._resume)
-        self.resume_button.grid(row=4, column=0, columnspan=4, sticky="w", pady=(8, 0))
+        self.resume_button.grid(row=4, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        ttk.Checkbutton(run_box, text="结束后自动打开网页总览", variable=self.auto_open_overview_var).grid(
+            row=4, column=2, columnspan=2, sticky="e", pady=(8, 0))
         self.cancel_button = ttk.Button(
             run_box, text="取消", command=self.request_cancel, state="disabled"
         )
         self.cancel_button.grid(row=0, column=1, sticky="w", padx=(8, 0))
         result_actions = ttk.Frame(run_box)
         result_actions.grid(row=0, column=2, columnspan=2, sticky="e")
+        self.open_overview_button = ttk.Button(
+            result_actions, text="查看结果网页总览", command=self._open_batch_overview, state="disabled"
+        )
+        self.open_overview_button.pack(side="left", padx=(8, 0))
         self.open_folder_button = ttk.Button(
             result_actions, text="打开图片目录", command=self._open_batch_folder, state="disabled"
         )
@@ -1022,6 +1030,7 @@ class PresetPanel(tk.Frame):
         self.open_folder_button.configure(state="disabled")
         self.open_raw_button.configure(state="disabled")
         self.open_summary_button.configure(state="disabled")
+        self.open_overview_button.configure(state="disabled")
         self.batch_result = None
         self.progress.configure(maximum=max(1, len(items) * len(stages)), value=0)
         self.status_var.set(f"正在运行：共 {len(items)} 组，{len(stages)} 个模块。")
@@ -1099,6 +1108,7 @@ class PresetPanel(tk.Frame):
                     "complete": "完成", "failed": "失败", "cancelled": "已取消",
                     "skipped": "跳过",
                 }.get(item.status, item.status))
+        self.batch_entry = None
         self._archive_batch(payload)
         self._end_running()
         self.open_folder_button.configure(state="normal")
@@ -1109,10 +1119,20 @@ class PresetPanel(tk.Frame):
             "complete": "全部完成", "partial": "部分完成", "failed": "全部失败",
             "cancelled": "已取消",
         }.get(payload.status, payload.status)
-        self.status_var.set(f"{title}。批次目录：{payload.run_dir}")
+        overview = self._batch_overview_path()
+        overview_ready = overview is not None and overview.is_file()
+        self.open_overview_button.configure(state="normal" if overview_ready else "disabled")
+        self.status_var.set(f"{title}。" + ("结果网页已保存，可点击“查看结果网页总览”。" if overview_ready
+                                             else f"批次目录：{payload.run_dir}"))
         self._append_log(f"批次状态：{title}\n汇总文件：{payload.summary_file}")
+        if overview_ready:
+            self._append_log(f"结果网页总览：{overview}")
+        else:
+            self._append_log("结果网页总览未生成或不可用；本次技术结果仍保留在批次目录中。")
         if self.app.close_after_cancel:
             self.app.destroy()
+        elif overview_ready and self.auto_open_overview_var.get():
+            self._open_batch_overview()
 
     def _archive_batch(self, payload: BatchResult) -> None:
         results = []
@@ -1133,7 +1153,13 @@ class PresetPanel(tk.Frame):
                 label = f"{item.index:02d} · {item.label} · {dataset} · {STAGE_LABELS.get(stage, stage)}"
                 results.append((label, result))
         if not results:
-            return
+            if not payload.summary_file.is_file():
+                return
+            # An all-failed/cancelled batch still has a real summary to report.
+            results.append(("批次运行汇总", RunResult(
+                payload.run_dir, {"stage": "batch", "status": payload.status},
+                {"批次汇总 CSV": payload.summary_file}, payload.log,
+            )))
         dataset = next(iter(datasets)) if len(datasets) == 1 else "批处理"
         self.status_var.set("计算完成，正在保存到项目结果…")
         self.update_idletasks()
@@ -1144,6 +1170,8 @@ class PresetPanel(tk.Frame):
         )
 
     def _finish_error(self, error: object) -> None:
+        self.batch_entry = None
+        self.open_overview_button.configure(state="disabled")
         self._end_running()
         self.status_var.set(f"批次启动失败：{error}")
         self._append_log(getattr(error, "log", "") or str(error))
@@ -1186,6 +1214,18 @@ class PresetPanel(tk.Frame):
     def _open_summary(self) -> None:
         if self.batch_result is not None and self.batch_result.summary_file.is_file():
             _open_raw_path(self.app, self.batch_result.summary_file)
+
+    def _batch_overview_path(self) -> Path | None:
+        folder = self.batch_entry.get("folder") if self.batch_entry else None
+        return native_path(folder) / "结果说明.html" if folder else None
+
+    def _open_batch_overview(self) -> None:
+        path = self._batch_overview_path()
+        if path is not None and path.is_file():
+            _open_raw_path(self.app, path)
+        else:
+            self.open_overview_button.configure(state="disabled")
+            self.status_var.set("本次结果网页已移动、缺失或尚未生成；请查看本次任务输出目录。")
 
     def destroy(self) -> None:
         if self.poll_id is not None:

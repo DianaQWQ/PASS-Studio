@@ -116,6 +116,33 @@ class RecentResultsUITests(unittest.TestCase):
         self.assertFalse(window.winfo_exists())
         self.assertTrue(panel.winfo_exists())
 
+    def test_one_figure_has_named_caption_and_three_format_buttons(self):
+        source = self.source('three-formats')
+        metrics = {'status':'complete', 'module':'graph_matrix', 'stage':'graph_matrix',
+                   'kind':'pca', 'dataset':'protein'}
+        with (source.run_dir / 'run_info.tsv').open('w', encoding='utf-8', newline='') as stream:
+            writer = csv.writer(stream, delimiter='\t')
+            writer.writerow(('key','value'))
+            writer.writerows(metrics.items())
+        for extension in ('pdf','svg'):
+            path = source.run_dir / ('graph.' + extension)
+            path.write_bytes(extension.encode())
+            source.files[extension.upper()] = path
+        source = RunResult(source.run_dir, metrics, source.files, '')
+        entry = self.app.record_result(source, dataset='protein', title='质控')
+        panel = self.overview()
+        panel.preview_button.invoke()
+        dialog = panel.preview_window
+        self.app.update()
+        self.assertEqual(dialog.image_list.size(), 1)
+        self.assertIn('PCA主成分图', dialog.image_list.get(0))
+        self.assertIn('整体差异', dialog.caption_var.get())
+        pdf = next(path for path in entry['images'] if path.endswith('.pdf'))
+        with patch.object(self.app, '_open_raw_path') as opener:
+            dialog.format_buttons['.pdf'].invoke()
+            opener.assert_called_once_with(native_path(pdf))
+        dialog.destroy()
+
     def test_changing_result_location_clears_overview_and_preserves_old_files(self):
         entry=self.app.record_result(self.source('old-location'), dataset='protein', title='旧任务')
         panel=self.overview(); image=native_path(entry['images'][0]); before=image.read_bytes()
