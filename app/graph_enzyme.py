@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from app.output_paths import output_session
+
 import tempfile
 import threading
 from pathlib import Path
@@ -15,6 +17,7 @@ FILES = {
 }
 
 
+@output_session
 def run_enzyme_graph(kind: str, input_file: str | Path,
                      settings: dict[str, str],
                      cancel_event: threading.Event | None = None) -> RunResult:

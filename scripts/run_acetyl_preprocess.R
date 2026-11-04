@@ -35,8 +35,10 @@ main <- function(args) {
   start_hashes <- unname(tools::md5sum(tracked))
   if (anyNA(start_hashes)) stop("Cannot hash input or code files")
 
+  message("PROMS_PROGRESS|scripts/run_acetyl_preprocess.R|\u8bfb\u53d6\u4e59\u9170\u5316\u4f4d\u70b9\u4e0e\u77eb\u6b63\u86cb\u767d\u8868")
   ace <- read_acetyl_input(input_ace)
   protein <- read_correction_protein(input_protein)
+  message("PROMS_PROGRESS|R/acetylation.R|\u6309\u57fa\u56e0\u6c47\u603b\u5e76\u8fdb\u884c\u86cb\u767d\u4e30\u5ea6\u77eb\u6b63\u4e0e\u68c0\u9a8c")
   result <- acetyl_data_frame(ace, protein)
   if (!identical(unname(tools::md5sum(tracked)), start_hashes)) {
     stop("Input or code changed while processing")
@@ -48,6 +50,7 @@ main <- function(args) {
   if (any(file.exists(c(workbook, csv, manifest)))) {
     stop("Refusing to overwrite an existing output")
   }
+  message("PROMS_PROGRESS|scripts/run_acetyl_preprocess.R|\u5199\u51fa\u4e59\u9170\u5316\u77eb\u6b63\u7ed3\u679c")
   writexl::write_xlsx(acetyl_workbook_sheets(result), workbook, na = "")
   utils::write.csv(result$filtered, csv, row.names = FALSE,
                    na = "", fileEncoding = "UTF-8")

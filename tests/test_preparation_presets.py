@@ -14,7 +14,7 @@ class GenericPreparationPresetTests(unittest.TestCase):
     def test_selected_protein_adapter_does_not_promise_an_acetyl_output(self):
         panel=self.panel;panel.preparation_settings=legacy_plan(options={'mode':'protein'}).to_dict()
         for key,var in panel.stage_vars.items():var.set(key in ('maxquant_import','preprocess','acetyl'))
-        self.assertEqual(set(panel._required_input_fields()),{'label','preparation_source','ace_file'})
+        self.assertEqual(set(panel._required_input_fields()),{'label','protein_maxquant_dir','ace_file'})
         plan=panel._snapshot('selected protein');produced=presets.stage_produced_inputs(presets.STAGES['maxquant_import'],plan)
         self.assertEqual(set(produced),{'protein_file','design_file'})
     def test_modern_and_legacy_source_csv_columns_both_import(self):
@@ -31,7 +31,7 @@ class GenericPreparationPresetTests(unittest.TestCase):
         with patch.object(presets,'PRESETS_DIR',folder):
             old=presets.load_presets()[0];self.assertEqual(old.preparation_settings['source_key'],'maxquant')
             self.assertEqual(old.preparation_settings['dataset_options']['acetyl']['localization_min'],'0.88')
-            path=presets.save_preset(replace(old,name="migrated MQ"));self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['schema_version'],5)
+            path=presets.save_preset(replace(old,name="migrated MQ"));self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['schema_version'],presets.PRESET_SCHEMA_VERSION)
     def test_preset_popup_selects_datasets_without_starting_analysis(self):
         panel=self.panel
         for key,var in panel.stage_vars.items():var.set(key in ('maxquant_import','preprocess'))

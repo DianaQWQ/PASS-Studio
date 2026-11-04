@@ -8,7 +8,7 @@ from app.david_connection import ROUTES, test_connection, format_report, safe_de
 
 
 class DavidConnectionDialog(tk.Toplevel):
-    def __init__(self, parent, email='', *, runner=None, auto_start=True):
+    def __init__(self, parent, email='', *, runner=None, auto_start=True, route='system'):
         super().__init__(parent.winfo_toplevel())
         self.title('测试 DAVID 接口连接')
         self.geometry('780x600'); self.minsize(520, 360)
@@ -16,7 +16,7 @@ class DavidConnectionDialog(tk.Toplevel):
         self.email = email; self.runner = runner or test_connection
         self.events = queue.Queue(); self.cancel_event = threading.Event()
         self.poll_id = None; self.running = False; self.report = None
-        self.route_var = tk.StringVar(self, ROUTES['system'])
+        self.route_var = tk.StringVar(self, ROUTES[route])
         self.status_var = tk.StringVar(self, '准备测试')
         top = ttk.Frame(self, padding=12); top.pack(fill='x')
         ttk.Label(top, text='连接方式').pack(side='left')

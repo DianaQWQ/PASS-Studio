@@ -62,7 +62,8 @@ class PreprocessSummaryTests(unittest.TestCase):
                     self.assertEqual(result.metrics["renderer"], "python")
                     self.assertEqual(result.metrics["up_rows"], str(up))
                     self.assertEqual(result.metrics["down_rows"], str(down))
-                    self.assertTrue(result.run_dir.name.startswith(f"summary-bar-{dataset}-"))
+                    self.assertIn(('蛋白组' if dataset=='protein' else '乙酰化'), result.run_dir.name)
+                    self.assertTrue(result.run_dir.name.endswith('预处理上下调柱图'))
                     self.assertEqual({path.name for path in result.run_dir.iterdir()},
                                      {"graph.png", "graph.pdf", "graph.svg",
                                       "plot_data.csv", "run_info.tsv"})

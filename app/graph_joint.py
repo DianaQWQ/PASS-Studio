@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from app.output_paths import output_session
+
 import hashlib
 import subprocess
 import tempfile
@@ -13,7 +15,6 @@ from uuid import uuid4
 from app.acetylation import (
     _r_error,
     _start_process,
-    load_acetyl_preprocess_result,
 )
 from app.proteomics import (
     PROJECT_DIR,
@@ -23,7 +24,6 @@ from app.proteomics import (
     _verified_result,
     _write_settings,
     find_rscript,
-    load_preprocess_result,
 )
 
 JOINT_KINDS = frozenset(
@@ -44,6 +44,52 @@ DEFAULT_SETTINGS = {
     "label_count": "3",
 }
 OPTIONAL_SETTINGS = {"title", "width_in", "height_in", "dpi", "font_size"}
+GENE_LIST_NAME = "九象限基因列表.xlsx"
+QUADRANT_ORDER = tuple(f'{pro}_{ace}' for pro in ('Up', 'Mid', 'Down')
+                       for ace in ('Up', 'Mid', 'Down'))
+GENE_LIST_COLUMNS = (
+    ('所属象限', 'quadrant'), ('基因名', 'gene'),
+    ('蛋白组蛋白编号', 'pro_accession'), ('乙酰化蛋白编号', 'ace_accession'),
+    ('蛋白组 FC', 'pro_fc'), ('蛋白组 P 值', 'pro_p'),
+    ('矫正后乙酰化 FC', 'ace_fc'), ('矫正后乙酰化 P 值', 'ace_p'),
+    ('蛋白组 log2FC', 'log2_pro_fc'), ('矫正后乙酰化 log2FC', 'log2_ace_fc'),
+)
+
+
+def _write_gene_list(plot_data: Path, destination: Path) -> None:
+    """Export every plotted row; only group its existing quadrant, without recalculation."""
+    if destination.exists():
+        raise FileExistsError(destination)
+    import csv
+    import math
+    from openpyxl import Workbook
+    from openpyxl.cell import WriteOnlyCell
+    from openpyxl.utils import get_column_letter
+    with plot_data.open(encoding='utf-8-sig', newline='') as stream:
+        rows = list(csv.DictReader(stream))
+    order = {value: index for index, value in enumerate(QUADRANT_ORDER)}
+    rows.sort(key=lambda row: order.get(row['quadrant'], len(order)))
+    book = Workbook(write_only=True)
+    sheet = book.create_sheet('全部绘图基因')
+    sheet.freeze_panes = 'A2'
+    sheet.auto_filter.ref = f'A1:J{len(rows) + 1}'
+    for column in range(1, 11):
+        sheet.column_dimensions[get_column_letter(column)].width = 24
+    sheet.append([title for title, key in GENE_LIST_COLUMNS])
+    for row in rows:
+        cells = []
+        for index, (title, key) in enumerate(GENE_LIST_COLUMNS):
+            value = row[key]
+            if index >= 4:
+                number = float(value) if value else None
+                value = number if number is None or math.isfinite(number) else value
+            cell = WriteOnlyCell(sheet, value=value)
+            if isinstance(value, str):
+                cell.data_type = 's'
+            cells.append(cell)
+        sheet.append(cells)
+    with destination.open('xb') as stream:
+        book.save(stream)
 
 
 def _md5(path: Path) -> str:
@@ -101,45 +147,33 @@ def _settings(values: dict[str, str]) -> dict[str, str]:
     return selected
 
 
-def _new_run_dir(kind: str) -> Path:
-    RUNS_DIR.mkdir(parents=True, exist_ok=True)
-    while True:
-        name = f"graph-{kind}-{datetime.now():%Y%m%d-%H%M%S}-{uuid4().hex[:8]}"
-        candidate = RUNS_DIR / name
-        try:
-            candidate.mkdir()
-        except FileExistsError:
-            continue
-        return candidate
+def _new_run_dir(kind):
+    from app.output_paths import new_run_dir
+    return new_run_dir(kind, dataset='', root=RUNS_DIR)
 
 
-def _verify_inputs(protein_dir: str | Path, acetyl_dir: str | Path) -> tuple[RunResult, RunResult]:
-    protein = load_preprocess_result(protein_dir)
-    acetyl = load_acetyl_preprocess_result(acetyl_dir)
-    for key, label in (
-        ("pro_DE_md5", "差异分析表"),
-        ("pro_centered_md5", "中心化结果表"),
-    ):
-        expected = protein.metrics.get(key, "").lower()
-        if len(expected) != 32 or expected != _md5(protein.files[label]):
-            raise PipelineError(
-                f"蛋白组预处理结果缺少有效校验值或已变化：{protein.files[label]}"
-            )
-    current_centered = _md5(protein.files["中心化结果表"])
-    compatible = acetyl.metrics.get("protein_md5", "").lower() == current_centered
-    links = acetyl.run_dir / "source-links.csv"
-    if not compatible and links.is_file():
-        from app.proteomics import read_settings
-        bridge = read_settings(links)
-        compatible = (bridge.get("original_protein_md5") == current_centered and
-                      bridge.get("compat_protein_md5") == acetyl.metrics.get("protein_md5"))
-    if not compatible:
-        raise PipelineError(
-            "乙酰化组结果没有使用这份蛋白组中心化结果矫正；请选同一批数据。"
-        )
-    return protein, acetyl
+def _verify_inputs(protein_dir: str | Path, acetyl_dir: str | Path,
+                   kind: str = "nine_quadrant") -> tuple[RunResult, RunResult]:
+    def locate(value, filename):
+        folder = Path(value).expanduser().resolve()
+        if not folder.is_dir():
+            raise PipelineError(f"输入目录不存在：{folder}")
+        if not (folder / filename).is_file():
+            # Retain task/root-directory selection without consulting task records.
+            candidates = sorted({file.parent for depth in range(1, 4)
+                                 for file in folder.glob('*/' * depth + filename)
+                                 if file.is_file()})
+            if len(candidates) > 1:
+                raise PipelineError(f"{folder} 中有多份 {filename}，请选择具体目录：" +
+                                    '、'.join(str(p) for p in candidates))
+            if candidates:
+                folder = candidates[0]
+        return RunResult(folder, {}, {}, '')
+    protein_file = 'pro_centered.xlsx' if kind in {'gene_venn', 'composition'} else 'pro_DE.xlsx'
+    return locate(protein_dir, protein_file), locate(acetyl_dir, 'ace_pro_merged.xlsx')
 
 
+@output_session
 def run_joint_graph(
     kind: str,
     protein_dir: str | Path,
@@ -147,7 +181,7 @@ def run_joint_graph(
     settings: dict[str, str],
     cancel_event: threading.Event | None = None,
 ) -> RunResult:
-    """Render one graph in a new run directory from matching preprocess results.
+    """Render one graph directly from user-selected Excel directories.
 
     kind: nine_quadrant, gene_venn, composition, de_bar, or de_venn.
     Protein duplicate genes use the largest sum of six raw LFQ intensities
@@ -156,7 +190,7 @@ def run_joint_graph(
     if kind not in JOINT_KINDS:
         raise PipelineError("不支持的跨组图形类型：" + str(kind))
     selected = _settings(settings)
-    protein, acetyl = _verify_inputs(protein_dir, acetyl_dir)
+    protein, acetyl = _verify_inputs(protein_dir, acetyl_dir, kind)
     if cancel_event is not None and cancel_event.is_set():
         raise PipelineError("本次绘图已取消。")
 
@@ -217,4 +251,9 @@ def run_joint_graph(
         expected = result.metrics.get(key, "").lower()
         if len(expected) != 32 or expected != _md5(result.files[label]):
             raise PipelineError(f"图形结果校验失败：{result.files[label]}", log)
+    if kind == 'nine_quadrant':
+        gene_list = run_dir / GENE_LIST_NAME
+        _write_gene_list(result.files['绘图数据 CSV'], gene_list)
+        result = RunResult(result.run_dir, result.metrics,
+                           {**result.files, '九象限基因列表 Excel': gene_list}, result.log)
     return result

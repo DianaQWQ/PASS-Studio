@@ -45,10 +45,16 @@ class DavidConnectionTests(unittest.TestCase):
         self.assertEqual(r['network'],'reachable');self.assertEqual(r['authentication'],'rejected')
         self.assertEqual(r['status'],'partial');self.assertIn('邮箱认证未通过',r['summary'])
     def test_direct_probe_disables_proxy_only_on_its_own_opener(self):
-        with patch.object(d.urllib.request,'build_opener',return_value=object()) as build:
+        with patch.object(d,'DavidSOAPClient',return_value=self.client) as build:
             r=d.test_connection(route='direct')
         self.assertEqual(r['proxy'],'直接连接')
-        self.assertTrue(any(isinstance(h,d.urllib.request.ProxyHandler) and h.proxies=={} for h in build.call_args.args))
+        build.assert_called_once_with(timeout=12.0,connection_mode='direct')
+    def test_authentication_error_text_is_not_a_successful_type_list(self):
+        root=ET.fromstring('<Envelope><getConversionTypesResponse><return>Authentication Failed</return></getConversionTypesResponse></Envelope>')
+        with patch.object(self.client,'call',return_value=(root,b'')):
+            r=d.test_connection()
+        self.assertEqual(r['status'],'failed');self.assertEqual(r['network'],'not_confirmed')
+        self.assertIn('认证及会话',d.format_report(r))
     def test_failed_tls_probe_retains_cause_and_does_not_expose_email(self):
         exc=urllib.error.URLError(ssl.SSLCertVerificationError('private@example.invalid certificate failed'))
         with patch.object(d,'_fetch',side_effect=exc):r=d.test_connection()

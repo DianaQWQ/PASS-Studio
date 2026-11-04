@@ -1,5 +1,7 @@
 """Read custom FC/P tables and render with the existing R volcano style."""
 from __future__ import annotations
+
+from app.output_paths import output_session
 import csv,hashlib,json,math,re,shutil,tempfile,threading
 from pathlib import Path
 from app.xlsx_reader import load_workbook
@@ -89,6 +91,7 @@ def custom_thresholds(settings):
     if not all(math.isfinite(v) for v in (up,down,p)) or not (up>1 and 0<down<1 and 0<p<1):raise PipelineError('自定义阈值要求上调FC>1、0<下调FC<1、0<P<1。')
     return values
 
+@output_session
 def run_custom_volcano(path,dataset,settings,cancel_event=None):
     source=Path(path).expanduser().resolve();before=digest(source)
     parsed=read_custom_volcano(source,dataset,settings,cancel_event);thresholds=custom_thresholds(settings)
@@ -101,7 +104,7 @@ def run_custom_volcano(path,dataset,settings,cancel_event=None):
         analysis_file=folder/'analysis.csv';plot_file=folder/'plot.csv'
         _write_settings(analysis_file,analysis);_write_settings(plot_file,style)
         if digest(source)!=before:raise PipelineError('读取期间输入文件发生变化，未开始绘图。')
-        result=_run_cli('run_custom_volcano.R',['--data',str(normalized),'--analysis',str(analysis_file),'--plot',str(plot_file)],PLOT_FILES,None,cancel_event=cancel_event,expected_stage='custom_volcano')
+        result=_run_cli('run_custom_volcano.R',['--data',str(normalized),'--analysis',str(analysis_file),'--plot',str(plot_file)],PLOT_FILES,None,cancel_event=cancel_event,expected_stage='custom_volcano',dataset=dataset)
     snapshot=result.run_dir/('source_input'+source.suffix.lower());shutil.copyfile(source,snapshot)
     if digest(source)!=before or digest(snapshot)!=before:raise PipelineError('绘图期间输入文件发生变化，请重新运行。')
     audit=result.run_dir/'input_audit.csv'

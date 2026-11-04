@@ -7,6 +7,8 @@ not use a legacy GraphSource field; they never inherit an acetylation runner.
 
 from __future__ import annotations
 
+from app.output_paths import output_session
+
 import csv
 import json
 import re
@@ -288,6 +290,7 @@ def _result_record(item: GraphBatchItem) -> dict:
     }
 
 
+@output_session
 def run_dataset_graphs(
     dataset_key: str,
     chart_keys: Sequence[str],
@@ -323,10 +326,8 @@ after each attempted chart as ``progress(done, total, item)``.
     if set(requested_settings) - set(keys):
         raise PipelineError("批次包含未选择图形的参数。")
     RUNS_DIR.mkdir(parents=True, exist_ok=True)
-    run_dir = Path(tempfile.mkdtemp(
-        prefix="plot-batch-" + datetime.now().strftime("%Y%m%d-%H%M%S-"),
-        dir=RUNS_DIR,
-    ))
+    from app.output_paths import record_run_dir
+    run_dir = record_run_dir('批量绘图记录', root=RUNS_DIR)
     parameter_record = {}
     for key in keys:
         try:

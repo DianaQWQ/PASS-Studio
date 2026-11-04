@@ -117,6 +117,7 @@ protein_pvalue <- function(case, control) {
 }
 
 process_proteomics <- function(raw, design, analysis) {
+  message("PROMS_PROGRESS|R/proteomics.R|\u8bfb\u53d6\u6837\u672c\u5f3a\u5ea6\u77e9\u9635")
   samples <- design$column
   matrix <- as.matrix(raw[, samples, drop = FALSE])
   storage.mode(matrix) <- "double"
@@ -129,6 +130,7 @@ process_proteomics <- function(raw, design, analysis) {
     if (!length(nonzero)) return(rep(0, length(values)))
     ifelse(values != 0, values / mean(nonzero), 0)
   }
+  message("PROMS_PROGRESS|R/proteomics.R|\u9010\u884c\u4e2d\u5fc3\u5316\u5f3a\u5ea6")
   centered <- t(apply(matrix, 1L, center_row))
   display_samples <- sub("^LFQ intensity[[:space:]]+", "", samples, ignore.case = TRUE)
   colnames(centered) <- paste0("Normalized ", display_samples)
@@ -142,6 +144,7 @@ process_proteomics <- function(raw, design, analysis) {
     if (!length(a)) return(0)
     mean(a) / mean(b)
   })
+  message("PROMS_PROGRESS|R/proteomics.R|\u8ba1\u7b97 FC \u548c\u9010\u884c t \u68c0\u9a8c")
   pvalue <- apply(matrix, 1L, function(values) {
     protein_pvalue(values[case_idx], values[control_idx])
   })

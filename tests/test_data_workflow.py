@@ -188,7 +188,7 @@ class BatchWorkflowTests(unittest.TestCase):
             second = workflow.run_dataset_graphs("protein", ("pca",), self.source, {})
         self.assertNotEqual(first.run_dir, second.run_dir)
         self.assertEqual(first.status, "complete")
-        self.assertTrue(first.run_dir.name.startswith("plot-batch-"))
+        self.assertEqual(first.run_dir.name, '批量绘图记录')
 
     def test_empty_source_and_malformed_settings_fail_before_creating_output(self) -> None:
         for source in ("", "   ", None):

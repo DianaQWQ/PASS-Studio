@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from app.output_paths import output_session
+
+from app.runtime_progress import emit, communicate_live
+
 import ctypes
 import hashlib
 import os
@@ -38,17 +42,9 @@ ACETYL_PLOT_FILES = {
 }
 
 
-def _new_run_dir() -> Path:
-    RUNS_DIR.mkdir(parents=True, exist_ok=True)
-    while True:
-        name = f"acetyl-{datetime.now():%Y%m%d-%H%M%S}-{uuid4().hex[:8]}"
-        candidate = RUNS_DIR / name
-        try:
-            candidate.mkdir()
-        except FileExistsError:
-            continue
-        else:
-            return candidate
+def _new_run_dir():
+    from app.output_paths import new_run_dir
+    return new_run_dir('acetyl', dataset='', root=RUNS_DIR)
 
 
 def _r_environment(executable: Path) -> dict[str, str]:
@@ -101,11 +97,13 @@ def _r_error(log: str, return_code: int) -> str:
     )
 
 
+@output_session
 def run_acetyl_preprocess(
     ace_file: str,
     protein_file: str,
     rscript: Path | None = None,
     cancel_event: threading.Event | None = None,
+    reuse_context: dict | None = None,
 ) -> RunResult:
     """Correct acetylation values against protein abundance in a new run."""
     ace_path = _require_file(ace_file, ".xlsx", "乙酰化组输入")
@@ -141,19 +139,20 @@ def run_acetyl_preprocess(
         process = _start_process(command, executable)
     except OSError as exc:
         raise PipelineError(f"无法启动 Rscript：{exc}") from exc
+    emit("R 进程运行中 · PID " + str(getattr(process, "pid", "")), "scripts/" + (script_name if "script_name" in locals() else script.name))
     with process:
         while True:
             try:
-                log, _ = process.communicate(timeout=0.25)
+                log, _ = communicate_live(process, timeout=0.25)
                 break
             except subprocess.TimeoutExpired:
                 if cancel_event is not None and cancel_event.is_set():
                     process.terminate()
                     try:
-                        log, _ = process.communicate(timeout=5)
+                        log, _ = communicate_live(process, timeout=5)
                     except subprocess.TimeoutExpired:
                         process.kill()
-                        log, _ = process.communicate()
+                        log, _ = communicate_live(process)
                     raise PipelineError(
                         "本次分析已取消；没有 complete 标记的输出不可使用。",
                         log or "",
@@ -168,7 +167,11 @@ def run_acetyl_preprocess(
     )
     from app.input_import import attach_input_provenance
     from app.analysis_data import publish
-    return publish(attach_quality(attach_input_provenance(result, str(ace_path), bridge), report, "acetyl"), "acetyl")
+    result=attach_quality(attach_input_provenance(result, str(ace_path), bridge), report, "acetyl")
+    if reuse_context is not None:
+        from app.protein_reuse import attach_reuse_context
+        result=attach_reuse_context(result,reuse_context)
+    return publish(result, "acetyl")
 
 
 def load_acetyl_preprocess_result(path: str | Path) -> RunResult:
@@ -193,6 +196,7 @@ def load_acetyl_preprocess_result(path: str | Path) -> RunResult:
     return validate(result, "acetyl")
 
 
+@output_session
 def run_acetyl_volcano(
     acetyl_dir: str | Path,
     plot: dict[str, str],

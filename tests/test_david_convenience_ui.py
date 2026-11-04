@@ -30,7 +30,8 @@ class DavidConvenienceUITests(unittest.TestCase):
     def test_david_page_has_connection_button_and_opens_without_analysis_inputs(self):
         p=DavidPanel(self.root,self.root);p.email_var.set('private@example.invalid')
         with patch('app.david_connection_ui.DavidConnectionDialog') as dialog:
-            p.connection_button.invoke();dialog.assert_called_once_with(p,'private@example.invalid')
+            p.connection_mode_var.set(ROUTES['direct'])
+            p.connection_button.invoke();dialog.assert_called_once_with(p,'private@example.invalid',route='direct')
         self.assertEqual(p.source_var.get(),'');self.assertFalse(self.root.running)
     def test_go_and_kegg_each_use_their_own_chart_and_copy_metadata(self):
         result=self.result();p=self.graph(result)

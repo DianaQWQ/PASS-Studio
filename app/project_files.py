@@ -51,7 +51,10 @@ def _strings(value):
     if isinstance(value,str): yield value
     elif isinstance(value,dict):
         for key,item in value.items():
-            if "email" not in key.lower(): yield from _strings(item)
+            if key=='gene_set_inputs' and isinstance(item,str):
+                try:yield from _strings(json.loads(item))
+                except ValueError:pass
+            elif "email" not in key.lower(): yield from _strings(item)
     elif isinstance(value,(list,tuple)):
         for item in value: yield from _strings(item)
 

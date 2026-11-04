@@ -11,7 +11,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 FORMATS = ('.png', '.pdf', '.svg')
-DATASETS = {'protein': '蛋白组', 'acetyl': '乙酰化组', 'joint': '联合分析',
+DATASETS = {'custom':'自定义基因集','protein': '蛋白组', 'acetyl': '乙酰化组', 'joint': '联合分析',
             'site': '乙酰化位点', 'other': '其他', 'batch': '批处理'}
 ALIASES = {value: key for key, value in DATASETS.items()}
 ALIASES.update({'蛋白质组': 'protein', '联合': 'joint'})
@@ -82,6 +82,8 @@ def describe_metrics(metrics):
     category, name, description = INFO[kind]
     direction = {'up': '上调', 'down': '下调', 'all': '全部', 'both': '上下调'}.get(
         str(metrics.get('direction', '')).lower(), '')
+    if dataset=='custom':direction=str(metrics.get('set_name') or metrics.get('direction',''))
+    elif kind in {'go_bubble','kegg_bubble'} and not direction:direction=str(metrics.get('direction',''))
     parts = [DATASETS.get(dataset, dataset), direction, name]
     title = ' · '.join(part for part in parts if part)
     comparison = ''
@@ -167,6 +169,14 @@ def figure_catalog(task, *, prefer_saved=True):
             source_key = key
         grouped[key] = {**description, 'source_key': source_key,
                         'source_dir': str(image.parent), 'files': {image.suffix.lower(): str(image)}}
+        if metadata.get('kind') == 'nine_quadrant':
+            gene_list = origin.parent / '九象限基因列表.xlsx'
+            archived = next((item.get('path') for item in record.get('files', [])
+                             if item.get('path') and item.get('source')
+                             and _identity(item['source']) == _identity(gene_list)), None)
+            gene_list = _path(archived) if archived else gene_list
+            if gene_list.is_file():
+                grouped[key]['gene_list_source'] = str(gene_list)
     counts = {}
     for figure in grouped.values():
         count = counts[figure['title']] = counts.get(figure['title'], 0) + 1
@@ -201,11 +211,16 @@ def materialize_figures(figures, destination, *, previous=()):
             output.append(figure)
             continue
         hashes = {extension: _digest(path) for extension, path in sources.items()}
+        gene_source = figure.get('gene_list_source')
+        gene_hash = _digest(gene_source) if gene_source else None
         old = previous.get(figure['source_key'], {})
         if set(old.get('files', {})) == set(sources) and all(
                 _path(old['files'][ext]).is_relative_to(destination) and _path(old['files'][ext]).is_file()
-                and _digest(old['files'][ext]) == hashes[ext] for ext in sources):
-            output.append({**figure, 'files': old['files'], 'sources': sources, 'sha256': hashes})
+                and _digest(old['files'][ext]) == hashes[ext] for ext in sources) and (
+                not gene_source or (old.get('gene_list') and _path(old['gene_list']).is_file()
+                                    and _digest(old['gene_list']) == gene_hash)):
+            output.append({**figure, 'files': old['files'], 'sources': sources, 'sha256': hashes,
+                           **({'gene_list': old['gene_list']} if gene_source else {})})
             continue
         destination.mkdir(parents=True, exist_ok=True)
         stem = _component(figure.get('display_title', figure['title']).replace(' · ', '_'), '未分类图形', limit=90)
@@ -224,7 +239,15 @@ def materialize_figures(figures, destination, *, previous=()):
             if _digest(target) != hashes[extension] or _digest(source) != hashes[extension]:
                 raise OSError('图表导出校验失败：' + str(source))
             files[extension] = str(target)
-        output.append({**figure, 'files': files, 'sources': sources, 'sha256': hashes})
+        extra = {}
+        if gene_source:
+            target = folder / '九象限基因列表.xlsx'
+            with _path(gene_source).open('rb') as reader, target.open('xb') as writer:
+                shutil.copyfileobj(reader, writer)
+            if _digest(target) != gene_hash or _digest(gene_source) != gene_hash:
+                raise OSError('九象限基因列表导出校验失败：' + str(gene_source))
+            extra['gene_list'] = str(target)
+        output.append({**figure, 'files': files, 'sources': sources, 'sha256': hashes, **extra})
     return output
 
 
@@ -258,6 +281,8 @@ def write_figure_report(task, destination):
                     figure.get('display_title', figure['title']), figure['category'], figure['description'],
                     figure.get('comparison', ''), extension[1:].upper(), href(path), figure['source_dir'])))
                 links.append(f'<a href="{esc(href(path))}">{extension[1:].upper()}</a>')
+            if figure.get('gene_list'):
+                links.append(f'<a href="{esc(href(figure["gene_list"]))}">九象限基因列表 Excel</a>')
             png = figure['files'].get('.png')
             preview = f'<a href="{esc(href(png))}"><img loading="lazy" src="{esc(href(png))}" alt="{esc(figure["title"])}"></a>' if png else ''
             cards.append(f'<article><div class="tag">{esc(figure["category"])}</div><h2>{index:02d}　{esc(figure.get("display_title", figure["title"]))}</h2>'
@@ -265,6 +290,8 @@ def write_figure_report(task, destination):
                          f'<nav>{" ".join(links)}</nav>{preview}<details><summary>原始文件位置</summary>'
                          f'<code>{esc(figure["source_dir"])}</code></details></article>')
     warnings = ''.join(f'<li>{esc(value)}</li>' for value in task.get('warnings', []))
+    from app.batch_feedback import task_feedback
+    feedback=task_feedback(task)
     sources = ''.join(f'<li><code>{esc(value)}</code></li>' for value in task.get('source_dirs', []))
     page = ('<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
             f'<title>{esc(task.get("title", "图表说明"))}</title>'
@@ -276,7 +303,8 @@ def write_figure_report(task, destination):
             f'<p>时间：{esc(task.get("created_at", ""))}　状态：{esc({"complete":"完成", "partial":"部分完成", "failed":"失败", "cancelled":"已取消"}.get(task.get("status"), task.get("status", "")))}</p>'
             f'<p><b>{len(figures)} 张图</b>，共 {sum(len(item["files"]) for item in figures)} 个格式文件。PNG便于预览，PDF/SVG便于排版，具体以导出记录为准。</p>'
             '<p><a href="图表清单.csv">打开图表清单 CSV</a> · <a href="task.json">完整文件与参数记录</a></p>'
-            + (f'<ul>{warnings}</ul>' if warnings else '') + ''.join(cards)
+            + (f'<ul>{warnings}</ul>' if warnings else '')
+            + ('<article><h2>运行详情与实际筛选条件</h2><pre style="white-space:pre-wrap">'+esc(feedback)+'</pre></article>' if feedback else '') + ''.join(cards)
             + ('<p>本次没有图片。</p>' if not figures else '')
             + f'<details><summary>技术运行目录与来源</summary><ul>{sources}</ul></details></html>')
     destination.write_text(page, encoding='utf-8')

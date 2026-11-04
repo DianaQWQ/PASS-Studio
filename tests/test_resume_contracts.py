@@ -132,7 +132,7 @@ class BatchResumeTests(unittest.TestCase):
             if value.state == 'completed': raise RuntimeError('UI disconnected')
         with patch.object(presets, 'run_preprocess', return_value=self.harness._result('preprocess')):
             with self.assertRaisesRegex(RuntimeError, 'disconnected'): presets.run_batch(self.preset, self.items, progress=progress)
-        checkpoint = next((self.harness.root/'runs').glob('*/resume.json'))
+        checkpoint = next((self.harness.root/'runs').rglob('resume.json'))
         self.assertIn('1:preprocess', read_checkpoint(checkpoint, 'batch')['steps'])
 
     def test_engine_change_blocks_cached_steps(self):

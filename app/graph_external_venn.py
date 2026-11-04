@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from app.output_paths import output_session
+
 import tempfile
 import threading
 from pathlib import Path
@@ -32,6 +34,7 @@ FILES = {
 }
 
 
+@output_session
 def run_external_venn(input_a: str | Path, input_b: str | Path,
                       settings: dict[str, str] | None = None,
                       cancel_event: threading.Event | None = None) -> RunResult:

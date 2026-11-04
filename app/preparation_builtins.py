@@ -118,6 +118,11 @@ def recover_maxquant_plan(plan,result):
     source_dir=plan.source_dir;options=dict(plan.source_options)
     root=Path(result.run_dir)
     candidates=list(root.rglob("import-settings.json"))
+    if not candidates:
+        from app.preparation import read_preparation_summary
+        summary=read_preparation_summary(result)
+        parents=dict.fromkeys(Path(output['path']).parent for output in summary['outputs'])
+        candidates=[parent/'import-settings.json' for parent in parents if (parent/'import-settings.json').is_file()]
     for file in candidates:
         config=json.loads(file.read_text(encoding="utf-8"));snapshot=file.parent/"source"
         if not Path(source_dir).exists() and (snapshot/"proteinGroups.txt").is_file():source_dir=str(snapshot)

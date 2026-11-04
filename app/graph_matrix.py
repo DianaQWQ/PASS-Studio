@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from app.output_paths import output_session
+
 import csv
 import hashlib
 import math
@@ -167,47 +169,19 @@ def _pearson_settings(settings: dict[str, str]) -> dict[str, str]:
     return selected
 
 
-def _new_pca_run_dir(dataset: str) -> Path:
-    RUNS_DIR.mkdir(parents=True, exist_ok=True)
-    while True:
-        name = (
-            f"graph-{dataset}-pca-{datetime.now():%Y%m%d-%H%M%S}-"
-            f"{uuid4().hex[:8]}"
-        )
-        candidate = RUNS_DIR / name
-        try:
-            candidate.mkdir()
-        except FileExistsError:
-            continue
-        return candidate
+def _new_pca_run_dir(dataset):
+    from app.output_paths import new_run_dir
+    return new_run_dir('pca', dataset=dataset, root=RUNS_DIR)
 
 
-def _new_rsd_run_dir(dataset: str) -> Path:
-    RUNS_DIR.mkdir(parents=True, exist_ok=True)
-    while True:
-        candidate = RUNS_DIR / (
-            f"graph-{dataset}-rsd-{datetime.now():%Y%m%d-%H%M%S}-"
-            f"{uuid4().hex[:8]}"
-        )
-        try:
-            candidate.mkdir()
-        except FileExistsError:
-            continue
-        return candidate
+def _new_rsd_run_dir(dataset):
+    from app.output_paths import new_run_dir
+    return new_run_dir('rsd', dataset=dataset, root=RUNS_DIR)
 
 
-def _new_pearson_run_dir(dataset: str) -> Path:
-    RUNS_DIR.mkdir(parents=True, exist_ok=True)
-    while True:
-        candidate = RUNS_DIR / (
-            f"graph-{dataset}-pearson-{datetime.now():%Y%m%d-%H%M%S}-"
-            f"{uuid4().hex[:8]}"
-        )
-        try:
-            candidate.mkdir()
-        except FileExistsError:
-            continue
-        return candidate
+def _new_pearson_run_dir(dataset):
+    from app.output_paths import new_run_dir
+    return new_run_dir('pearson', dataset=dataset, root=RUNS_DIR)
 
 
 def _run_python_pca(
@@ -533,6 +507,7 @@ def _run_python_rsd(
     )
 
 
+@output_session
 def run_matrix_graph(
     kind: str,
     source_dir: str | Path,

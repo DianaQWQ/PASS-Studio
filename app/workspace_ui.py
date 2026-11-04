@@ -132,14 +132,16 @@ class WorkspaceMixin:
                 "graph_settings":panel.graph_settings,"dataset":panel.graph_dataset_var.get(),
                 "maxquant_settings":getattr(panel,"maxquant_settings",{}),
                 "preparation_settings":getattr(panel,"preparation_settings",{}),
+                "workflow_mode":panel.flow_var.get(),"preparation_by_dataset":panel.preparation_by_dataset,
                 "david":{key:var.get() for key,var in panel.david_vars.items()},
                 "rows":list(panel.rows.values()),"preset_name":panel.preset_var.get()}
         for name,panel in (("david",self.david_panel),):
             if panel is not None:
                 fields=(
                     "source","dataset","species","direction","id_type","ease","count",
-                    "background_mode","background_file","foreground_file","loc_policy")
+                    "background_mode","background_file","foreground_file","loc_policy","connection_mode","analysis_mode")
                 state[name]={key:getattr(panel,key+"_var").get() for key in fields}
+                state[name]["custom_inputs"]=getattr(panel,"custom_config",{})
         return json.loads(json.dumps(state,ensure_ascii=False))
 
     def apply_workspace(self,state):
@@ -208,6 +210,8 @@ class WorkspaceMixin:
                 panel.graph_settings=dict(preset.get("graph_settings",{}))
                 panel.maxquant_settings=dict(preset.get("maxquant_settings",{}))
                 panel.preparation_settings=dict(preset.get("preparation_settings",{}))
+                panel.flow_var.set(preset.get("workflow_mode","自定义组合"))
+                panel.preparation_by_dataset=dict(preset.get("preparation_by_dataset",{}))
                 if preset.get("dataset") in {s.label for s in panel.dataset_specs}:panel.graph_dataset_var.set(preset["dataset"])
                 for group,variables in (("david",panel.david_vars),):
                     for key,var in variables.items():
@@ -219,8 +223,10 @@ class WorkspaceMixin:
             for name in ("david",):
                 if name in state:
                     self._show_page(name); panel=getattr(self,name+"_panel")
+                    panel.custom_config=state[name].get("custom_inputs",{})
                     for key,value in state[name].items():
                         if key!="email" and hasattr(panel,key+"_var"):getattr(panel,key+"_var").set(str(value))
+                    panel._mode_changed()
             page=state.get("current_page","overview")
             self._show_page(page if page in ("maxquant","preprocess","acetyl","gallery","presets","david","history","overview") else "overview")
             for key,value in state.get("results",{}).items():

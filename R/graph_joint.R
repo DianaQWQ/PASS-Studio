@@ -1,5 +1,5 @@
 # Joint proteome/acetylome graph models and reusable figure styles.
-# Inputs are completed preprocessing workbooks. No source file is modified.
+# Inputs are selected Excel workbooks. No source file is modified.
 
 graph_joint_settings <- function(settings) {
   number <- function(key, default) {
@@ -60,42 +60,39 @@ graph_joint_require <- function(data, columns, source) {
   }
 }
 
-graph_joint_read <- function(protein_dir, acetyl_dir) {
-  pro_centered <- readxl::read_excel(
-    file.path(protein_dir, "pro_centered.xlsx"),
-    sheet = "Normalized_FC_Pval", .name_repair = "minimal")
-  pro_de <- readxl::read_excel(
-    file.path(protein_dir, "pro_DE.xlsx"),
-    sheet = "All", .name_repair = "minimal")
-  ace_all <- readxl::read_excel(
-    file.path(acetyl_dir, "ace_pro_merged.xlsx"),
-    sheet = "Merged_Data", .name_repair = "minimal")
-  lfq <- paste("LFQ intensity", c(
-    "SCRaV_1", "SCRaV_2", "SCRaV_3", "Con_1", "Con_2", "Con_3"))
-  design_file <- file.path(protein_dir, "sample-design.csv")
-  analysis_file <- file.path(protein_dir, "analysis.csv")
-  if (file.exists(design_file) && file.exists(analysis_file)) {
-    design <- utils::read.csv(design_file, check.names = FALSE, stringsAsFactors = FALSE,
-                               fileEncoding = "UTF-8-BOM")
-    params <- utils::read.csv(analysis_file, stringsAsFactors = FALSE, fileEncoding = "UTF-8-BOM")
-    values <- stats::setNames(as.character(params$value), params$key)
-    if (nrow(design) != 6L || sum(design$group == values[["case_group"]]) != 3L ||
-        sum(design$group == values[["control_group"]]) != 3L) stop("Joint graphs require three samples per group")
-    lfq <- design$column
-    fc_name <- sprintf("FC (%s/%s)", values[["case_group"]], values[["control_group"]])
-    if (fc_name %in% names(pro_de)) names(pro_de)[names(pro_de) == fc_name] <- "FC (SCRaV/Con)"
+graph_joint_read_table <- function(path, sheet, columns = character(), skip = 0L) {
+  data <- tryCatch(readxl::read_excel(path, sheet = sheet, skip = skip,
+                                     .name_repair = "minimal"),
+                   error = function(e) stop("无法读取 Excel：", path, "；工作表：", sheet,
+                                             "；", conditionMessage(e), call. = FALSE))
+  graph_joint_require(data, columns, paste0(path, " / 工作表 ", sheet))
+  data
+}
+
+graph_joint_read <- function(protein_dir, acetyl_dir, kind = "nine_quadrant") {
+  centered_path <- file.path(protein_dir, "pro_centered.xlsx")
+  de_path <- file.path(protein_dir, "pro_DE.xlsx")
+  ace_path <- file.path(acetyl_dir, "ace_pro_merged.xlsx")
+  if (kind %in% c("gene_venn", "composition")) {
+    columns <- if (kind == "composition") c("Protein accession", "Gene name") else "Gene name"
+    pro_centered <- graph_joint_read_table(centered_path, "Normalized_FC_Pval", columns)
+    ace_all <- graph_joint_read_table(ace_path, "Merged_Data", "Gene name")
+    return(list(pro_centered = pro_centered, ace_all = ace_all))
   }
-  graph_joint_require(pro_centered,
-                      c("Protein accession", "Gene name"), "pro_centered.xlsx")
-  graph_joint_require(pro_de,
-                      c("Protein accession", "Gene name", lfq,
-                        "FC (SCRaV/Con)", "P-value"), "pro_DE.xlsx/All")
-  graph_joint_require(ace_all,
-                      c("ACE protein accession", "Gene name",
-                        "FC (Corrected)", "P-value (Corrected)"),
-                      "ace_pro_merged.xlsx/Merged_Data")
-  list(pro_centered = pro_centered, pro_de = pro_de, ace_all = ace_all,
-       lfq = lfq)
+  pro_de <- graph_joint_read_table(de_path, "All", c("Protein accession", "Gene name", "P-value"))
+  lfq <- grep("^LFQ intensity ", names(pro_de), value = TRUE)
+  if (!length(lfq)) {
+    stop(de_path, " / 工作表 All is missing columns: LFQ intensity 样本列")
+  }
+  fc <- "FC (SCRaV/Con)"
+  if (!fc %in% names(pro_de)) {
+    found <- grep("^FC [(].*[/].*[)]$", names(pro_de), value = TRUE)
+    if (length(found) == 1L) names(pro_de)[names(pro_de) == found] <- fc
+  }
+  graph_joint_require(pro_de, fc, paste0(de_path, " / 工作表 All"))
+  ace_all <- graph_joint_read_table(ace_path, "Merged_Data",
+    c("ACE protein accession", "Gene name", "FC (Corrected)", "P-value (Corrected)"))
+  list(pro_de = pro_de, ace_all = ace_all, lfq = lfq)
 }
 
 graph_joint_pro_representative <- function(pro, lfq) {
@@ -369,35 +366,9 @@ graph_joint_gene_venn <- function(inputs, settings) {
        width = 6.8, height = 5.0)
 }
 
-graph_joint_manifest <- function(path) {
-  table <- utils::read.delim(path, sep = "\t", header = TRUE,
-                             stringsAsFactors = FALSE, check.names = FALSE,
-                             fileEncoding = "UTF-8-BOM")
-  if (!identical(names(table), c("key", "value")) ||
-      anyDuplicated(table$key)) {
-    stop("Invalid run_info.tsv: ", path)
-  }
-  values <- stats::setNames(as.character(table$value), table$key)
-  if (exists("module_resolve_values", mode = "function")) values <- module_resolve_values(values)
-  values
-}
-
 graph_joint_ace_raw <- function(acetyl_dir) {
-  info <- graph_joint_manifest(file.path(acetyl_dir, "run_info.tsv"))
-  path <- info[["ace_input"]]
-  expected <- info[["ace_md5"]]
-  if (is.null(path) || !file.exists(path)) {
-    stop("Composition chart needs the original acetylation input referenced by ",
-         "the acetyl preprocessing run")
-  }
-  actual <- unname(tools::md5sum(path))
-  if (!identical(tolower(actual), tolower(expected))) {
-    stop("Original acetylation input changed since preprocessing")
-  }
-  raw <- readxl::read_excel(path, sheet = 1L, skip = 1L,
-                            .name_repair = "minimal")
-  graph_joint_require(raw, "Protein accession", "original acetylation input")
-  raw
+  graph_joint_read_table(file.path(acetyl_dir, "ace.xlsx"), 1L,
+                         "Protein accession", skip = 1L)
 }
 
 graph_joint_composition <- function(inputs, acetyl_dir, settings) {
@@ -563,7 +534,7 @@ graph_joint_de_venn <- function(shared, settings) {
 }
 
 graph_joint_build <- function(kind, protein_dir, acetyl_dir, settings) {
-  inputs <- graph_joint_read(protein_dir, acetyl_dir)
+  inputs <- graph_joint_read(protein_dir, acetyl_dir, kind)
   parsed <- graph_joint_settings(settings)
   if (identical(kind, "gene_venn")) {
     return(graph_joint_gene_venn(inputs, parsed))

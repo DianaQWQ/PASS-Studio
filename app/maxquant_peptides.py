@@ -230,6 +230,8 @@ class PeptideDetails:
             yield values
 
     def append_to(self, book):
+        from app.runtime_progress import emit
+        emit('流式导出肽段明细', 'app/maxquant_peptides.py → append_to')
         counts = Counter()
         names = []
         sheet = None
@@ -258,6 +260,8 @@ class PeptideDetails:
                 written = 0
             sheet.append([literal_cell(sheet, value) for value in values])
             written += 1
+            if counts['output'] % 10000 == 0:
+                emit(f"已写入 {counts['output']:,} 条肽段观测", 'app/maxquant_peptides.py → append_to')
         _cancel(self.event)
         sheet.auto_filter.ref = f"A1:{get_column_letter(len(HEADERS))}{written + 1}"
         counts.setdefault("input", 0)

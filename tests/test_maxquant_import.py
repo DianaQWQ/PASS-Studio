@@ -125,7 +125,7 @@ class MaxQuantTests(unittest.TestCase):
         current=presets.WorkflowPreset('from MQ',('maxquant_import',),'',{}, {},maxquant_settings={'localization_min':'0.9'})
         with patch.object(presets,'PRESETS_DIR',home):
             path=presets.save_preset(current)
-            self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['schema_version'],5)
+            self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['schema_version'],presets.PRESET_SCHEMA_VERSION)
             loaded=presets.load_presets()[0];self.assertEqual(loaded.preparation_settings['dataset_options']['acetyl']['localization_min'],'0.9')
             old={'schema_version':3,'name':'legacy three','stages':['preprocess'],'design_file':'bundled:sample-design.csv','analysis':{'case_group':'SCRaV','control_group':'Con'},'plot':{}}
             (home/'old.json').write_text(json.dumps(old),encoding='utf-8')
@@ -136,11 +136,14 @@ class MaxQuantTests(unittest.TestCase):
         imported=RunResult(output,{'status':'complete','stage':'maxquant_import'},{},'')
         pre=RunResult(output,{'status':'complete'},{'中心化结果表':centered},'')
         ace=RunResult(output,{'status':'complete'},{},'')
+        chart_data=output/'summary.csv';chart_data.write_text('group,count\nUp,1\nDown,2\n',encoding='utf-8')
+        chart=RunResult(output,{'status':'complete','stage':'summary_bar'},{'柱状图数据':chart_data},'')
         preset=presets.WorkflowPreset('upstream',('maxquant_import','preprocess','acetyl'),'',{'case_group':'SCRaV','control_group':'Con'},{})
-        with patch.object(presets,'RUNS_DIR',self.root/'batch-runs'),patch.object(presets,'run_preparation',return_value=imported),patch.object(presets,'run_preprocess',return_value=pre) as pp,patch.object(presets,'run_acetyl_preprocess',return_value=ace) as ap:
+        with patch.object(presets,'RUNS_DIR',self.root/'batch-runs'),patch.object(presets,'run_preparation',return_value=imported),patch.object(presets,'run_preprocess',return_value=pre) as pp,patch.object(presets,'run_acetyl_preprocess',return_value=ace) as ap,patch.object(presets,'render_preprocess_summary',return_value=chart) as summary:
             batch=presets.run_batch(preset,[presets.BatchItem('new',maxquant_dir=str(self.txt))])
         self.assertEqual(batch.status,'complete',batch.log)
         self.assertEqual(pp.call_args.args[:2],(str(output/'pro.xlsx'),str(output/'sample-design.csv')))
         self.assertEqual(ap.call_args.args[:2],(str(output/'ace.xlsx'),str(centered)))
+        self.assertEqual([call.args for call in summary.call_args_list],[(pre,'protein'),(ace,'acetyl')])
 
 if __name__=='__main__':unittest.main()

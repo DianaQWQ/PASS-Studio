@@ -100,6 +100,46 @@ def verify_batch(protein_file: str, ace_file: str) -> None:
     )
 
 
+def verify_workflow(request_file: str) -> None:
+    """Exercise packaged workflow runners with an explicit local test manifest."""
+    import json
+    from dataclasses import asdict
+    from app.presets import WorkflowPreset, BatchItem, run_batch
+    from app.output_paths import scoped_run_root
+    request=json.loads(Path(request_file).read_text(encoding="utf-8-sig"))
+    if request.get("schema_version")!=1:raise ValueError("Unsupported workflow verification manifest")
+    values=dict(request["preset"]);values.pop("schema_version",None)
+    values["stages"]=tuple(values["stages"])
+    preset=WorkflowPreset(**values)
+    email='';fixture=request.get('local_david_fixture','')
+    from app import david_analysis
+    original_client=david_analysis.DavidSOAPClient
+    if 'david_enrichment' in preset.stages and not request.get('replot_from'):
+        if fixture:
+            import re
+            if not re.fullmatch(r'http://127\.0\.0\.1:[0-9]{1,5}/',fixture):raise ValueError('Offline fixture must be a loopback endpoint')
+            david_analysis.DavidSOAPClient=lambda **kwargs:original_client(endpoint=fixture,connection_mode='direct')
+            email='verification@example.invalid'
+        elif request.get('online_public_demo'):
+            from app.david_custom import batch_inputs,preview_inputs
+            from app.david_email_settings import load_email
+            if preset.david_settings.get('analysis_mode')!='custom' or preset.david_settings.get('id_type')!='ENTREZ_GENE_ID' or preset.david_settings.get('species')!='Homo sapiens':raise ValueError('Online verification only accepts the documented public human GeneID demo')
+            for row in request['items']:
+                value=preview_inputs(batch_inputs(preset.david_settings,row),'ENTREZ_GENE_ID','Homo sapiens')
+                if not set(value['foreground']['identifiers'])<={'2919','6347','6348','6364'} or value['background'] is not None:raise ValueError('Online verification does not upload experimental or background lists')
+            email=load_email()
+            if not email:raise ValueError('No local DAVID authentication email available')
+        else:raise ValueError('Verification does not submit experimental lists to DAVID; use saved results or an explicit local fixture/public demo')
+    output=Path(request["output"]).resolve();output.mkdir(parents=True,exist_ok=True)
+    try:
+        with scoped_run_root(output):
+            result=run_batch(preset,[BatchItem(**row) for row in request["items"]],david_email=email,replot_from=request.get("replot_from"))
+    finally:david_analysis.DavidSOAPClient=original_client
+    report={"verification_service":"offline-local-fixture" if fixture else "real-online-public-demo" if request.get("online_public_demo") else "local-only", "status":result.status,"run_dir":str(result.run_dir),"items":[asdict(row) for row in result.items]}
+    with (output/"verification.json").open("x",encoding="utf-8") as f:json.dump(report,f,ensure_ascii=False,indent=2,default=str)
+    if result.status!="complete":raise RuntimeError("Workflow verification failed: "+result.log)
+
+
 def verify_graphs(protein_dir: str, acetyl_dir: str, ace_file: str,
                   external_a: str, external_b: str, coverage_csv: str,
                   enzyme_points: str) -> None:
@@ -143,7 +183,14 @@ def verify_graphs(protein_dir: str, acetyl_dir: str, ace_file: str,
 
 if __name__ == "__main__":
     try:
-        if len(sys.argv) > 1 and sys.argv[1] == "--verify-package":
+        if len(sys.argv) > 1 and sys.argv[1] == "--verify-pathway-excel":
+            import json
+            from pathlib import Path
+            from app.pathway_gene_names import write_chart_workbook
+            request = json.loads(Path(sys.argv[2]).read_text(encoding='utf-8'))
+            write_chart_workbook(request['output'], request['tables'], request['source_dir'],
+                                 request['dataset'], request['species'], request['id_type'])
+        elif len(sys.argv) > 1 and sys.argv[1] == "--verify-package":
             if len(sys.argv) != 3:
                 raise ValueError("--verify-package requires one .xlsx input path")
             verify_package(sys.argv[2])
@@ -155,6 +202,9 @@ if __name__ == "__main__":
             if len(sys.argv) != 4:
                 raise ValueError("--verify-batch requires protein and ACE .xlsx paths")
             verify_batch(sys.argv[2], sys.argv[3])
+        elif len(sys.argv) > 1 and sys.argv[1] == "--verify-workflow":
+            if len(sys.argv)!=3:raise ValueError("--verify-workflow requires one local test manifest")
+            verify_workflow(sys.argv[2])
         elif len(sys.argv) > 1 and sys.argv[1] == "--verify-graphs":
             if len(sys.argv) != 9:
                 raise ValueError("--verify-graphs requires protein and acetyl directories, "
@@ -170,7 +220,7 @@ if __name__ == "__main__":
             show_dialog=not any(
                 flag in sys.argv for flag in
                 ("--verify-package", "--verify-acetyl", "--verify-batch",
-                 "--verify-graphs")
+                 "--verify-graphs", "--verify-workflow", "--verify-pathway-excel")
             ),
         )
         raise SystemExit(1) from exc

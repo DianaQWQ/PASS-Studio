@@ -1,5 +1,6 @@
 """Read-only workbook mapping, validation and reproducible canonical input snapshots."""
 from __future__ import annotations
+from app.output_paths import output_session
 import csv, hashlib, json, math, numbers, tempfile, threading
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
@@ -182,12 +183,14 @@ def inspect_plan(plan: ImportPlan, min_nonzero: int = 2, cancel_event=None) -> d
                         "missing_percent":round(100*missing[i]/count,3)} for i,x in enumerate(samples)],
             "warnings":warnings}
 
+@output_session
 def materialize_plan(plan: ImportPlan, root: Path, min_nonzero=2, cancel_event=None) -> dict:
     """Create a persistent new snapshot; never edit the original workbook."""
     before=digest(plan.source)
     quality=inspect_plan(plan,min_nonzero,cancel_event)
     root=Path(root); root.mkdir(parents=True,exist_ok=True)
-    folder=Path(tempfile.mkdtemp(prefix="import-"+plan.dataset+"-",dir=root))
+    from app.output_paths import new_run_dir
+    folder=new_run_dir('input-import',dataset=plan.dataset,root=root)
     metadata=PROTEIN_META if plan.dataset=="protein" else ACETYL_META
     samples=tuple(x for g in (plan.case_group,plan.control_group) for x in plan.samples if x.group==g)
     output=folder/"input.xlsx"
@@ -220,6 +223,7 @@ def prepared_record(path: str | Path) -> dict | None:
     if digest(path)!=record.get("normalized_sha256"): raise PipelineError("导入快照已改变，请重新生成输入")
     return record
 
+@output_session
 def prepare_correction_protein(path: str, mapping: dict, root: Path) -> tuple[str,dict]:
     """Bridge custom protein sample names to the unchanged six-sample ACE kernel."""
     plan=ImportPlan.from_dict(mapping["plan"])
@@ -231,7 +235,8 @@ def prepare_correction_protein(path: str, mapping: dict, root: Path) -> tuple[st
         fc=f"FC ({plan.case_group}/{plan.control_group})"
         required=list(PROTEIN_META)+["LFQ intensity "+s.sample for s in samples]+["Normalized "+s.sample for s in samples]+[fc,"P-value"]
         if any(key not in header for key in required): raise PipelineError("乙酰化与蛋白中心化表的样本名称/分组方向不一致；请在导入向导使用相同样本名和实验/对照")
-        folder=Path(tempfile.mkdtemp(prefix="import-protein-correction-",dir=root))
+        from app.output_paths import new_run_dir
+        folder=new_run_dir('protein-correction',root=root)
         target=folder/"pro_centered.xlsx"
         out=Workbook(write_only=True); sh=out.create_sheet("Normalized_FC_Pval")
         sh.append(list(PROTEIN_META)+["LFQ intensity "+x for x in CANONICAL]+["Normalized "+x for x in CANONICAL]+["FC (SCRaV/Con)","P-value"])

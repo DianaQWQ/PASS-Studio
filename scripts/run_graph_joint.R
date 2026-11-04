@@ -63,14 +63,6 @@ main <- function(args) {
   protein_de <- file.path(protein_dir, "pro_DE.xlsx")
   protein_centered <- file.path(protein_dir, "pro_centered.xlsx")
   acetyl_workbook <- file.path(acetyl_dir, "ace_pro_merged.xlsx")
-  tracked <- c(protein_de, protein_centered, acetyl_workbook,
-               settings_file, code_file, script_file)
-  if (!all(file.exists(tracked))) stop("Missing required input or code file")
-  hashes <- unname(tools::md5sum(tracked))
-  if (anyNA(hashes)) stop("Could not hash graph inputs")
-  names(hashes) <- c("protein_de_md5", "protein_centered_md5",
-                     "acetyl_workbook_md5", "source_settings_md5",
-                     "graph_code_md5", "script_code_md5")
   settings <- read_graph_settings(settings_file)
   parsed <- graph_joint_settings(settings)
   result <- graph_joint_build(kind, protein_dir, acetyl_dir, settings)
@@ -79,9 +71,6 @@ main <- function(args) {
   }
   if (!is.na(parsed$width_in)) result$width <- parsed$width_in
   if (!is.na(parsed$height_in)) result$height <- parsed$height_in
-  if (!identical(unname(tools::md5sum(tracked)), unname(hashes))) {
-    stop("Graph input or code changed while computing")
-  }
   outputs <- c(
     png = file.path(run_dir, "graph.png"),
     pdf = file.path(run_dir, "graph.pdf"),
@@ -104,9 +93,6 @@ main <- function(args) {
                   height = result$height, units = "in", bg = "white",
                   limitsize = FALSE)
   paper_save(file.path(run_dir,"graph.svg"),result$plot,width=result$width,height=result$height,units="in",limitsize=FALSE)
-  if (!identical(unname(tools::md5sum(tracked)), unname(hashes))) {
-    stop("Graph input or code changed while writing outputs")
-  }
   output_hashes <- unname(tools::md5sum(outputs))
   if (anyNA(output_hashes)) stop("Could not hash graph outputs")
   names(output_hashes) <- c("png_md5", "pdf_md5", "data_md5",
@@ -120,7 +106,6 @@ main <- function(args) {
     protein_de = protein_de,
     protein_centered = protein_centered,
     acetyl_workbook = acetyl_workbook,
-    hashes,
     output_hashes,
     up_fc = parsed$up_fc,
     down_fc = parsed$down_fc,
@@ -139,12 +124,6 @@ main <- function(args) {
     r_version = as.character(getRversion()),
     readxl_version = as.character(utils::packageVersion("readxl")),
     ggplot2_version = as.character(utils::packageVersion("ggplot2")))
-  if (kind == "composition") {
-    acetyl_info <- graph_joint_manifest(file.path(acetyl_dir, "run_info.tsv"))
-    info <- c(info,
-              original_acetyl_input = acetyl_info[["ace_input"]],
-              original_acetyl_md5 = acetyl_info[["ace_md5"]])
-  }
   manifest <- file.path(run_dir, "run_info.tsv")
   write_graph_manifest(manifest, info)
   cat("Graph kind: ", kind, "; plotted data rows: ",

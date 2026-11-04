@@ -55,6 +55,7 @@ main <- function() {
     }
   }
 
+  message("PROMS_PROGRESS|scripts/run_preprocess.R|\u8bfb\u53d6\u914d\u7f6e\u548c\u5de5\u4f5c\u7c3f")
   analysis <- read_analysis_config(analysis_path)
   design <- read_sample_design(design_path, analysis)
   raw <- read_protein_input(input, design)
@@ -64,10 +65,12 @@ main <- function() {
   run_dir <- choose_module_run_dir(runs_root, "preprocess")
   copy_module_config(design_path, run_dir, "sample-design.csv", tracked_hashes[[2L]])
   copy_module_config(analysis_path, run_dir, "analysis.csv", tracked_hashes[[3L]])
+  message("PROMS_PROGRESS|scripts/run_preprocess.R|\u5199\u51fa\u9884\u5904\u7406 Excel \u7ed3\u679c")
   writexl::write_xlsx(
     list(Summary = result$summary,
          Normalized_FC_Pval = result$processed),
     file.path(run_dir, "pro_centered.xlsx"), na = "N/A")
+  message("PROMS_PROGRESS|scripts/run_preprocess.R|\u5199\u51fa\u9884\u5904\u7406 Excel \u7ed3\u679c")
   writexl::write_xlsx(
     list(Summary = result$summary, All = result$all,
          Up = result$up, Down = result$down),

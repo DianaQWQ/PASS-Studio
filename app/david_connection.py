@@ -12,11 +12,11 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone, timedelta
 
-from app.david_analysis import DavidSOAPClient, SOAP_ENDPOINT, _return_text, _return_values
+from app.david_analysis import DavidSOAPClient, SOAP_ENDPOINT, CONNECTION_MODES, _return_text, _return_values
 
 HOME_URL = 'https://davidbioinformatics.nih.gov/'
 WSDL_URL = HOME_URL + 'webservice/services/DAVIDWebService?wsdl'
-ROUTES = {'system': '跟随系统（与在线分析一致）', 'direct': '直接连接（仅本次测试）'}
+ROUTES = CONNECTION_MODES
 
 
 def safe_detail(value) -> str:
@@ -82,9 +82,7 @@ def test_connection(email='', *, route='system', timeout=12.0, cancel_event=None
             parsed = urllib.parse.urlsplit(raw_proxy if '://' in raw_proxy else 'http://' + raw_proxy)
             proxy_text = f'{parsed.hostname}:{parsed.port}' if parsed.port else str(parsed.hostname)
         except ValueError: proxy_text = '已配置代理（地址格式无效）'
-    client = DavidSOAPClient(timeout=timeout)
-    if route == 'direct':
-        client.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+    client = DavidSOAPClient(timeout=timeout, connection_mode=route)
     report = {'created_at': datetime.now(timezone(timedelta(hours=8))).isoformat(timespec='seconds'),
               'route': route, 'route_label': ROUTES[route], 'proxy': proxy_text,
               'endpoint': SOAP_ENDPOINT, 'timeout_seconds': timeout,
@@ -118,6 +116,8 @@ def test_connection(email='', *, route='system', timeout=12.0, cancel_event=None
     def types():
         values = ','.join(_return_values(client.call('getConversionTypes')[0]))
         if not values.strip(): raise ValueError('接口未返回可用编号类型')
+        if not any(key in values.split(',') for key in ('REFSEQ_PROTEIN', 'ENTREZ_GENE_ID', 'OFFICIAL_GENE_SYMBOL')):
+            raise ValueError('接口未返回有效编号类型；请核对认证及会话。返回：' + values)
         return 'SOAP 调用成功；可用编号类型：' + values
     step('soap', 'SOAP 接口查询', types)
     report['network'] = 'reachable' if any(s['key']=='soap' and s['status']=='passed' for s in report['steps']) else 'not_confirmed'
@@ -139,6 +139,6 @@ def format_report(report):
     for step in report['steps']:
         lines.extend([f"[{labels.get(step['status'],step['status'])}] {step['label']}（{step['seconds']} 秒）", step['detail'], ''])
     lines.extend(['测试仅查询网络和接口，未上传基因列表或背景。',
-                  '直连仅用于本次测试，不改变系统代理或在线分析的连接方式。',
+                  '本窗口不改变系统代理；正式分析请在分析页面选择相同连接方式。',
                   '测试通过不代表后续大列表上传、背景切换和富集计算一定成功。'])
     return '\n'.join(lines)

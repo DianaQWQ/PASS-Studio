@@ -76,8 +76,11 @@ class PreparationRegistryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'输出文件名'):
             self.registry.register_dataset(replace(self.custom_spec,key='bad_path',runner_key='bad_path',outputs=(PreparedOutput('table','bad','../escape.csv','bad'),)))
     def test_moved_complete_result_resolves_declared_outputs_relative_to_task(self):
-        result=self.execute(self.plan(('protein','custom')));copy=self.root/'moved-result';shutil.copytree(result.run_dir,copy)
-        moved=RunResult(copy,result.metrics,{},result.log);self.assertTrue(all(Path(p).is_relative_to(copy) and Path(p).is_file() for p in pipeline_outputs(moved).values()))
+        result=self.execute(self.plan(('protein','custom')));copy=self.root/'moved-result'
+        task_root=next(p.parent for p in result.run_dir.parents if p.name=='运行记录')
+        shutil.copytree(task_root,copy)
+        moved=RunResult(copy/result.run_dir.relative_to(task_root),result.metrics,{},result.log)
+        self.assertTrue(all(Path(p).is_relative_to(copy) and Path(p).is_file() for p in pipeline_outputs(moved).values()))
     def test_new_source_with_own_file_format_uses_same_orchestrator(self):
         file=self.root/'different.csv';file.write_text('id,A,B\ng,5,8\n',encoding='utf-8')
         source=PreparationSource('different','另一种软件',lambda path,profiles:Path(path),suggest_group=lambda name:'case' if name=='A' else 'control',input_kind='file')

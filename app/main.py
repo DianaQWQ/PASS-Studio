@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from app.output_paths import route_worker, note_output_error
+from app.runtime_progress import RuntimeMonitor
+from app.runtime_progress_ui import RuntimeSidebar
 
 import os
 import json
@@ -92,7 +94,7 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
     def __init__(self) -> None:
         super().__init__()
         self.title("ProMS PASS · 本地数据出图工作台")
-        self.geometry("1240x840")
+        self.geometry("1480x840")
         self.minsize(1200, 720)
         self.configure(bg=PAGE_BG)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -161,6 +163,10 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
         }
         self.current_page = ""
         self.preparation_var = tk.StringVar(value="蛋白组")
+        self.analysis_flow_var = tk.StringVar(value="蛋白组")
+        self.current_analysis_preset = None
+        self.protein_result_source_var = tk.StringVar()
+        self.protein_reuse_info_var = tk.StringVar(value="可从历史记录或完整任务目录导入蛋白组结果。")
         self.preset_panel: PresetPanel | None = None
         self.graph_panel: GraphPanel | None = None
         self.david_panel: DavidPanel | None = None
@@ -194,6 +200,10 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
     def _build_shell(self) -> None:
         shell = tk.Frame(self, bg=PAGE_BG)
         shell.pack(fill="both", expand=True)
+        self.runtime_monitor = RuntimeMonitor()
+        self.runtime_sidebar = RuntimeSidebar(shell, self.runtime_monitor)
+        self.bind('<Configure>', lambda event: self.runtime_sidebar.responsive(event.width)
+                  if event.widget is self else None, add='+')
 
         nav = tk.Frame(shell, bg=NAV_BG, width=218)
         nav.pack(side="left", fill="y")
@@ -346,6 +356,7 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
             self.subtitle_label.configure(text="选择数据来源与类型 → 确认样本 → 整理输入表 → 进入后续分析")
             if self.maxquant_panel is None or not self.maxquant_panel.winfo_exists():
                 self.maxquant_panel = MaxQuantPanel(self.page_body, self)
+            self.maxquant_panel.apply_workflow()
             self.maxquant_panel.pack(fill="both", expand=True)
         elif page == "preprocess":
             self.title_label.configure(text="数据预处理")
@@ -360,7 +371,7 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
         elif page == "david":
             self.title_label.configure(text="DAVID 富集分析")
             self.subtitle_label.configure(
-                text="预处理差异基因 → DAVID GO / KEGG 分析 → 图形绘制")
+                text="预处理结果 / 独立基因集 → DAVID GO / KEGG 分析 → 图形绘制")
             if self.david_panel is None or not self.david_panel.winfo_exists():
                 self.david_panel = DavidPanel(self.page_body, self)
             self.david_panel.pack(fill="both", expand=True)
@@ -457,14 +468,15 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
         self.page_body.grid_rowconfigure(1, weight=1)
         selection = ttk.Frame(self.page_body)
         selection.grid(row=0, column=0, sticky="ew", pady=(0, 12))
-        ttk.Label(selection, text="数据预处理方式").pack(side="left", padx=(0, 10))
+        ttk.Label(selection, text="当前分析流程（影响批处理）").pack(side="left", padx=(0, 10))
         self.preparation_combo = ttk.Combobox(
-            selection, textvariable=self.preparation_var,
-            values=("蛋白组", "乙酰化组"), state="readonly", width=22,
+            selection, textvariable=self.analysis_flow_var,
+            values=("蛋白组", "乙酰化组", "联合分析", "自定义组合"), state="readonly", width=18,
         )
         self.preparation_combo.pack(side="left")
-        self.preparation_combo.bind("<<ComboboxSelected>>", lambda _event: self._show_page("preparation"))
-        ttk.Label(selection, text="处理完成后，可单独选择图形，无需重复计算。", foreground=MUTED).pack(side="left", padx=15)
+        self.preparation_combo.bind("<<ComboboxSelected>>", self._change_analysis_flow)
+        ttk.Button(selection, text="配置完整流程与批次…", command=lambda:self._show_page("presets")).pack(side="left",padx=12)
+        ttk.Label(selection, text="图形数据集切换只影响显示。", foreground=MUTED).pack(side="left")
         work = tk.Frame(self.page_body, bg=PAGE_BG)
         work.grid(row=1, column=0, sticky="nsew")
         work.grid_columnconfigure(0, minsize=465)
@@ -556,7 +568,7 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
         ttk.Button(import_actions, text="运行前检查…", command=lambda: self.check_current_input("acetyl")).pack(side="left", padx=7)
         self._file_row(data_box, "乙酰化位点 Excel", self.acetyl_input_var,
                        [("Excel 工作簿", "*.xlsx")], 0)
-        self._file_row(data_box, "蛋白组中心化 Excel", self.protein_centered_var,
+        self._file_row(data_box, "手动中心化文件（高级）", self.protein_centered_var,
                        [("Excel 工作簿", "*.xlsx")], 1)
         ttk.Label(
             data_box,
@@ -566,6 +578,10 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
 
         source_box = ttk.LabelFrame(form, text="2  蛋白组结果复用", padding=13)
         source_box.pack(fill="x", pady=(14, 0))
+        from app.protein_reuse_ui import choose_protein_result
+        ttk.Button(source_box,text="从历史记录选择蛋白组结果…",command=lambda:choose_protein_result(self,self._apply_protein_reuse,history=True)).pack(anchor="w",pady=3)
+        ttk.Button(source_box,text="导入蛋白组分析结果文件夹…",command=lambda:choose_protein_result(self,self._apply_protein_reuse)).pack(anchor="w",pady=3)
+        ttk.Label(source_box,textvariable=self.protein_reuse_info_var,wraplength=410,justify="left").pack(anchor="w",pady=5)
         ttk.Button(
             source_box, text="使用本次蛋白组前处理结果",
             command=self._use_current_protein_result,
@@ -581,7 +597,7 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
         ttk.Label(
             method_box,
             text=(
-                "每组至少 2 个有效矫正值；上调 FC ≥ 1.5，下调 FC ≤ 0.667，"
+                "固定规则：两组各 3 个重复，每组至少 2 个有效矫正值；上调 FC ≥ 1.5，下调 FC ≤ 0.667，"
                 "P < 0.05。每次运行都会创建独立结果目录。"
             ),
             foreground=MUTED, wraplength=410, justify="left",
@@ -595,6 +611,19 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
         ttk.Label(chart_box, text="完成分析后绘制：上调红色、下调蓝色。",
                   foreground=MUTED).grid(row=1, column=0, columnspan=2,
                                          sticky="w", pady=(8, 0))
+
+    def _change_analysis_flow(self, _event=None):
+        if self.running:return
+        if self.preset_panel is not None:
+            self.preset_panel._apply_flow()
+        value=self.analysis_flow_var.get()
+        self._show_page("acetyl" if value=="乙酰化组" else "presets" if value in ("联合分析","自定义组合") else "preprocess")
+
+    def _apply_protein_reuse(self, folder, result, contract):
+        from app.protein_reuse import contract_text
+        self.protein_result_source_var.set(str(folder))
+        self.protein_centered_var.set(str(result.files["中心化结果表"]))
+        self.protein_reuse_info_var.set("来源："+str(folder)+"\n"+contract_text(contract))
 
     def _file_row(self, parent: ttk.LabelFrame, label: str,
                   variable: tk.StringVar, filetypes: list[tuple[str, str]],
@@ -859,7 +888,9 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
             if stage == "preprocess":
                 result = run_preprocess(*args[:3], cancel_event=cancel_event)
             elif stage == "acetyl":
-                result = run_acetyl_preprocess(*args[:2], cancel_event=cancel_event)
+                from app.protein_reuse import align_for_acetyl, reuse_context
+                protein, reuse = align_for_acetyl(str(args[0]),str(args[1]))
+                result = run_acetyl_preprocess(str(args[0]),protein, cancel_event=cancel_event,reuse_context=reuse_context(str(args[1]),reuse))
             else:
                 raise ValueError(f"未知运行模块：{stage}")
         except Exception as exc:
@@ -1135,6 +1166,8 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
             return
         self._show_page("david")
         if self.david_panel is not None:
+            self.david_panel.analysis_mode_var.set('预处理结果分析')
+            self.david_panel._mode_changed()
             self.david_panel.dataset_var.set(
                 "蛋白组" if stage == "preprocess" else "乙酰化组"
             )

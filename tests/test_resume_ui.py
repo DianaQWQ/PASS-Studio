@@ -54,7 +54,7 @@ class BatchDavidResumeTests(unittest.TestCase):
         clients,create=harness.factory(fail_second=True)
         with patch.object(david,'DavidSOAPClient',side_effect=create):
             old=presets.run_batch(preset,items,david_email='person@example.invalid')
-        self.assertEqual(old.status,'failed')
+        self.assertEqual(old.status,'partial')
         saved=read_checkpoint(old.run_dir,'batch');self.assertIn('1:david_enrichment',saved['partial'])
         clients,create=harness.factory()
         with patch.object(david,'DavidSOAPClient',side_effect=create):

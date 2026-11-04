@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from app.output_paths import output_session
+
+from app.runtime_progress import emit, communicate_live
+
 import csv
 import ctypes
 import os
@@ -160,6 +164,7 @@ def _verified_result(
     return RunResult(run_dir=run_dir, metrics=manifest, files=files, log=log)
 
 
+@output_session
 def run_preprocess(
     input_file: str,
     design_file: str,
@@ -187,7 +192,14 @@ def run_preprocess(
         )
     from app.input_import import attach_input_provenance
     from app.analysis_data import publish
-    return publish(attach_quality(attach_input_provenance(result, str(source)), report, "preprocess"), "protein")
+    result = attach_quality(attach_input_provenance(result, str(source)), report, "preprocess")
+    from app.protein_reuse import sample_contract
+    import json
+    contract = sample_contract(source, "protein", design, analysis)
+    target = result.run_dir / "sample-contract.json"
+    with target.open("x", encoding="utf-8") as handle:
+        json.dump(contract, handle, ensure_ascii=False, indent=2)
+    return publish(RunResult(result.run_dir, result.metrics, {**result.files, "样本与比较方向":target}, result.log), "protein")
 
 
 def load_preprocess_result(path: str | Path) -> RunResult:
@@ -198,6 +210,7 @@ def load_preprocess_result(path: str | Path) -> RunResult:
     ), "protein")
 
 
+@output_session
 def run_volcano(
     preprocess_dir: str | Path,
     plot: dict[str, str],
@@ -230,6 +243,7 @@ def _run_cli(
     rscript: Path | None,
     cancel_event: threading.Event | None,
     expected_stage: str | None = None,
+    dataset: str = '',
 ) -> RunResult:
     executable = Path(rscript or find_rscript()).expanduser()
     if not executable.is_file():
@@ -243,6 +257,8 @@ def _run_cli(
                "--runs-dir", str(RUNS_DIR)]
     from app.paper_style import r_environment
     child_env = r_environment(os.environ)
+    from app.output_paths import cli_run_dir
+    child_env['PROMS_PASS_RUN_DIR']=str(cli_run_dir(script_name,options,expected_stage,dataset))
     for key in ("LC_ALL", "LC_COLLATE", "LC_CTYPE", "LC_MONETARY", "LC_TIME"):
         if child_env.get(key) == "C.UTF-8":
             child_env.pop(key)
@@ -269,19 +285,20 @@ def _run_cli(
             kernel32.SetDllDirectoryW(str(PROJECT_DIR))
     else:
         process = subprocess.Popen(command, **popen_options)
+    emit("R 进程运行中 · PID " + str(getattr(process, "pid", "")), "scripts/" + (script_name if "script_name" in locals() else script.name))
     with process:
         while True:
             try:
-                log, _ = process.communicate(timeout=0.25)
+                log, _ = communicate_live(process, timeout=0.25)
                 break
             except subprocess.TimeoutExpired:
                 if cancel_event is not None and cancel_event.is_set():
                     process.terminate()
                     try:
-                        log, _ = process.communicate(timeout=5)
+                        log, _ = communicate_live(process, timeout=5)
                     except subprocess.TimeoutExpired:
                         process.kill()
-                        log, _ = process.communicate()
+                        log, _ = communicate_live(process)
                     raise PipelineError(
                         "本次分析已取消；没有 complete 标记的输出不可使用。",
                         log or "",
@@ -316,6 +333,7 @@ def _run_cli(
     )
 
 
+@output_session
 def run_proteomics(
     input_file: str,
     design_file: str,
@@ -360,6 +378,8 @@ def run_proteomics(
         ]
         from app.paper_style import r_environment
         child_env = r_environment(os.environ)
+        from app.output_paths import new_run_dir
+        child_env["PROMS_PASS_RUN_DIR"]=str(new_run_dir("proteomics",root=RUNS_DIR))
         for key in ("LC_ALL", "LC_COLLATE", "LC_CTYPE", "LC_MONETARY", "LC_TIME"):
             if child_env.get(key) == "C.UTF-8":
                 child_env.pop(key)
@@ -387,19 +407,20 @@ def run_proteomics(
                 kernel32.SetDllDirectoryW(str(PROJECT_DIR))
         else:
             process = subprocess.Popen(command, **popen_options)
+        emit("R 进程运行中 · PID " + str(getattr(process, "pid", "")), "scripts/" + script.name)
         with process:
             while True:
                 try:
-                    log, _ = process.communicate(timeout=0.25)
+                    log, _ = communicate_live(process, timeout=0.25)
                     break
                 except subprocess.TimeoutExpired:
                     if cancel_event is not None and cancel_event.is_set():
                         process.terminate()
                         try:
-                            log, _ = process.communicate(timeout=5)
+                            log, _ = communicate_live(process, timeout=5)
                         except subprocess.TimeoutExpired:
                             process.kill()
-                            log, _ = process.communicate()
+                            log, _ = communicate_live(process)
                         raise PipelineError(
                             "本次分析已取消；没有 complete 标记的输出不可使用。",
                             log or "",

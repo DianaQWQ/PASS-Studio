@@ -33,7 +33,7 @@ _RECORDS = {
 }
 _SOURCE_NAMES = {"source", "sources", "input", "inputs", "raw", "original", "source_snapshot"}
 _RESERVED = re.compile(r"^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)", re.I)
-_DATASET_LABELS = {"protein": "蛋白组", "acetyl": "乙酰化组", "joint": "联合分析",
+_DATASET_LABELS = {"custom":"自定义基因集","protein": "蛋白组", "acetyl": "乙酰化组", "joint": "联合分析",
                    "other": "其他", "batch": "批处理", "site": "乙酰化位点"}
 _DATASET_ALIASES = {label: key for key, label in _DATASET_LABELS.items()}
 _DATASET_ALIASES.update({"蛋白质组": "protein", "proteomics": "protein", "acetylomics": "acetyl",
@@ -226,9 +226,16 @@ class ResultsLibrary:
                     # technical runs and input references retain their origins.
                     old_folder = Path(task["folder"])
                     def relocate(value):
+                        from app.path_relocation import resolve_reference
+                        mapped=resolve_reference(str(value))
+                        if mapped!=str(value):return mapped
                         try:
                             return str(path.parent / Path(value).relative_to(old_folder))
                         except (TypeError, ValueError):
+                            try:
+                                candidate=self.root/Path(value).relative_to(old_folder.parents[2])
+                                if candidate.exists():return str(candidate)
+                            except (TypeError,ValueError,IndexError):pass
                             return value
                     task["images"] = [relocate(value) for value in task["images"]]
                     if task.get("storage_mode") == "direct":
@@ -242,6 +249,8 @@ class ResultsLibrary:
                             continue
                         if "source_dir" in figure:
                             figure["source_dir"] = relocate(figure["source_dir"])
+                        for field in ('gene_list','gene_list_source'):
+                            if figure.get(field):figure[field]=relocate(figure[field])
                         for field in ("files", "sources"):
                             if isinstance(figure.get(field), dict):
                                 figure[field] = {key: relocate(value) for key, value in figure[field].items()}
@@ -249,9 +258,9 @@ class ResultsLibrary:
                         if not isinstance(record, dict):
                             continue
                         for file in record.get("files", []):
-                            if isinstance(file, dict) and (file.get("copied") or file.get("in_place")) and "path" in file:
+                            if isinstance(file, dict) and (file.get("copied") or file.get("in_place") or file.get('reused')) and "path" in file:
                                 file["path"] = relocate(file["path"])
-                                if file.get("in_place") and "source" in file:file["source"] = relocate(file["source"])
+                                if (file.get("in_place") or file.get('reused')) and "source" in file:file["source"] = relocate(file["source"])
                     task["folder"] = str(path.parent)
                 task["metadata_folder"] = str(path.parent)
                 task.setdefault("image_folder", _image_folder(task["images"], Path(task["folder"])))
@@ -283,7 +292,7 @@ class ResultsLibrary:
         if not results:
             raise ValueError("没有可保存的运行结果。")
         with self._lock:
-            direct = self._direct_task_folder(results)
+            direct = self._direct_task_folder(results, task_key)
             if direct is not None:
                 return self._register_direct(direct, results=results, requested_status=status)
             existing = self._existing(task_key)
@@ -600,11 +609,18 @@ class ResultsLibrary:
     def execution_scope(self, *, project: str, dataset: str, title: str):
         return _DirectExecution(self, project, dataset, title)
 
-    def _direct_task_folder(self, results):
+    def _direct_task_folder(self, results, task_key=None):
+        if task_key and Path(task_key).is_absolute():
+            location=_path(task_key)
+            folder=next((parent.parent for parent in (location,*location.parents) if parent.name=='完整结果'),None)
+            if folder is not None and folder.is_relative_to(self.root) and (folder/'执行信息.json').is_file():
+                try:
+                    if json.loads((folder/'执行信息.json').read_text(encoding='utf-8')).get('storage_mode')=='direct':return folder
+                except (OSError,ValueError):pass
         candidates=[]
         for _, result in results:
             run=_path(result.run_dir)
-            folder=run.parent if run.name=="完整结果" else run.parent.parent if run.parent.name=="完整结果" else None
+            folder=next((parent.parent for parent in (run,*run.parents) if parent.name=="完整结果"),None)
             if folder is None or not folder.is_relative_to(self.root):return None
             marker=folder/"执行信息.json"
             try:
@@ -633,12 +649,25 @@ class ResultsLibrary:
                 if result.log and run.is_relative_to(run_root) and run.is_dir():
                     log_file=run/"运行日志.log"
                     if not log_file.exists():log_file.write_text(_redact_contact(result.log),encoding="utf-8")
-            groups=[p for p in sorted(run_root.iterdir()) if p.is_dir() and not p.is_symlink() and p.resolve().is_relative_to(run_root.resolve())]
+            groups=sorted({p.parent for name in ('run_info.tsv','mapping.json') for p in run_root.rglob(name)
+                           if p.is_file() and not p.is_symlink() and p.resolve().is_relative_to(run_root.resolve())})
+            allocated=set(groups)
+            for registry in run_root.rglob('运行目录.json'):
+                try:
+                    for item in json.loads(registry.read_text(encoding='utf-8')):
+                        candidate=registry.parent/item['directory']
+                        if candidate.is_dir() and candidate.parent==registry.parent and candidate.resolve().is_relative_to(run_root.resolve()):allocated.add(candidate)
+                except (OSError,ValueError,KeyError,TypeError):pass
+            controls=run_root/'运行记录'
+            if controls.is_dir():allocated.update(p for p in controls.iterdir() if p.is_dir())
+            groups=sorted(allocated)
             if any(p.is_file() for p in run_root.iterdir()):groups.append(run_root)
+            module_roots=set(groups)
             statuses=[]
             for run in groups:
                 files=[p for p in sorted(run.rglob("*")) if p.is_file() and not p.is_symlink() and p.resolve().is_relative_to(run_root.resolve())]
                 if run==run_root:files=[p for p in files if p.parent==run_root]
+                else:files=[p for p in files if not any(parent in module_roots for parent in p.parents if parent!=run and parent.is_relative_to(run))]
                 if not files:continue
                 metrics={}
                 manifest=run/"run_info.tsv"
@@ -647,6 +676,12 @@ class ResultsLibrary:
                     except (OSError,ValueError):metrics={"status":"incomplete"}
                 elif (run/"mapping.json").is_file():metrics={"status":"complete","stage":"input-import"}
                 else:metrics={"status":"incomplete"}
+                directory_record=run.parent/'运行目录.json'
+                if directory_record.is_file():
+                    try:
+                        info=next((item for item in json.loads(directory_record.read_text(encoding='utf-8')) if item['directory']==run.name),{})
+                        metrics.update({key:info[key] for key in ('run_id','comparison','execution_order') if key in info})
+                    except (OSError,ValueError,KeyError,TypeError):pass
                 statuses.append(metrics.get("status","incomplete"))
                 label,result=known.get(_identity(run),(self._legacy_title(metrics,run.name),None))
                 if result is not None:metrics={**metrics,**_jsonable(result.metrics)}
@@ -657,6 +692,21 @@ class ResultsLibrary:
                     record["files"].append({"label":labels.get(_identity(path),str(path.relative_to(run))),"source":str(path),"path":str(path),"sha256":_sha256(path),"copied":False,"in_place":True})
                     if path.suffix.lower() in _IMAGES and not _is_source(path,run,metrics):task["images"].append(str(path))
                 task["records"].append(record)
+            # A resumed task references successful outputs in the old task.
+            # Keep those paths; never copy them into a second 完整结果 tree.
+            for label,result in results:
+                run=_path(result.run_dir)
+                if run.is_relative_to(run_root):continue
+                metrics=_jsonable(result.metrics)
+                record={'label':label,'source_dir':str(run),'metrics':metrics,'files':[],'warnings':[],'reused':True}
+                seen=set()
+                for key,value in result.files.items():
+                    path=_path(value)
+                    if _identity(path) in seen or not path.is_file():continue
+                    seen.add(_identity(path))
+                    record['files'].append({'label':str(key),'source':str(path),'path':str(path),'sha256':_sha256(path),'copied':False,'reused':True})
+                    if path.suffix.lower() in _IMAGES and not _is_source(path,run,metrics):task['images'].append(str(path))
+                task['records'].append(record);task['source_dirs'].append(str(run));statuses.append(metrics.get('status','complete'))
             state=task.get("execution_state","complete")
             if state=="cancelled" or "cancelled" in statuses:task["status"]="cancelled"
             elif state=="failed":task["status"]="partial" if any(value in ("complete","partial") for value in statuses) else "failed"

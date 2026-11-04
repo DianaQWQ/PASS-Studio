@@ -12,13 +12,13 @@
 
 ## 版本与本地位置
 
-文档核对日为 2026-10-29。本机版本为 `v2026.10.29.1`，源码提交见随包 `RELEASE.json`。版本以 Git、`current-release.txt`、软件包 `RELEASE.json` 和验证记录为准。
+本版为 `v2026.11.03.4`，目录 `2026-11-03-david-timing`；验证后才切换固定入口。源码基线与工作区逐文件校验见随包 `RELEASE.json`、`verification/source-sha256.json`，未提交改动如实记录。版本以 `current-release.txt` 和验证证据为准。
 
 | 位置 | 用途 |
 | --- | --- |
 | `D:\ProMS PASS\workspace` | 唯一日常源码/Git 仓库，远程为私有 `DianaQWQ/ProMS-PASS` |
 | `D:\ProMS PASS\.venv` | 保留的开发环境；workspace 的 `.venv` 指向此处 |
-| `D:\ProMS PASS\releases` | 每版独立程序、便携/源码 ZIP 和验证记录；当前版本目录为 `2026-10-29-decoy-overview` |
+| `D:\ProMS PASS\releases` | 每版独立程序、便携/源码 ZIP 和验证记录；本版目录为 `2026-11-03-david-timing` |
 | `D:\ProMS PASS\ProMS PASS.lnk`、`启动最新版.cmd` | 固定日常启动入口 |
 | `D:\ProMS PASS\current-release.txt` | 固定入口使用的版本目录指针 |
 | `workspace/.work` | 临时脚本、备份、构建和验证产物；不作为第二套源码，也不提交 Git |
@@ -52,8 +52,10 @@ MaxQuant txt + 本次 FASTA/同版参考
 | 图形目录与数据能力 | `app/graphs.py`、`data_workflow.py`、`graph_ui.py` |
 | Python 矩阵计算/绘图 | `app/pca_compute.py`、`rsd_compute.py`、`pearson_compute.py` 及对应 style 文件、`pca_vector.py` |
 | R 图形桥接 | `app/graph_matrix.py`、`graph_joint.py`、`graph_site.py`、`graph_external_venn.py`、`graph_enzyme.py`、`enrichment_r.py` |
-| DAVID | `app/david_analysis.py`、`david_inputs.py`、`david_pair.py`、`david_connection.py`、`david_email_settings.py` |
+| DAVID | `app/david_custom.py`、`david_custom_ui.py`、`app/david_analysis.py`、`david_timing.py`、`david_inputs.py`、`david_pair.py`、`david_connection.py`、`david_email_settings.py` |
 | 预设和续跑 | `app/presets.py`、`preset_ui.py`、`resume_store.py` |
+| 统一流程与预设管理 | `workflow_config.py` 编译唯一依赖计划；`workflow_editor.py`、`workflow_inputs.py`、`preset_management.py` 管理界面与配方 |
+| 蛋白组复用与反馈 | `protein_reuse.py` / `_ui.py` 核对样本身份；`batch_feedback.py` 提供运行/最近任务/HTML反馈 |
 | 论文样式 | `app/paper_style.py`、`paper_style_ui.py`、`R/paper_style.R` |
 | 结果、预览、帮助 | `app/results_library.py`、`output_paths.py`、`recent_results_ui.py`、`results_history_ui.py`、`zoom_preview.py`、`module_help.py`、`help_ui.py` |
 
@@ -86,13 +88,18 @@ python -m venv .venv
 ```text
 所选结果根目录 / 项目 / 数据集 / 时间_任务_ID /
   图表 / 蛋白组_PCA主成分图 / 蛋白组_PCA主成分图.png、.pdf、.svg
-  完整结果 / preprocess-*、acetyl-*、graph-*、batch-* 等模块目录
+  完整结果 / 比较名称 / 01_蛋白组数据整理、02_蛋白组预处理……
+           / 运行记录 / 批处理记录、整理记录……
   task.json / 执行信息.json / 结果说明.html / 图表清单.csv
 ```
 
+所有运行器在创建目录时调用 `output_paths.new_run_dir`，R桥接通过 `PROMS_PASS_RUN_DIR` 接收最终目录，不在生成文件后搬迁。`comparison_scope` 为每个实际执行的比较独占分配目录；同名比较追加 `_2` 等，模块按当前比较中实际启动的顺序编号。单次GUI使用项目名、独立API使用“本次比较”。批处理及整理协调记录放在 `运行记录`，不占分析步骤序号；模块父级的 `运行目录.json` 保存内部唯一编号、执行序号、模块和比较名称。DAVID双方向共用编号富集父目录，方向目录用“上调”“下调”，绘图亦然。未执行步骤不预建目录；重复模块占用下一序号，现有结果不覆盖。
+
+旧目录保持原名只读兼容。续跑在新任务中引用缓存成功结果，仅为重新执行步骤创建新目录；索引和网页记录原路径，不复制一套成功结果到完整结果。路径重定位沿用项目迁移映射，包含跨任务缓存、九象限Excel及整理摘要。直接运行未接收软件输出上下文的历史R脚本仍保留原有备用命名，不作为GUI输出路径。
+
 GUI新任务按中文图名生成同任务内的展示导出，PNG/PDF/SVG位于同一图表文件夹。`app/result_figures.py` 从模块、图形类型、数据集和方向记录识别图形并生成说明；不得根据图片内容或随机目录名称猜测。技术图像保留原文件名及哈希，供数据接口和续跑校验；展示导出与其逐字节校验一致。重复登记复用内容一致的导出，用户改过的展示文件不覆盖，后续导出使用新文件夹。
 
-`task.json` 的 images 指向可读命名的展示导出，figures 保存同图三种格式、用途和原技术位置；records 保留技术产物和来源。完整成果库迁移时两套路径字段均重定位。旧任务在预览中只读识别，不补写旧清单、不重命名原图。独立API/CLI未绑定GUI上下文时的技术输出规则不变。
+`task.json` 的 images 指向可读命名的展示导出，figures 保存同图三种格式、用途和原技术位置；records 保留技术产物和来源。完整成果库迁移时两套路径字段均重定位。旧任务在预览中只读识别，不补写旧清单、不重命名原图。独立API/CLI未绑定GUI上下文时，时间和任务编号保留在技术运行外层，内部同样采用比较名称和中文模块序号。
 
 一键批处理完成登记后，“查看结果网页总览”只打开当前 batch_entry.folder 内的 `结果说明.html`，不回退到软件目录、技术runs或其他预览位置；打开动作在Tk主线程执行。可勾选结束后自动打开，此选项只影响查看，不进入分析预设或续跑参数。新运行开始清空旧入口，网页缺失或登记失败时禁用按钮并保留计算结果；全部失败但已写出批次CSV时仍可登记失败总览，不能显示成成功。取消并关闭软件时不自动打开浏览器。
 
@@ -108,15 +115,31 @@ GUI新任务按中文图名生成同任务内的展示导出，PNG/PDF/SVG位于
 
 ## 数据接口与失败续跑
 
+独立基因集由 `david_custom` 本地读取和声明式条件筛选，`david_custom_ui` 提供DAVID页与批次行共用的选表/选列/预览。`analysis_mode=preprocessed` 保留原来源校验；`custom` 不调用预处理定位器，直接合法编号不要求映射。转换可用已验证结果或同Taxonomy ID且校验通过的本地参考，歧义不猜测。`run_david_analysis` 只在输入选择阶段分支，随后共享原SOAP请求、背景核对、Chart解析、FDR单位、Excel导出及GO/KEGG渲染。集合名称通过set_name传递，direction=custom，不作为上下调结果。
+
+BatchItem新增 gene_set_name、foreground_file、background_file、gene_set_inputs；最后一项为每行JSON导入设置，可含粘贴数据。预设 david_settings.custom_rules 只保存选表选列、条件、转换方式等规则，不保存路径、粘贴内容或集合名称。导入/导出、项目收集、路径映射及输入快照识别该行设置；严格续跑仍核对输入、配置、软件与成功输出，补图复用已有富集而不再提交。import-preview.json、前景/背景导入审计和提交CSV保存在本次富集目录，预览确认指纹用于发现后续文件或转换内容变化，不把外部列表绑定至某个预处理来源。
+
+自定义模式完成原有编号识别、物种和背景确认后，直接设置分类并执行富集。映射比例及物种识别数量继续记录，本地导入/转换审计保留，不把上传编号数当成基因数。认证邮箱只由本机偏好/显式参数传入。打包验证入口支持显式回环SOAP夹具，并在verification.json标注offline-local-fixture；公开示例真实在线验证单独标记real-online-public-demo，认证不写入请求清单。两者不得混称。
+
+`david_timing` 只观察现有调用：接口计时包围 `DavidSOAPClient.call`，不改顺序、超时、重试、取消检查或参数；单调时钟计算秒数，本地带时区时间只作起止标记。每个新DAVID目录写 `david-timing.log`，双方向及批次父任务聚合本次实际执行记录；复用的成功步骤不重写、不重计。日志完成后才进入输出哈希/检查点，失败仍保留已刷盘的起止和汇总。侧栏用主线程250ms刷新等待秒数、请求结束状态，不估算完成百分比。异常仅记录类型，不复制响应或参数；原有详细错误处理保留。
+
+DAVID 的 `connection_mode` 取 `system` 或 `direct`，由单次和批处理界面显式传入共享 SOAP 客户端。直连仅给该客户端安装空 ProxyHandler，保留 cookie 会话和默认 TLS 证书校验，不改全局 opener、环境变量或 Windows 代理。参数进入模块记录、预设及检查点；旧配置缺项默认 system。续跑恢复记录中的方式，严格缓存校验规则保持不变。测试接口和正式分析共用客户端；测试仅验证有效编号类型，不上传实验列表，也不把 Authentication Failed 当成成功的类型列表。
+
 新预处理结果的 `analysis-data.json` 使用 schema_version=1，声明数据类型、逻辑用途、相对文件/工作表、表头和 SHA256。旧结果由版本零适配器只读载入；未知版本或文件变化应停止，不回写补齐旧结果。逻辑表映射见[方法文档](METHODS.md#标准结果接口)。
 
 `resume.json` 是预设批处理和 DAVID 双方向任务的检查点，每个完成步骤后原子保存。手动续跑恢复原输入和参数，核对引擎签名、输入内容和完成输出，再复用成功步骤；每次创建新运行目录。邮箱不进入检查点。
 
 旧结果没有检查点、输入/参数/引擎改变、输出丢失或改变时，应开始新任务。新任务会引用旧成功结果，因此不得随意清理被引用目录。DAVID 只重试未完成方向，不自动重复上传；成功方向保持原分析时间，新方向采用当前响应，服务数据库更新可能带来时间差异。准备列表不算在线完成。
 
+“修改参数并补图”是独立受限入口：读取批次检查点，要求批次行、模块和计算规则保持一致，只接受绘图参数变化；校验并复用成功预处理、富集及未改变的图形。该入口可读取旧版本完整结果，跳过原始整理及其原始文件扫描，不执行缺失的计算阶段、不提交 DAVID。每次输出新目录，旧记录不回写。严格“继续未完成”仍保留引擎、输入与配置一致性检查。
+
+预设 schema 7 保留 1–6 版本读取和已移除注释阶段迁移；用户预设更新/删除只操作预设JSON，旧文件备份在 presets/.history。内置模板可隐藏并恢复，批次行与配方分开。新配方嵌入已有CSV分组规则；MaxQuant 各来源可带每行样本分组覆盖。所有任务写 preset.json、batch-details.json、运行详情.html 和原始详细日志，空筛选状态不写成异常。
+
 独立绘图工作台的多图队列尚未接入检查点；需要续跑的组合可走预设。移动目录或更新软件也可能使既有检查点不再满足严格复用条件。
 
 ## 如何扩展模块
+
+运行侧栏通过线程安全事件传递后端阶段及代码位置，界面在Tk主线程消费。计数进度只用于已知真实总量的步骤，阶段事件不代表整体完成百分比。扩展运行器时应保留取消、错误与终止状态，避免将邮箱等认证信息写入可见日志。预处理柱图复用已完成统计的计数，预设中独立保存柱图检查点，补图不能重新计算或替换上游统计结果。
 
 | 接入层 | 必须实现并注册的内容 |
 | --- | --- |
@@ -174,6 +197,10 @@ $env:PROMS_PASS_R_HOME = 'C:\Users\dianaqwq\AppData\Local\Programs\R\R-4.6.1'
 
 ## 验证基线与待办
 
+独立基因集验收覆盖非首表、任意编号列、九象限按所属象限选对应组学编号、文件/粘贴、重复/空值/无效、映射歧义、背景缺项、预设、同名批处理、续跑、补图及项目迁移。真实在线仅使用官方公开示例GeneID 2919、6347、6348、6364；服务返回识别信息及GO/KEGG后复用原R绘图。离线SOAP夹具与真实在线记录分开，新EXE实际工作流、界面与固定入口及当前测试数以本版verification为准，不把模拟响应作为真实结果。
+
+目录改版阶段的验收覆盖真实R单次分析、同名多比较完整流程、上下调富集及GO/KEGG绘图、失败续跑、项目包迁移；离线DAVID响应用于目录验收，不代表重新完成在线服务测试。旧成功结果逐文件哈希保持不变；九象限单表Excel及图集链接一并检查。新版EXE与源码逐模块校验并执行同名多比较流程，完整回归数字和界面/固定入口验收以本版 `verification` 为准。
+
 `v2026.10.29.1` 已完成388项Python回归（无失败、错误或跳过）和5组R检查。Decoy修复已核对真实输出的1,194条诱饵明细及427,645条保留观测，原始输入校验不变；网页总览位于本次输出目录、中文命名和旧结果只读浏览均有针对性验证。EXE内嵌代码、数据文件与启动验收见本版随包verification和package_validation.json。没有据此重新声称全部真实图形或在线富集已验收。
 
 `v2026.10.28.1` 的保存记录：364 项测试通过，61 个打包模块与 187 份源码核对，便携 EXE 启动/正常退出及 ZIP 校验通过。这些数字属于该发布，不代表本次文档整理重新做了全部测试。
@@ -193,3 +220,5 @@ $env:PROMS_PASS_R_HOME = 'C:\Users\dianaqwq\AppData\Local\Programs\R\R-4.6.1'
 ## 文档维护
 
 新功能更新对应核心文档和 CHANGELOG，不为每次迭代增加一份专题 MD。新增大型独立文档前先确认确有独立维护需要。历史数据、旧版测试和归档不能写成当前验收结论；统计规则以代码、方法文档和本次输出参数共同核对。文档合并后检查相对链接和打包引用。
+
+本版计时验收使用受控延迟、超时/解析失败、取消和本地SOAP模拟响应，源码及新EXE验证与真实在线分析区分；此次未重新执行真实在线DAVID。固定响应Excel逐单元格、CSV逐字节与改前对照，验证计时不改变结果。回归数量及界面、包内源码和入口证据见当前发布包verification。

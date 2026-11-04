@@ -4,6 +4,8 @@ The orchestration and UI never choose a biological calculation for an unknown
 omics type. Each dataset declares a real inspector, runner and sample rule.
 """
 from __future__ import annotations
+
+from app.output_paths import output_session
 import csv,json,re,tempfile,threading
 from dataclasses import asdict,dataclass,field
 from pathlib import Path
@@ -206,6 +208,10 @@ def read_preparation_summary(result):
         from app.preparation_builtins import legacy_result_summary
         return legacy_result_summary(result)
     summary=json.loads(path.read_text(encoding="utf-8"));root=Path(result.run_dir).resolve()
+    if "output_root_relative" in summary:
+        root=(root/summary["output_root_relative"]).resolve()
+        container=next((p.parent for p in path.parents if p.name=="运行记录"),None)
+        if container is None or not root.is_relative_to(container):raise PipelineError("整理记录的输出根目录越界。")
     for item in summary.get("outputs",[]):
         file=(root/item["relative_path"]).resolve()
         if not file.is_relative_to(root):raise PipelineError("整理记录包含任务目录以外的文件。")
@@ -223,21 +229,27 @@ def handoff_preparation(app,result,dataset_key,registry=None):
     if not own or any(not Path(o["path"]).is_file() for o in own):raise PipelineError("整理文件缺失，请重新整理。")
     return spec.handoff(app,summary["outputs"])
 
+@output_session
 def run_preparation(plan,cancel_event=None,registry=None):
     registry=registry or default_registry();plan,inspection=validate_preparation(plan,registry)
     if cancel_event is not None and cancel_event.is_set():raise PipelineError("整理已取消。")
-    RUNS_DIR.mkdir(parents=True,exist_ok=True);folder=Path(tempfile.mkdtemp(prefix="raw-preparation-",dir=RUNS_DIR))
-    native=folder/"模块结果";native.mkdir();_json(folder/"preparation-plan.json",plan.to_dict())
+    from app.output_paths import record_run_dir, comparison_folder
+    import os
+    folder=record_run_dir("整理记录",root=RUNS_DIR)
+    native=comparison_folder()
+    _json(folder/"preparation-plan.json",plan.to_dict())
     groups={}
     for key in plan.datasets:
-        spec=registry.dataset(plan.source_key,key);groups.setdefault(spec.runner_key,[]).append(spec)
+        spec=registry.dataset(plan.source_key,key)
+        separate=key if plan.source_key=="maxquant" and spec.runner_key=="standard" and key in {'protein','acetyl'} else ''
+        groups.setdefault((spec.runner_key,separate),[]).append(spec)
     items=[];outputs=[];logs=[];bindings={}
     with bind_task(native,None):
         for runner_key,profiles in groups.items():
             if cancel_event is not None and cancel_event.is_set():break
             try:
                 subset=PreparationPlan(plan.source_key,inspection["root"],tuple(s.key for s in profiles),plan.sample_mapping,plan.source_options,{s.key:plan.dataset_options[s.key] for s in profiles})
-                result=registry.runner(plan.source_key,runner_key).run(PreparationContext(subset,tuple(profiles),inspection,cancel_event))
+                result=registry.runner(plan.source_key,runner_key[0]).run(PreparationContext(subset,tuple(profiles),inspection,cancel_event))
                 if not isinstance(result,RunResult) or result.metrics.get("status")!="complete":raise PipelineError("整理运行器没有返回完整成功结果。")
                 run=Path(result.run_dir).resolve()
                 if run==native.resolve() or not run.is_relative_to(native.resolve()):raise PipelineError("整理适配器必须把结果写入本次分配的模块目录。")
@@ -246,21 +258,32 @@ def run_preparation(plan,cancel_event=None,registry=None):
                     for output in spec.outputs:
                         file=(run/output.filename).resolve()
                         if not file.is_relative_to(run) or not file.is_file():raise PipelineError(spec.label+" 缺少已声明输出："+output.label)
-                        if output.pipeline_input and output.pipeline_input in pending_bindings and pending_bindings[output.pipeline_input]!=str(file):raise PipelineError("不同模块输出了用途相同但文件不同的结果，请分开整理。")
-                        if output.pipeline_input:pending_bindings[output.pipeline_input]=str(file)
-                        batch_outputs.append({"dataset_key":spec.key,"key":output.key,"label":output.label,"relative_path":file.relative_to(folder).as_posix(),"role":output.role,"pipeline_input":output.pipeline_input})
+                        pipeline_input=output.pipeline_input
+                        if plan.source_key=='maxquant' and spec.key=='acetyl' and 'protein' in plan.datasets and pipeline_input=='design_file':pipeline_input=''
+                        if pipeline_input and pipeline_input in pending_bindings and pending_bindings[pipeline_input]!=str(file):raise PipelineError("不同模块输出了用途相同但文件不同的结果，请分开整理。")
+                        if pipeline_input:pending_bindings[pipeline_input]=str(file)
+                        batch_outputs.append({"dataset_key":spec.key,"key":output.key,"label":output.label,"relative_path":file.relative_to(native).as_posix(),"role":output.role,"pipeline_input":pipeline_input})
                 for output in batch_outputs:
-                    if output["pipeline_input"]:bindings[output["pipeline_input"]]=str(folder/output["relative_path"])
+                    if output["pipeline_input"]:bindings[output["pipeline_input"]]=str(native/output["relative_path"])
                 outputs.extend(batch_outputs)
                 for spec in profiles:
-                    items.append({"dataset_key":spec.key,"label":spec.label,"status":"complete","input_rows":result.metrics.get(spec.input_metric,""),"output_rows":result.metrics.get(spec.output_metric,""),"excluded_rows":result.metrics.get(spec.excluded_metric,""),"run_relative":run.relative_to(folder).as_posix(),"warnings":list(spec.warnings(result)) if spec.warnings else []})
+                    items.append({"dataset_key":spec.key,"label":spec.label,"status":"complete","input_rows":result.metrics.get(spec.input_metric,""),"output_rows":result.metrics.get(spec.output_metric,""),"excluded_rows":result.metrics.get(spec.excluded_metric,""),"run_relative":run.relative_to(native).as_posix(),"warnings":list(spec.warnings(result)) if spec.warnings else []})
                 logs.append(result.log)
             except Exception as error:
                 for spec in profiles:items.append({"dataset_key":spec.key,"label":spec.label,"status":"cancelled" if cancel_event is not None and cancel_event.is_set() else "failed","error":str(error)})
                 logs.append(str(error)+"\n"+str(getattr(error,"log","")))
+    if plan.source_key=='maxquant' and set(plan.datasets)=={'protein','acetyl'}:
+        # Preserve the existing project recovery entry: its source snapshot can
+        # still be opened as one MaxQuant input after the original is moved.
+        import shutil
+        successful={item['dataset_key']:native/item['run_relative'] for item in items if item['status']=='complete'}
+        if set(successful)=={'protein','acetyl'}:
+            target=successful['protein']/'source'/'Acetyl (K)Sites.txt'
+            source=successful['acetyl']/'source'/'Acetyl (K)Sites.txt'
+            if source.is_file() and not target.exists():shutil.copyfile(source,target)
     statuses={i["status"] for i in items}
     status="cancelled" if cancel_event is not None and cancel_event.is_set() else "complete" if statuses=={"complete"} and len(items)==len(plan.datasets) else "partial" if "complete" in statuses else "failed"
-    summary={"schema_version":1,"source_key":plan.source_key,"source_label":registry.source(plan.source_key).label,"dataset_keys":list(plan.datasets),"status":status,"items":items,"outputs":outputs}
+    summary={"output_root_relative":os.path.relpath(native,folder),"schema_version":1,"source_key":plan.source_key,"source_label":registry.source(plan.source_key).label,"dataset_keys":list(plan.datasets),"status":status,"items":items,"outputs":outputs}
     _json(folder/"preparation-summary.json",summary)
     report="原始结果整理\n\n"+"\n".join(i["label"]+"："+(("完成；输出 "+str(i["output_rows"])+" 行" if i.get("output_rows","")!="" else "完成") if i["status"]=="complete" else i.get("error",i["status"])) for i in items)+"\n\n按所选模块整理输入表，后续预处理独立进行。"
     report+="".join("\n提示："+warning for item in items for warning in item.get("warnings",[]))
@@ -271,5 +294,5 @@ def run_preparation(plan,cancel_event=None,registry=None):
     from app.module_contracts import get_module
     _json(folder/"module.json",{"schema_version":1,"contract":get_module("data_preparation").manifest(),"effective_plan":plan.to_dict()})
     files={"整理配置":folder/"preparation-plan.json","结果索引":folder/"preparation-summary.json","整理说明":folder/"整理说明.txt","详细日志":folder/"运行日志.log","运行记录":folder/"run_info.tsv"}
-    files.update({registry.dataset(plan.source_key,o["dataset_key"]).label+" · "+o["label"]:folder/o["relative_path"] for o in outputs})
+    files.update({registry.dataset(plan.source_key,o["dataset_key"]).label+" · "+o["label"]:native/o["relative_path"] for o in outputs})
     return RunResult(folder,metrics,files,report+"\n\n"+"\n\n".join(logs))

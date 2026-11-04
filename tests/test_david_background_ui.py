@@ -14,7 +14,7 @@ class DavidBackgroundUITests(unittest.TestCase):
     def test_david_background_choices_restore_without_email(self):
         self.app._show_page('david');panel=self.app.david_panel
         self.assertEqual(panel.id_type_var.get(),'RefSeq Protein（自动去版本号）')
-        fields={'background_mode':'导入自定义背景文件','background_file':'background.txt','foreground_file':'PNAD.txt','loc_policy':'前景和背景均去除 LOC'}
+        fields={'background_mode':'导入自定义背景文件','background_file':'background.txt','foreground_file':'PNAD.txt','loc_policy':'前景和背景均去除 LOC','connection_mode':'直接连接（不使用代理）'}
         for key,value in fields.items():getattr(panel,key+'_var').set(value)
         panel.email_var.set('ephemeral@example.invalid')
         state=self.app.capture_workspace();self.assertNotIn('ephemeral@example.invalid',json.dumps(state))
@@ -24,7 +24,7 @@ class DavidBackgroundUITests(unittest.TestCase):
     def test_batch_preset_roundtrip_background_files_and_id_type(self):
         self.app._show_page('presets');panel=self.app.preset_panel
         panel.stage_vars['david_enrichment'].set(True)
-        values={'id_type':'RefSeq Protein（自动去版本号）','species':'Siniperca chuatsi','background_mode':'导入自定义背景文件','background_file':'background.txt','foreground_file':'PNAD.txt','loc_policy':'前景和背景均去除 LOC'}
+        values={'id_type':'RefSeq Protein（自动去版本号）','species':'Siniperca chuatsi','background_mode':'导入自定义背景文件','background_file':'background.txt','foreground_file':'PNAD.txt','loc_policy':'前景和背景均去除 LOC','connection_mode':'直接连接（不使用代理）'}
         for key,value in values.items():panel.david_vars[key].set(value)
         preset=panel._snapshot('Background batch')
         self.assertEqual(preset.david_settings['id_type'],'REFSEQ_PROTEIN')
@@ -32,5 +32,6 @@ class DavidBackgroundUITests(unittest.TestCase):
         path=presets.save_preset(preset);saved=next(item for item in presets.load_presets() if item.name==preset.name)
         self.assertEqual(saved.david_settings['foreground_file'],'PNAD.txt')
         self.assertEqual(saved.david_settings['loc_policy'],'exclude')
+        self.assertEqual(saved.david_settings['connection_mode'],'direct')
 
 if __name__=='__main__':unittest.main()

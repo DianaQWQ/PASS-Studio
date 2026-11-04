@@ -6,12 +6,14 @@ records the chosen preset, the inputs, and links to those module results.
 
 from __future__ import annotations
 
+from app.output_paths import output_session
+
 import csv
 import json
 import re
 import shutil
 import threading
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Iterable
@@ -33,14 +35,17 @@ from app.proteomics import (
     run_preprocess,
     run_volcano,
 )
+from app.preprocess_summary import render_preprocess_summary
 
 PRESETS_DIR = APP_DIR / "presets"
 DEFAULT_DESIGN = "bundled:sample-design.csv"
-PRESET_SCHEMA_VERSION = 5
+PRESET_SCHEMA_VERSION = 7
 DAVID_DEFAULTS = {
+    "analysis_mode":"preprocessed", "custom_rules":"{}",
     "dataset": "protein", "direction": "up", "species": "",
     "ease_threshold": "1.0", "min_count": "2",
     "id_type": "OFFICIAL_GENE_SYMBOL",
+    "connection_mode": "system",
     "background_mode": "david", "background_file": "", "foreground_file": "", "loc_policy": "keep",
 }
 
@@ -58,6 +63,10 @@ class WorkflowPreset:
     maxquant_settings: dict[str, str] = field(default_factory=dict)
     preparation_settings: dict = field(default_factory=dict)
     migration_note: str = ""
+    workflow_mode: str = "custom"
+    source_layout: str = "legacy"
+    preparation_by_dataset: dict = field(default_factory=dict)
+    design_rows: tuple[dict, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -76,6 +85,15 @@ class BatchItem:
     enrichment_path: str = ""
     maxquant_dir: str = ""
     preparation_source: str = ""
+    protein_maxquant_dir: str = ""
+    acetyl_maxquant_dir: str = ""
+    protein_result_dir: str = ""
+    sample_map_file: str = ""
+    preparation_overrides: str = ""
+    gene_set_name: str = ""
+    foreground_file: str = ""
+    background_file: str = ""
+    gene_set_inputs: str = ""
 
 
 @dataclass(frozen=True)
@@ -96,6 +114,7 @@ class BatchItemResult:
     stage_results: dict[str, RunResult] = field(default_factory=dict)
     failed_stage: str = ""
     error: str = ""
+    steps: tuple[dict, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -134,11 +153,40 @@ def preparation_plan(preset,source=""):
 
 
 def _run_maxquant_stage(context: _StageContext) -> RunResult:
+    if context.preset.source_layout == "separate":
+        return _run_separate_preparation(context)
     source=context.inputs.get("preparation_source") or context.inputs.get("maxquant_dir", "")
     result=run_preparation(preparation_plan(context.preset,source),cancel_event=context.cancel_event)
     if result.metrics.get("status")!="complete":
         raise PipelineError("原始结果整理未全部完成，请查看整理记录："+str(result.run_dir),result.log)
     return result
+
+
+def _run_separate_preparation(context):
+    from app.output_paths import record_run_dir, comparison_folder
+    import os
+    folder = record_run_dir("分源整理记录",root=RUNS_DIR)
+    output_root = comparison_folder()
+    outputs, files, logs = [], {}, []
+    base = preparation_plan(context.preset)
+    for dataset in base.datasets:
+        source = context.inputs.get(dataset+"_maxquant_dir") or context.inputs.get("preparation_source") or context.inputs.get("maxquant_dir", "")
+        overrides=json.loads(context.item.preparation_overrides) if context.item.preparation_overrides else {}
+        own = overrides.get(dataset) or context.preset.preparation_by_dataset.get(dataset)
+        plan = PreparationPlan.from_dict(own) if own else base
+        plan = replace(plan, source_dir=source, datasets=(dataset,))
+        result = run_preparation(plan, cancel_event=context.cancel_event)
+        if result.metrics.get("status") != "complete":
+            raise PipelineError(dataset+" MaxQuant 整理未完成："+str(result.run_dir), result.log)
+        for key, path in pipeline_outputs(result).items():
+            # The protein design must not be replaced by the acetyl source.
+            if key == "design_file" and dataset == "acetyl" and "protein" in base.datasets: continue
+            outputs.append({"pipeline_input":key,"relative_path":str(Path(path).relative_to(output_root)),"dataset_key":dataset})
+            files[dataset+" · "+key] = Path(path)
+        logs.append(result.log)
+    (folder/"preparation-summary.json").write_text(json.dumps({"output_root_relative":os.path.relpath(output_root,folder),"source_key":base.source_key,"outputs":outputs},ensure_ascii=False,indent=2),encoding="utf-8")
+    _write_tsv(folder/"run_info.tsv", {"stage":"raw-preparation","status":"complete"})
+    return RunResult(folder,{"stage":"raw-preparation","status":"complete"},files,"\n".join(logs))
 
 
 def _run_preprocess_stage(context: _StageContext) -> RunResult:
@@ -160,9 +208,20 @@ def _run_volcano_stage(context: _StageContext) -> RunResult:
 
 
 def _run_acetyl_stage(context: _StageContext) -> RunResult:
+    protein = context.inputs.get("protein_centered_file", "")
+    options={}
+    if context.inputs.get("protein_result_dir"):
+        from app.protein_reuse import resolve_protein_result
+        protein = str(resolve_protein_result(context.inputs["protein_result_dir"])[0].files["中心化结果表"])
+    if context.preset.source_layout == "separate":
+        from app.protein_reuse import align_for_acetyl, reuse_context
+        original=protein
+        protein, report = align_for_acetyl(context.inputs["ace_file"], protein, context.inputs.get("sample_map_file", ""))
+        options["reuse_context"]=reuse_context(original,report)
     return run_acetyl_preprocess(
-        context.inputs["ace_file"], context.inputs["protein_centered_file"],
+        context.inputs["ace_file"], protein,
         cancel_event=context.cancel_event,
+        **options,
     )
 
 
@@ -181,18 +240,16 @@ def _run_david_stage(context: _StageContext) -> RunResult:
     except ValueError as exc:
         raise PipelineError("DAVID EASE 阈值和最小基因数须填写数字。") from exc
     result = run_david_analysis(
-        context.inputs[source_key], settings["dataset"], settings["direction"],
+        context.inputs.get(source_key,""), "custom" if settings["analysis_mode"]=="custom" else settings["dataset"], "custom" if settings["analysis_mode"]=="custom" else settings["direction"],
         settings["species"], context.david_email,
+        **({'analysis_mode':'custom','custom_inputs':__import__('app.david_custom',fromlist=['batch_inputs']).batch_inputs(settings,context.inputs)} if settings['analysis_mode']=='custom' else {}),
         ease_threshold=ease_threshold, min_count=min_count,
         cancel_event=context.cancel_event,
+        **({"connection_mode": settings["connection_mode"]} if settings["connection_mode"] != "system" else {}),
         **({"resume_from": context.resume_from} if context.resume_from else {}),
         **({key: settings[key] for key in ("background_mode", "background_file", "foreground_file", "loc_policy") if settings[key] != DAVID_DEFAULTS[key]}),
         **({"id_type": settings["id_type"]} if settings["id_type"] != "OFFICIAL_GENE_SYMBOL" else {}),
     )
-    if result.metrics.get("status") != "complete":
-        error = PipelineError("DAVID上下调任务未全部完成：" + str(result.run_dir), result.log)
-        error.partial_result = result
-        raise error
     return result
 
 
@@ -250,8 +307,8 @@ def _run_catalog_graph(context: _StageContext, key: str) -> RunResult:
         if david_result is not None:
             settings.update({
                 "species": david_result.metrics["species"],
-                "dataset": "蛋白组" if david_result.metrics["dataset"] == "protein" else "乙酰化组",
-                "direction": "All" if david_result.metrics.get("foreground_file") else david_result.metrics["direction"].title(),
+                "dataset": "自定义基因集" if david_result.metrics["dataset"]=="custom" else "蛋白组" if david_result.metrics["dataset"] == "protein" else "乙酰化组",
+                "direction": david_result.metrics.get("set_name") or ("All" if david_result.metrics.get("foreground_file") else david_result.metrics["direction"].title()),
                 "background": david_result.metrics.get("background_label", "自定义背景" if david_result.metrics.get("background") == "custom" else "DAVID 默认背景"),
                 "id_type": david_result.metrics.get("id_type", "OFFICIAL_GENE_SYMBOL"),
             })
@@ -281,8 +338,16 @@ def stage_produced_inputs(spec, preset):
 
 def stage_required_inputs(spec: StageSpec, preset: WorkflowPreset) -> tuple[str, ...]:
     """Resolve source-dependent inputs without changing the saved batch CSV."""
+    if preset.source_layout == "separate":
+        if spec.key == "maxquant_import":
+            return tuple(key+"_maxquant_dir" for key in preparation_plan(preset).datasets)
+        if spec.key == "acetyl" and "preprocess" not in preset.stages:
+            return ("ace_file", "protein_result_dir")
     if spec.key == "david_enrichment":
-        dataset = {**DAVID_DEFAULTS, **preset.david_settings}["dataset"]
+        settings={**DAVID_DEFAULTS, **preset.david_settings}
+        if settings['analysis_mode']=='custom':
+            return ('gene_set_name','foreground_file')+(('background_file',) if settings['background_mode']=='file' else ())
+        dataset = settings["dataset"]
         return ("preprocess_dir",) if dataset == "protein" else ("acetyl_dir",)
     if spec.key in {"go_bubble", "kegg_bubble"} and "david_enrichment" in preset.stages:
         return ("go_enrichment_path",) if spec.key == "go_bubble" else ("kegg_enrichment_path",)
@@ -337,11 +402,20 @@ INPUT_LABELS = {
     "go_enrichment_path": "本次 DAVID GO Chart",
     "kegg_enrichment_path": "本次 DAVID KEGG Chart",
 }
+from app.workflow_config import FIELD_LABELS as _FLOW_FIELDS
+INPUT_LABELS.update(_FLOW_FIELDS)
 
 
 def _validate_stage_inputs(context: _StageContext, spec: StageSpec) -> None:
+    if spec.key=='david_enrichment' and context.preset.david_settings.get('analysis_mode')=='custom':
+        from app.workflow_config import compile_workflow
+        missing=compile_workflow(context.preset).missing(context.inputs)
+        if missing:raise PipelineError('该行缺少：'+'、'.join(INPUT_LABELS.get(k,k) for k in missing))
+        return
     if spec.key=="maxquant_import":context.inputs["preparation_source"]=context.inputs.get("preparation_source") or context.inputs.get("maxquant_dir", "")
     for name in stage_required_inputs(spec, context.preset):
+        if name == "protein_result_dir" and context.inputs.get("protein_centered_file"): continue
+        if name.endswith("_maxquant_dir") and len(preparation_plan(context.preset).datasets)==1 and (context.inputs.get("preparation_source") or context.inputs.get("maxquant_dir")): continue
         if not context.inputs.get(name, "").strip():
             raise PipelineError(f"该行缺少{INPUT_LABELS.get(name, name)}。")
 
@@ -380,6 +454,8 @@ def _design_path(value: str) -> Path:
 def _validate_preset(
     preset: WorkflowPreset, *, legacy_v1: bool = False,
 ) -> WorkflowPreset:
+    if preset.workflow_mode not in {"protein","acetyl","joint","custom"} or preset.source_layout not in {"legacy","separate"}:
+        raise PipelineError("流程类型或输入布局无效。")
     if "maxquant_import" in preset.stages:preparation_plan(preset)
     name = preset.name.strip()
     if not name or len(name) > 80 or any(ord(char) < 32 for char in name):
@@ -418,9 +494,20 @@ def _validate_preset(
         str(key): str(value).strip() for key, value in preset.david_settings.items()
     }}
     if "david_enrichment" in stages:
+        from app.david_analysis import validate_connection_mode
+        validate_connection_mode(david_settings["connection_mode"])
         if david_settings["background_mode"] not in {"david", "source", "file"} or david_settings["loc_policy"] not in {"keep", "exclude"}:
             raise PipelineError("DAVID 背景或 LOC 策略无效。")
-        if david_settings["background_mode"] == "file" and not david_settings["background_file"]:
+        if david_settings['analysis_mode'] not in {'preprocessed','custom'}:raise PipelineError('DAVID 分析模式无效。')
+        if david_settings['analysis_mode']=='custom':
+            import json as _json
+            from app.david_custom import reusable_rules
+            try:rules=_json.loads(david_settings['custom_rules'])
+            except (ValueError,TypeError) as exc:raise PipelineError('自定义导入规则格式错误。') from exc
+            if not isinstance(rules,dict):raise PipelineError('自定义导入规则须为对象。')
+            david_settings['custom_rules']=_json.dumps(reusable_rules(rules),ensure_ascii=False,sort_keys=True)
+            david_settings['foreground_file']='';david_settings['background_file']='';david_settings['loc_policy']='keep'
+        if david_settings['analysis_mode']!='custom' and david_settings["background_mode"] == "file" and not david_settings["background_file"]:
             raise PipelineError("请选择自定义背景文件。")
         if david_settings["id_type"] not in {"OFFICIAL_GENE_SYMBOL", "ENTREZ_GENE_ID", "REFSEQ_PROTEIN"}:
             raise PipelineError("DAVID 编号类型无效。")
@@ -449,6 +536,13 @@ def _validate_preset(
                 f"{graph_specs[graph_key].label}存在未知参数：" +
                 "、".join(sorted(unknown_settings)))
         graph_settings[graph_key] = {str(k): str(v) for k, v in values.items()}
+    for graph_key in ("go_bubble","kegg_bubble"):
+        if graph_key not in stages:continue
+        values=graph_settings.setdefault(graph_key,{})
+        values.setdefault("benjamini_threshold","1")
+        try:threshold=float(values["benjamini_threshold"])
+        except (ValueError,TypeError) as exc:raise PipelineError("GO/KEGG 本地绘图 Benjamini 最大值须是数字。") from exc
+        if not 0<threshold<=1:raise PipelineError("GO/KEGG 本地绘图 Benjamini 最大值须在 (0,1]。")
     return WorkflowPreset(
         name=name,
         stages=stages,
@@ -461,6 +555,9 @@ def _validate_preset(
         graph_settings=graph_settings,
         david_settings=david_settings if "david_enrichment" in stages else {},
         migration_note=preset.migration_note,
+        workflow_mode=preset.workflow_mode, source_layout=preset.source_layout,
+        preparation_by_dataset={key: replace(normalized_plan(PreparationPlan.from_dict(value)), source_dir="", datasets=(key,)).to_dict() for key,value in preset.preparation_by_dataset.items() if key in {"protein","acetyl"}},
+        design_rows=tuple({"column":str(r["column"]),"group":str(r["group"])} for r in preset.design_rows),
     )
 
 
@@ -492,45 +589,55 @@ def built_in_presets() -> tuple[WorkflowPreset, ...]:
     )
 
 
+def decode_preset(raw):
+    version = raw.get("schema_version")
+    if version not in (1, 2, 3, 4, 5, 6, PRESET_SCHEMA_VERSION):
+        raise ValueError("不支持的预设版本")
+    migration_note = ""
+    if "gene_annotation" in raw.get("stages", ()):
+        raw = dict(raw)
+        raw["stages"] = [stage for stage in raw["stages"] if stage != "gene_annotation"]
+        david = dict(raw.get("david_settings", {}))
+        previous = raw.get("annotation_settings", {})
+        if "david_enrichment" in raw["stages"]:
+            if not david.get("species"): david["species"] = previous.get("species", "")
+            if not david.get("id_type") or david["id_type"] == "ENTREZ_GENE_ID":
+                david["id_type"] = "REFSEQ_PROTEIN"
+            raw["david_settings"] = david
+        migration_note = "旧预设的LOC注释阶段已移除，请核对当前组合、数据来源和编号类型后再运行。"
+    candidate = WorkflowPreset(
+        name=raw["name"],
+        stages=tuple(raw["stages"]),
+        design_file=raw["design_file"],
+        analysis=raw["analysis"],
+        plot=raw["plot"],
+        acetyl_plot=raw.get("acetyl_plot", {}),
+        graph_settings=raw.get("graph_settings", {}),
+        david_settings=raw.get("david_settings", {}),
+        migration_note=migration_note,
+        maxquant_settings=raw.get("maxquant_settings", {}),
+        preparation_settings=raw.get("preparation_settings", {}),
+        workflow_mode=raw.get("workflow_mode", "custom"),
+        source_layout=raw.get("source_layout", "legacy"),
+        preparation_by_dataset=raw.get("preparation_by_dataset", {}),
+        design_rows=tuple(raw.get("design_rows", ())),
+    )
+    preset = (candidate if migration_note and not candidate.stages else
+              _validate_preset(candidate, legacy_v1=version == 1))
+    return preset
+
+
 def load_presets() -> list[WorkflowPreset]:
     if not PRESETS_DIR.is_dir():
         return []
     presets: list[WorkflowPreset] = []
     names = {preset.name.casefold() for preset in built_in_presets()}
     for path in sorted(PRESETS_DIR.glob("*.json")):
+        if path.name.startswith("."): continue
         try:
             with path.open("r", encoding="utf-8") as handle:
                 raw = json.load(handle)
-            version = raw.get("schema_version")
-            if version not in (1, 2, 3, 4, PRESET_SCHEMA_VERSION):
-                raise ValueError("不支持的预设版本")
-            migration_note = ""
-            if "gene_annotation" in raw.get("stages", ()):
-                raw = dict(raw)
-                raw["stages"] = [stage for stage in raw["stages"] if stage != "gene_annotation"]
-                david = dict(raw.get("david_settings", {}))
-                previous = raw.get("annotation_settings", {})
-                if "david_enrichment" in raw["stages"]:
-                    if not david.get("species"): david["species"] = previous.get("species", "")
-                    if not david.get("id_type") or david["id_type"] == "ENTREZ_GENE_ID":
-                        david["id_type"] = "REFSEQ_PROTEIN"
-                    raw["david_settings"] = david
-                migration_note = "旧预设的LOC注释阶段已移除，请核对当前组合、数据来源和编号类型后再运行。"
-            candidate = WorkflowPreset(
-                name=raw["name"],
-                stages=tuple(raw["stages"]),
-                design_file=raw["design_file"],
-                analysis=raw["analysis"],
-                plot=raw["plot"],
-                acetyl_plot=raw.get("acetyl_plot", {}),
-                graph_settings=raw.get("graph_settings", {}),
-                david_settings=raw.get("david_settings", {}),
-                migration_note=migration_note,
-                maxquant_settings=raw.get("maxquant_settings", {}),
-                preparation_settings=raw.get("preparation_settings", {}),
-            )
-            preset = (candidate if migration_note and not candidate.stages else
-                      _validate_preset(candidate, legacy_v1=version == 1))
+            preset = decode_preset(raw)
         except (
             OSError, ValueError, TypeError, AttributeError, KeyError, PipelineError
         ) as exc:
@@ -553,22 +660,17 @@ def save_preset(preset: WorkflowPreset) -> Path:
     PRESETS_DIR.mkdir(parents=True, exist_ok=True)
     # A random suffix prevents collisions without placing user text in a path.
     path = PRESETS_DIR / f"preset-{uuid4().hex}.json"
-    payload = {"schema_version": PRESET_SCHEMA_VERSION, **asdict(normalized)}
+    from app.preset_management import _payload
+    payload = _payload(normalized)
     with path.open("x", encoding="utf-8", newline="") as handle:
         json.dump(payload, handle, ensure_ascii=False, indent=2)
         handle.write("\n")
     return path
 
 
-def _new_batch_dir() -> Path:
-    RUNS_DIR.mkdir(parents=True, exist_ok=True)
-    while True:
-        path = RUNS_DIR / f"batch-{datetime.now():%Y%m%d-%H%M%S}-{uuid4().hex[:8]}"
-        try:
-            path.mkdir()
-        except FileExistsError:
-            continue
-        return path
+def _new_batch_dir():
+    from app.output_paths import record_run_dir
+    return record_run_dir('批处理记录', root=RUNS_DIR)
 
 
 def _write_tsv(path: Path, values: dict[str, str]) -> None:
@@ -585,6 +687,9 @@ SUMMARY_FIELDS = (
     "enzyme_coverage_file", "enzyme_points_file",
     "enrichment_path", "maxquant_dir", "preparation_source",
     *(f"{stage}_run_dir" for stage in STAGES),
+    "preprocess_summary_run_dir", "acetyl_summary_run_dir",
+    "gene_set_name","foreground_file","background_file","gene_set_inputs",
+    "protein_maxquant_dir", "acetyl_maxquant_dir", "protein_result_dir", "sample_map_file",
 )
 
 
@@ -597,6 +702,7 @@ def _safe_message(value: object, david_email: str) -> str:
 
 def _summary_row(item: BatchItem, result: BatchItemResult) -> dict[str, str]:
     row = {
+        **{key:getattr(item,key) for key in ("gene_set_name","foreground_file","background_file","gene_set_inputs")},
         "index": str(result.index),
         "label": result.label,
         "status": result.status,
@@ -615,13 +721,19 @@ def _summary_row(item: BatchItem, result: BatchItemResult) -> dict[str, str]:
         "enrichment_path": item.enrichment_path,
         "maxquant_dir": item.maxquant_dir,
         "preparation_source": item.preparation_source or item.maxquant_dir,
+        "protein_maxquant_dir":item.protein_maxquant_dir, "acetyl_maxquant_dir":item.acetyl_maxquant_dir,
+        "protein_result_dir":item.protein_result_dir, "sample_map_file":item.sample_map_file,
     }
-    for stage in STAGES:
+    for stage in (*STAGES, "preprocess_summary", "acetyl_summary"):
         stage_result = result.stage_results.get(stage)
         row[f"{stage}_run_dir"] = str(stage_result.run_dir) if stage_result else ""
     return row
 
 
+from app.david_timing import timed_run, timing_target
+
+@timed_run
+@output_session
 def run_batch(
     preset: WorkflowPreset,
     items: Iterable[BatchItem],
@@ -629,6 +741,7 @@ def run_batch(
     progress: Callable[[BatchProgress], None] | None = None,
     david_email: str = "",
     resume_from: str | Path | None = None,
+    replot_from: str | Path | None = None,
 ) -> BatchResult:
     """Run selected modules for each row, retaining every failure in a summary.
 
@@ -636,20 +749,33 @@ def run_batch(
     stages and later input rows still run.  Cancellation stops the whole batch.
     """
     preset = _validate_preset(preset)
-    rows = tuple(items)
+    from app.workflow_config import active_row
+    rows = tuple(BatchItem(**active_row(preset,item)) if isinstance(item,BatchItem) else item for item in items)
     if not rows:
         raise PipelineError("批量运行至少需要一行输入。")
     if not all(isinstance(row, BatchItem) for row in rows):
         raise PipelineError("批量输入行格式错误。")
-    design = _design_path(preset.design_file) if "preprocess" in preset.stages and "maxquant_import" not in preset.stages else None
+    needs_design="preprocess" in preset.stages and ("maxquant_import" not in preset.stages or "protein" not in preparation_plan(preset).datasets)
+    design = _design_path(preset.design_file) if needs_design and not preset.design_rows else None
     run_dir = _new_batch_dir()
+    if "david_enrichment" in preset.stages:
+        timing_target(run_dir, cancel_event)
     from app.resume_store import Checkpoint, input_snapshot
     config = {"preset": asdict(preset), "items": [asdict(item) for item in rows]}
-    snapshot = input_snapshot(config)
-    if design is not None: snapshot.update(input_snapshot(str(design.resolve())))
+    snapshot = {} if replot_from else input_snapshot(config)
+    if not replot_from and preset.david_settings.get('analysis_mode')=='custom':
+        from app.david_custom import batch_inputs
+        for row in rows:snapshot.update(input_snapshot(batch_inputs(preset.david_settings,asdict(row))))
+    if design is not None and not replot_from: snapshot.update(input_snapshot(str(design.resolve())))
     checkpoint = Checkpoint(run_dir, "batch", config, snapshot, resume_from)
+    if replot_from:
+        _seed_replot(checkpoint, replot_from, preset, rows)
     created_at = datetime.now().isoformat(timespec="seconds")
-    if design is not None:
+    if needs_design and preset.design_rows:
+        design=run_dir/"sample-design.csv"
+        with design.open("x",encoding="utf-8-sig",newline="") as handle:
+            writer=csv.DictWriter(handle,fieldnames=("column","group"));writer.writeheader();writer.writerows(preset.design_rows)
+    elif design is not None:
         # A snapshot makes the batch repeatable if an external CSV later changes.
         design_snapshot = run_dir / "sample-design.csv"
         shutil.copyfile(design, design_snapshot)
@@ -675,105 +801,150 @@ def run_batch(
         writer.writeheader()
         for index, item in enumerate(rows, start=1):
             label = item.label.strip() or f"第 {index} 行"
-            completed: dict[str, RunResult] = {}
-            status = "complete"
-            failures: list[tuple[str, str]] = []
-            blocked_inputs: set[str] = set()
-            if cancel_event is not None and cancel_event.is_set():
-                status = "skipped"
-                failures.append(("", "批量运行已取消，此行未开始。"))
-            else:
-                inputs = {
-                    key: str(getattr(item, key)).strip()
-                    for key in ("protein_file", "ace_file", "protein_centered_file",
-                                "preprocess_dir", "acetyl_dir", "site_dir",
-                                "external_file", "external_file_2",
-                                "enzyme_coverage_file", "enzyme_points_file",
-                                "enrichment_path", "maxquant_dir", "preparation_source")
-                }
-                context = _StageContext(
-                    item, preset, design, inputs, completed, cancel_event,
-                    david_email.strip(),
-                )
-                for stage in preset.stages:
-                    if cancel_event is not None and cancel_event.is_set():
-                        status = "cancelled"
-                        failures.append((stage, "批量运行已取消。"))
-                        break
-                    spec = STAGES[stage]
-                    unavailable = blocked_inputs.intersection(
-                        stage_required_inputs(spec, preset)
+            from app.output_paths import comparison_scope
+            with comparison_scope(label):
+                completed: dict[str, RunResult] = {}
+                status = "complete"
+                failures: list[tuple[str, str]] = []
+                blocked_inputs: set[str] = set()
+                steps = []
+                if cancel_event is not None and cancel_event.is_set():
+                    status = "skipped"
+                    failures.append(("", "批量运行已取消，此行未开始。"))
+                else:
+                    inputs = {key:str(value).strip() for key,value in asdict(item).items() if key!="label"}
+                    context = _StageContext(
+                        item, preset, design, inputs, completed, cancel_event,
+                        david_email.strip(),
                     )
-                    if unavailable:
-                        reason = (
-                            f"依赖的上游结果未生成（{', '.join(sorted(unavailable))}），"
-                            f"跳过{spec.label}。"
-                        )
-                        log_lines.append(f"[{index}/{len(rows)}] {label}：{reason}")
-                        if progress is not None:
-                            progress(BatchProgress(index, len(rows), label, stage,
-                                                   "skipped", reason))
-                        blocked_inputs.update(stage_produced_inputs(spec,preset))
-                        continue
-                    if progress is not None:
-                        progress(BatchProgress(index, len(rows), label, stage,
-                                               "started", f"正在运行{spec.label}"))
-                    try:
-                        _validate_stage_inputs(context, spec)
-                        step_key = f"{index}:{stage}"
-                        context.resume_from = checkpoint.data.get("partial", {}).get(step_key) if stage == "david_enrichment" else None
-                        stage_result = checkpoint.get(step_key)
-                        if stage_result is None:
-                            stage_result = spec.executor(context)
-                            checkpoint.put(step_key, stage_result)
-                        else:
-                            log_lines.append(f"已校验并复用：{label} · {spec.label}")
-                        produced = {
-                            key: accessor(stage_result)
-                            for key, accessor in stage_produced_inputs(spec,preset).items()
-                        }
-                    except Exception as exc:
-                        partial = getattr(exc, "partial_result", None)
-                        if partial is not None and (partial.run_dir / "resume.json").is_file():
-                            checkpoint.partial(f"{index}:{stage}", partial)
-                        message = _safe_message(exc, david_email)
-                        failures.append((stage, message))
-                        status = (
-                            "cancelled" if cancel_event is not None
-                            and cancel_event.is_set() else "failed"
-                        )
-                        blocked_inputs.update(stage_produced_inputs(spec,preset))
-                        if isinstance(exc, PipelineError) and exc.log:
-                            log_lines.append(_safe_message(exc.log, david_email))
-                        if progress is not None:
-                            progress(BatchProgress(index, len(rows), label, stage,
-                                                   status, message))
-                        if status == "cancelled":
+                    for stage in preset.stages:
+                        if cancel_event is not None and cancel_event.is_set():
+                            status = "cancelled"
+                            failures.append((stage, "批量运行已取消。"))
                             break
-                        continue
-                    completed[stage] = stage_result
-                    inputs.update(produced)
-                    log_lines.append(
-                        f"[{index}/{len(rows)}] {label} · {spec.label}：{stage_result.run_dir}"
-                    )
-                    if progress is not None:
-                        progress(BatchProgress(index, len(rows), label, stage,
-                                               "completed", str(stage_result.run_dir)))
-                    if cancel_event is not None and cancel_event.is_set():
-                        status = "cancelled"
-                        failures.append((stage, "批量运行已取消，后续模块未执行。"))
-                        break
-            failed_stage = ",".join(stage for stage, _ in failures if stage)
-            error = " | ".join(
-                f"{STAGES[stage].label}: {message}" if stage else message
-                for stage, message in failures
-            )
-            result = BatchItemResult(index, label, status, completed, failed_stage, error)
-            results.append(result)
-            writer.writerow(_summary_row(item, result))
-            summary.flush()
-            if error:
-                log_lines.append(f"[{index}/{len(rows)}] {label}：{error}")
+                        spec = STAGES[stage]
+                        if replot_from and stage=="maxquant_import":
+                            reason="沿用原任务已完成的整理记录；本次仅补图，不读取原始 MaxQuant 文件。"
+                            steps.append({"stage":stage,"status":"complete","reason":reason})
+                            if progress is not None:progress(BatchProgress(index,len(rows),label,stage,"completed",reason))
+                            continue
+                        unavailable = blocked_inputs.intersection(
+                            stage_required_inputs(spec, preset)
+                        )
+                        if replot_from and f"{index}:{stage}" in checkpoint.data["steps"]:unavailable=set()
+                        if unavailable:
+                            reason = (
+                                f"依赖的上游结果未生成（{', '.join(sorted(unavailable))}），"
+                                f"跳过{spec.label}。"
+                            )
+                            log_lines.append(f"[{index}/{len(rows)}] {label}：{reason}")
+                            if progress is not None:
+                                progress(BatchProgress(index, len(rows), label, stage,
+                                                       "skipped", reason))
+                            blocked_inputs.update(stage_produced_inputs(spec,preset))
+                            steps.append({"stage":stage,"status":"blocked","reason":reason})
+                            from app.runtime_progress import emit
+                            emit(f"第 {index} 行 {label} · {spec.label}：上游阻止", "app/presets.py")
+                            continue
+                        if progress is not None:
+                            progress(BatchProgress(index, len(rows), label, stage,
+                                                   "started", f"正在运行{spec.label}"))
+                        try:
+                            from app.runtime_progress import emit
+                            emit(f"第 {index} 行 {label} · {spec.label}", "app/presets.py → "+stage)
+                            if not replot_from:_validate_stage_inputs(context, spec)
+                            step_key = f"{index}:{stage}"
+                            context.resume_from = checkpoint.data.get("partial", {}).get(step_key) if stage == "david_enrichment" else None
+                            stage_result = checkpoint.get(step_key)
+                            if stage_result is None:
+                                _validate_stage_inputs(context, spec)
+                                if replot_from and stage in {"maxquant_import","preprocess","acetyl","david_enrichment","site_count"}:
+                                    raise PipelineError("补图所需的已成功上游结果缺失；本次补图不会重新整理、计算或提交 DAVID。")
+                                stage_result = spec.executor(context)
+                                if stage_result.metrics.get("status","complete")=="complete": checkpoint.put(step_key, stage_result)
+                                elif stage=="david_enrichment" and (stage_result.run_dir/"resume.json").is_file():checkpoint.partial(step_key,stage_result)
+                            else:
+                                log_lines.append(f"已校验并复用：{label} · {spec.label}")
+                            produced = {
+                                key: accessor(stage_result)
+                                for key, accessor in stage_produced_inputs(spec,preset).items()
+                            }
+                        except Exception as exc:
+                            partial = getattr(exc, "partial_result", None)
+                            if partial is not None and (partial.run_dir / "resume.json").is_file():
+                                checkpoint.partial(f"{index}:{stage}", partial)
+                            message = _safe_message(exc, david_email)
+                            failures.append((stage, message))
+                            steps.append({"stage":stage,"status":"cancelled" if cancel_event is not None and cancel_event.is_set() else "failed","reason":message})
+                            emit(f"第 {index} 行 {label} · {spec.label}：{message}", "app/presets.py → "+stage)
+                            status = (
+                                "cancelled" if cancel_event is not None
+                                and cancel_event.is_set() else "failed"
+                            )
+                            blocked_inputs.update(stage_produced_inputs(spec,preset))
+                            if isinstance(exc, PipelineError) and exc.log:
+                                log_lines.append(_safe_message(exc.log, david_email))
+                            if progress is not None:
+                                progress(BatchProgress(index, len(rows), label, stage,
+                                                       status, message))
+                            if status == "cancelled":
+                                break
+                            continue
+                        completed[stage] = stage_result
+                        inputs.update(produced)
+                        outcome = "empty" if stage_result.metrics.get("outcome")=="empty" else stage_result.metrics.get("status","complete")
+                        steps.append({"stage":stage,"status":outcome,"reason":stage_result.metrics.get("reason",stage_result.metrics.get("summary","")),"run_dir":str(stage_result.run_dir)})
+                        direction_file=stage_result.files.get("上下调状态与筛选条件")
+                        if direction_file: steps.extend({**row,"stage":stage} for row in json.loads(Path(direction_file).read_text(encoding="utf-8")))
+                        if outcome in ("partial","failed"):
+                            failures.append((stage,stage_result.metrics.get("summary","模块部分完成")))
+                            status="failed"
+                        if stage in {"preprocess", "acetyl"} and not (
+                            cancel_event is not None and cancel_event.is_set()
+                        ):
+                            # Keep the statistical checkpoint independent: a failed
+                            # chart must neither lose it nor block its consumers.
+                            summary_key = stage + "_summary"
+                            try:
+                                summary_result = checkpoint.get(f"{index}:{summary_key}")
+                                if summary_result is None:
+                                    summary_result = render_preprocess_summary(
+                                        stage_result, "protein" if stage == "preprocess" else "acetyl",
+                                    )
+                                    checkpoint.put(f"{index}:{summary_key}", summary_result)
+                                completed[summary_key] = summary_result
+                                log_lines.append(f"[{index}/{len(rows)}] {label} · 预处理柱状图：{summary_result.run_dir}")
+                            except Exception as exc:
+                                message = "统计结果已保留；预处理柱状图未完成：" + _safe_message(exc, david_email)
+                                failures.append((summary_key, message))
+                                steps.append({"stage":summary_key,"status":"failed","reason":message})
+                                status = "failed"
+                                log_lines.append(message)
+                        log_lines.append(
+                            f"[{index}/{len(rows)}] {label} · {spec.label}：{stage_result.run_dir}"
+                        )
+                        if progress is not None:
+                            progress(BatchProgress(index, len(rows), label, stage,
+                                                   "completed", str(stage_result.run_dir)))
+                        if cancel_event is not None and cancel_event.is_set():
+                            status = "cancelled"
+                            failures.append((stage, "批量运行已取消，后续模块未执行。"))
+                            break
+                recorded={s["stage"] for s in steps}
+                for pending in preset.stages:
+                    if pending not in recorded:steps.append({"stage":pending,"status":"cancelled" if status in ("cancelled","skipped") else "blocked","reason":"尚未执行"})
+                failed_stage = ",".join(stage for stage, _ in failures if stage)
+                error = " | ".join(
+                    f"{STAGES[stage].label if stage in STAGES else stage}: {message}" if stage else message
+                    for stage, message in failures
+                )
+                if status=="failed" and completed: status="partial"
+                result = BatchItemResult(index, label, status, completed, failed_stage, error, tuple(steps))
+                results.append(result)
+                writer.writerow(_summary_row(item, result))
+                summary.flush()
+                if error:
+                    log_lines.append(f"[{index}/{len(rows)}] {label}：{error}")
 
     if any(row.status in ("cancelled", "skipped") for row in results):
         batch_status = "cancelled"
@@ -781,10 +952,10 @@ def run_batch(
         successes = sum(row.status == "complete" for row in results)
         batch_status = (
             "complete" if successes == len(results)
-            else "partial" if successes else "failed"
+            else "partial" if successes or any(row.status=="partial" for row in results) else "failed"
         )
     counts = {status: sum(row.status == status for row in results)
-              for status in ("complete", "failed", "cancelled", "skipped")}
+              for status in ("complete", "partial", "failed", "cancelled", "skipped")}
     manifest = {
         "status": batch_status,
         "stage": "batch",
@@ -799,4 +970,41 @@ def run_batch(
     log = "\n".join(log_lines) + "\n"
     with (run_dir / "batch.log").open("x", encoding="utf-8") as handle:
         handle.write(log)
+    details = {"status":batch_status,"preset":asdict(preset),"rows":[{"index":r.index,"label":r.label,"status":r.status,"error":r.error,"steps":r.steps} for r in results]}
+    (run_dir/"batch-details.json").write_text(json.dumps(details,ensure_ascii=False,indent=2),encoding="utf-8")
+    from app.batch_feedback import write_details_html
+    write_details_html(details,run_dir/"运行详情.html")
+    from app.runtime_progress import final_state
+    final_state(batch_status,"；".join(f"第 {r.index} 行 {r.label}：{r.error}" for r in results if r.error))
     return BatchResult(run_dir, batch_status, tuple(results), summary_file, log)
+
+
+def _seed_replot(checkpoint, source, preset, rows):
+    from app.resume_store import read_checkpoint, restore_result
+    old=read_checkpoint(source,"batch")
+    old_preset=WorkflowPreset(**{**old["config"]["preset"],"stages":tuple(old["config"]["preset"]["stages"])})
+    def calculation(p):
+        values=asdict(_validate_preset(p))
+        for key in ("name","plot","acetyl_plot","graph_settings","migration_note"):values.pop(key,None)
+        # Compare effective sample rules, including recipes saved before schema 6.
+        if "preprocess" in p.stages and ("maxquant_import" not in p.stages or "protein" not in preparation_plan(p).datasets):
+            if not values.get("design_rows"):
+                try:
+                    with _design_path(p.design_file).open(encoding="utf-8-sig",newline="") as f:values["design_rows"]=list(csv.DictReader(f))
+                except PipelineError:pass
+        else:values.pop("design_rows",None)
+        return json.loads(json.dumps(values))
+    if calculation(old_preset)!=calculation(preset): raise PipelineError("只允许修改绘图参数后补图；分析模块、整理规则或统计参数已改变，请另开分析。")
+    from app.workflow_config import active_row
+    if any(asdict(row)!=asdict(BatchItem(**active_row(preset,BatchItem(**active)))) for row,active in zip(rows,old["config"]["items"])) or len(rows)!=len(old["config"]["items"]):
+        raise PipelineError("补图批次行与原任务不同；请先载入原任务配置。")
+    for key,record in old["steps"].items():
+        stage=key.partition(":")[2]
+        if stage=="maxquant_import":continue
+        graph_changed=(preset.graph_settings.get(stage,{})!=old_preset.graph_settings.get(stage,{}) or
+                       (stage=="volcano" and preset.plot!=old_preset.plot) or
+                       (stage=="acetyl_volcano" and preset.acetyl_plot!=old_preset.acetyl_plot))
+        if stage in STAGES and graph_changed:continue
+        restore_result(record)
+        checkpoint.data["steps"][key]=record
+    checkpoint.data["replot_from"]=str(source);checkpoint.save()

@@ -158,7 +158,7 @@ class DavidAnalysisTests(unittest.TestCase):
                 ["tp53", "sod1"],
             )
         self.assertEqual(sorted(path.name for path in result.run_dir.iterdir()), [
-            "gene_audit.csv", "gene_list.csv", "module.json", "run_info.tsv",
+            "david-timing.log", "gene_audit.csv", "gene_list.csv", "module.json", "run_info.tsv",
         ])
 
     def test_acetyl_uses_selected_direction_and_rejects_modified_source(self) -> None:
@@ -348,7 +348,7 @@ class DavidAnalysisTests(unittest.TestCase):
                     source, "protein", "up", "Danio rerio", "private@example.org",
                     cancel_event=cancel,
                 )
-        run_dir = next(self.runs.iterdir())
+        run_dir = next(self.runs.rglob('run_info.tsv')).parent
         with (run_dir / "run_info.tsv").open(encoding="utf-8-sig", newline="") as handle:
             manifest = dict(csv.reader(handle, delimiter="\t"))
         self.assertEqual(manifest["status"], "cancelled")

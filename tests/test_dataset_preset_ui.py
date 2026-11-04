@@ -89,7 +89,7 @@ class DatasetPresetWidgetTests(unittest.TestCase):
             with patch.object(presets, "PRESETS_DIR", Path(folder)):
                 saved = presets.save_preset(snapshot)
                 reloaded = presets.load_presets()[0]
-            self.assertEqual(json.loads(saved.read_text(encoding="utf-8"))["schema_version"], 5)
+            self.assertEqual(json.loads(saved.read_text(encoding="utf-8"))["schema_version"], presets.PRESET_SCHEMA_VERSION)
             self.assertEqual(reloaded.stages, snapshot.stages)
             self.assertEqual(reloaded.graph_settings, original_settings)
 
@@ -199,7 +199,7 @@ class DatasetPresetWidgetTests(unittest.TestCase):
                 entries = [child for child in descendants(dialog) if isinstance(child, ttk.Entry)]
                 self.assertEqual(len(entries), 2)
                 next(child for child in descendants(dialog)
-                     if isinstance(child, ttk.Button) and child.cget("text") == "确定").invoke()
+                     if isinstance(child, ttk.Button) and child.cget("text") == "保存此行").invoke()
             except BaseException as exc:
                 errors.append(exc)
                 dialog.destroy()

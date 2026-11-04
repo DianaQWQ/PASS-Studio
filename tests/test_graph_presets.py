@@ -53,7 +53,7 @@ class GraphPresetTests(unittest.TestCase):
         )
         path = presets.save_preset(graph_preset)
         self.assertEqual(json.loads(path.read_text(encoding="utf-8"))
-                         ["schema_version"], 5)
+                         ["schema_version"], presets.PRESET_SCHEMA_VERSION)
         legacy = {
             "schema_version": 2, "name": "Old four stages",
             "stages": ["preprocess", "acetyl", "volcano", "acetyl_volcano"],

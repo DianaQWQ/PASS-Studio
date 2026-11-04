@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from app.output_paths import output_session
+
 import hashlib
 import tempfile
 import threading
@@ -30,6 +32,7 @@ SITE_PLOT_DEFAULTS = {
 }
 
 
+@output_session
 def run_site_count(input_file: str | Path,
                    cancel_event: threading.Event | None = None) -> RunResult:
     source = _require_file(input_file, ".xlsx", "乙酰化位点输入")
@@ -56,6 +59,7 @@ def load_site_count_result(path: str | Path) -> RunResult:
     return result
 
 
+@output_session
 def run_site_volcano(site_dir: str | Path, settings: dict[str, str],
                      cancel_event: threading.Event | None = None) -> RunResult:
     source = load_site_count_result(site_dir)

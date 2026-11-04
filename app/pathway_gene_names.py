@@ -1,0 +1,103 @@
+"""Display-only local member annotations; never change DAVID rows or statistics."""
+import hashlib
+import json
+import re
+from pathlib import Path
+
+from app.david_inputs import EMPTY, normalize_id, _description_species
+from app.proteomics import CONFIG_DIR, PipelineError
+from app.xlsx_reader import load_workbook
+
+COLUMN = '成员基因名'
+
+
+def member_mapping(source_dir, dataset, species, id_type):
+    from app.david_analysis import _source, _species_choice
+    from app.analysis_data import table_for
+    mapping, ambiguous = {}, set()
+
+    def add(accession, name, uncertain=False):
+        key = normalize_id(str(accession or ''), id_type)
+        name = str(name or '').strip()
+        if not key:
+            return
+        if uncertain:
+            ambiguous.add(key)
+        # Accessions used as placeholders are not gene names.
+        if name.upper() in EMPTY or normalize_id(name, 'REFSEQ_PROTEIN'):
+            return
+        if re.search(r'[;,|/\s]', name):
+            ambiguous.add(key)
+            return
+        mapping.setdefault(key, set()).add(name)
+
+    try:
+        if not source_dir or dataset not in {'protein','acetyl'}:raise PipelineError('未选择可选结果映射。')
+        result, workbook, sheet = _source(source_dir, dataset, 'up')
+        if result.metrics.get('stage') != 'gene-annotation':
+            workbook, sheet = table_for(result, dataset, 'all')
+        else:
+            sheet = 'All' if dataset == 'protein' else 'All_Filtered'
+        book = load_workbook(workbook, read_only=True, data_only=True)
+        try:
+            rows = book[sheet].iter_rows(values_only=True)
+            headers = tuple(next(rows, ()))
+            identifier = ('ACE protein accession' if dataset == 'acetyl' and 'ACE protein accession' in headers else 'Protein accession') if id_type == 'REFSEQ_PROTEIN' else 'NCBI GeneID' if id_type == 'ENTREZ_GENE_ID' else 'Gene name'
+            gene = 'Gene name annotated' if 'Gene name annotated' in headers else 'Gene name'
+            if headers.count(identifier) == 1 and headers.count(gene) == 1:
+                for row in rows:
+                    values = dict(zip(headers, row))
+                    taxon = _description_species(str(values.get('Protein description') or ''))
+                    if taxon and taxon.casefold() != species.casefold():
+                        continue
+                    add(values.get(identifier), values.get(gene), values.get('Annotation status') == 'ambiguous')
+        finally:
+            book.close()
+    except (PipelineError, OSError, ValueError, KeyError):
+        # Old results may no longer have their input. Keep members visibly unmapped.
+        pass
+
+    if id_type == 'REFSEQ_PROTEIN':
+        from app.maxquant_reference import ncbi_annotations
+        metadata = Path(CONFIG_DIR) / 'maxquant-reference' / 'reference.json'
+        if metadata.is_file():
+            record = json.loads(metadata.read_text(encoding='utf-8-sig'))
+            taxid = _species_choice(species)[1]
+            reference = metadata.parent / record['filename']
+            if str(record.get('taxonomy_id', '')) == str(taxid) and reference.is_file():
+                with reference.open('rb') as stream:
+                    valid = hashlib.file_digest(stream, 'sha256').hexdigest() == record['sha256']
+                if valid:
+                    for accession, name, _ in ncbi_annotations(reference, expected_assembly=record['assembly']):
+                        add(accession, name)
+    return mapping, ambiguous
+
+
+def member_names(ids, mapping, ambiguous, id_type):
+    names = []
+    for token in re.split(r'[,;|\s]+', str(ids or '').strip()):
+        if not token:
+            continue
+        key = normalize_id(token, id_type)
+        candidates = mapping.get(key, set())
+        if key in ambiguous or len(candidates) > 1:
+            names.append('[冲突:' + token + ']')
+        elif len(candidates) == 1:
+            names.append(next(iter(candidates)))
+        elif id_type == 'OFFICIAL_GENE_SYMBOL' and key:
+            names.append(token)
+        else:
+            names.append('[未匹配:' + token + ']')
+    return '; '.join(names)
+
+
+def write_chart_workbook(path, tables, source_dir, dataset, species, id_type):
+    from app.david_analysis import CHART_FIELDS
+    from app.david_pair import _workbook
+    mapping, ambiguous = member_mapping(source_dir, dataset, species, id_type)
+    annotated = {direction: [dict(row, **{COLUMN: member_names(row.get('User Ids', ''), mapping, ambiguous, id_type)})
+                             for row in rows] for direction, rows in tables.items()}
+    directions = tuple(tables)
+    if not directions:
+        raise ValueError('通路 Excel 缺少集合结果。')
+    _workbook(path, (*CHART_FIELDS, COLUMN), annotated, directions=directions)

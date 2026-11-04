@@ -22,6 +22,14 @@ parse_module_args <- function(args, required, allowed, usage) {
 }
 
 choose_module_run_dir <- function(root, prefix) {
+  allocated <- Sys.getenv("PROMS_PASS_RUN_DIR", "")
+  if (nzchar(allocated)) {
+    if (!dir.exists(allocated) || length(list.files(allocated, all.files = TRUE, no.. = TRUE))) {
+      stop("Allocated output directory is missing or not empty: ", allocated)
+    }
+    return(normalizePath(allocated, winslash = "/", mustWork = TRUE))
+  }
+
   if (!dir.exists(root) && !dir.create(root, recursive = TRUE)) {
     stop("Cannot create runs directory: ", root)
   }

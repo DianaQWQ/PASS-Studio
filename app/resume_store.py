@@ -58,6 +58,18 @@ def read_checkpoint(path, kind):
         data = json.loads(path.read_text(encoding='utf-8'))
         if data['schema_version'] != 1 or data['kind'] != kind or not isinstance(data['steps'], dict):
             raise ValueError('记录类型或版本不兼容')
+        from app.path_relocation import path_map, resolve_reference
+        if path_map():
+            def relocate(value):
+                if isinstance(value,str):return resolve_reference(value)
+                if isinstance(value,list):return [relocate(item) for item in value]
+                if isinstance(value,dict):
+                    result={resolve_reference(key):relocate(item) for key,item in value.items()}
+                    if isinstance(result.get('gene_set_inputs'),str) and result['gene_set_inputs']:
+                        result['gene_set_inputs']=json.dumps(relocate(json.loads(result['gene_set_inputs'])),ensure_ascii=False,sort_keys=True)
+                    return result
+                return value
+            data=relocate(data)
         return data
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise PipelineError('无法读取续跑记录（旧版本结果不支持续跑）：' + str(exc)) from exc

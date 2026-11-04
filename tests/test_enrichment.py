@@ -118,7 +118,7 @@ class EnrichmentTests(unittest.TestCase):
                         enrichment.run_enrichment_graph("go", source, {
                             "species": "Siniperca chuatsi",
                         }, cancel_event=event)
-                manifest = next(runs.glob("*/run_info.tsv"))
+                manifest = next(runs.rglob("run_info.tsv"))
                 with manifest.open(encoding="utf-8-sig", newline="") as handle:
                     values = dict(csv.reader(handle, delimiter="\t"))
                 self.assertEqual(values["status"], "cancelled" if cancel else "failed")

@@ -36,7 +36,7 @@ def resolve_result_dir(path: str | Path, stages: tuple[str, ...]) -> Path:
         if depth >= 3:
             continue
         for child in sorted(current.iterdir()):
-            if (child.is_dir() and child.name not in ignored and
+            if (child.is_dir() and (child.name not in ignored or (child/'运行目录.json').is_file()) and
                 not child.is_symlink() and not child.is_junction() and
                 not (child / "task.json").is_file()):
                 queue.append((child, depth + 1))

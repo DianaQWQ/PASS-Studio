@@ -63,7 +63,8 @@ class PreparationPanel(tk.Frame):
         form=ttk.Frame(canvas,padding=10);window=canvas.create_window((0,0),window=form,anchor="nw")
         form.bind("<Configure>",lambda e:canvas.configure(scrollregion=canvas.bbox("all")));canvas.bind("<Configure>",lambda e:canvas.itemconfigure(window,width=e.width));form.columnconfigure(0,weight=1)
         first=ttk.LabelFrame(form,text="1  选择原始结果",padding=10);first.grid(row=0,column=0,sticky="ew");first.columnconfigure(0,weight=1)
-        ttk.Label(first,text="结果由哪个软件生成？").grid(row=0,column=0,sticky="w")
+        self.source_label_var=tk.StringVar(master=app,value="MaxQuant 输出目录")
+        ttk.Label(first,textvariable=self.source_label_var).grid(row=0,column=0,sticky="w")
         self.provider_combo=ttk.Combobox(first,textvariable=self.provider_var,values=tuple(s.label for s in self.registry.sources()),state="readonly");self.provider_combo.grid(row=1,column=0,sticky="ew",pady=4);self.provider_combo.bind("<<ComboboxSelected>>",self._switch_source);self.controls.append(self.provider_combo)
         ttk.Entry(first,textvariable=self.source_var).grid(row=2,column=0,sticky="ew",pady=3)
         self.source_entry=first.grid_slaves(row=2,column=0)[0];self.controls.append(self.source_entry)
@@ -92,6 +93,7 @@ class PreparationPanel(tk.Frame):
         self.next_step_var=tk.StringVar(master=app,value="先整理输入表，再选择对应模块完成预处理和绘图。")
         ttk.Label(right,textvariable=self.next_step_var,wraplength=420,foreground="#63758d").grid(row=5,column=0,sticky="w",pady=8)
         self._render_source(plan)
+        self.apply_workflow()
         if plan.source_dir and Path(plan.source_dir).exists():self.inspect(plan.sample_mapping)
         if self.result:self._show_result(self.result)
 
@@ -102,7 +104,7 @@ class PreparationPanel(tk.Frame):
         self.dataset_vars={};self.dataset_controls={};self.dataset_status={};self.dataset_frames={};self.source_option_vars={};self.dataset_option_vars={}
         for i,spec in enumerate(self.registry.datasets(source.key)):
             var=tk.BooleanVar(master=self.app,value=spec.key in plan.datasets);self.dataset_vars[spec.key]=var
-            button=ttk.Checkbutton(self.dataset_box,text=spec.label,variable=var,command=self._toggle_dataset);button.grid(row=i*2,column=0,sticky="w");self.dataset_controls[spec.key]=button
+            button=ttk.Checkbutton(self.dataset_box,text=spec.label,variable=var,command=lambda:self._toggle_dataset(True));button.grid(row=i*2,column=0,sticky="w");self.dataset_controls[spec.key]=button
             text=tk.StringVar(master=self.app,value=spec.description+"\n"+spec.samples.description);self.dataset_status[spec.key]=text
             ttk.Label(self.dataset_box,textvariable=text,wraplength=440,foreground="#63758d").grid(row=i*2+1,column=0,sticky="w",padx=(23,0),pady=(0,6))
         common=ttk.LabelFrame(self.advanced_box,text="此数据来源的通用设置",padding=8);common.grid(row=0,column=0,sticky="ew")
@@ -139,12 +141,29 @@ class PreparationPanel(tk.Frame):
         self.status_var.set("已切换数据来源，请读取对应的结果。")
         if plan.source_dir and Path(plan.source_dir).exists():self.inspect(plan.sample_mapping)
 
-    def _toggle_dataset(self):
+    def _toggle_dataset(self,from_user=False):
+        selected=tuple(key for key,var in self.dataset_vars.items() if var.get())
+        if hasattr(self,"source_label_var"):
+            self.source_label_var.set("总蛋白组 MaxQuant 输出目录" if selected==("protein",) else "乙酰化 MaxQuant 输出目录" if selected==("acetyl",) else "单个 MaxQuant 工程（不同工程的联合流程请用批处理双入口）")
+        flow=getattr(self.app,"analysis_flow_var",None)
+        if from_user and flow is not None:
+            flow.set("蛋白组" if selected==("protein",) else "乙酰化组" if selected==("acetyl",) else "联合分析" if set(selected)=={"protein","acetyl"} else "自定义组合")
+            panel=getattr(self.app,"preset_panel",None)
+            if panel is not None:panel._apply_flow()
         if self.result is None:self._render_handoffs(self._source_key)
         for key,box in self.dataset_frames.items():
             if self.dataset_vars[key].get():box.grid()
             else:box.grid_remove()
         if self.info is not None:self._render_samples()
+
+    def apply_workflow(self):
+        flow=getattr(self.app,"analysis_flow_var",None)
+        if flow is None:return
+        if set(self.dataset_vars)-{"protein","acetyl"}:return
+        datasets={"蛋白组":("protein",),"乙酰化组":("acetyl",),"联合分析":("protein","acetyl")}.get(flow.get())
+        if datasets:
+            for key,var in self.dataset_vars.items():var.set(key in datasets)
+            self._toggle_dataset()
 
     def _toggle_advanced(self):
         self.advanced_open=not self.advanced_open
@@ -294,7 +313,7 @@ class PreparationPanel(tk.Frame):
         super().destroy()
 
 
-def settings_dialog(parent,initial,on_save,registry=None):
+def settings_dialog(parent,initial,on_save,registry=None,fixed_datasets=None):
     """Source/data/parameter selection for presets, without starting any task."""
     registry=registry or default_registry();initial=plan_from_state(initial,registry)
     dialog=tk.Toplevel(parent);dialog.title("原始结果整理设置");dialog.geometry("700x680");dialog.transient(parent)
@@ -313,7 +332,8 @@ def settings_dialog(parent,initial,on_save,registry=None):
         selection=ttk.LabelFrame(body,text="整理哪些数据？",padding=8);selection.grid(row=0,column=0,sticky="ew")
         for spec in registry.datasets(source.key):
             var=tk.BooleanVar(master=dialog,value=spec.key in plan.datasets);active["datasets"][spec.key]=var
-            ttk.Checkbutton(selection,text=spec.label,variable=var).pack(anchor="w")
+            ttk.Checkbutton(selection,text=spec.label,variable=var,state="disabled" if fixed_datasets is not None else "normal").pack(anchor="w")
+        if fixed_datasets is not None:ttk.Label(selection,text="数据类型由当前分析流程联动；需要其他组合请切换为自定义组合。",wraplength=600).pack(anchor="w",pady=5)
         shared=ttk.LabelFrame(body,text="数据来源设置",padding=8);shared.grid(row=1,column=0,sticky="ew",pady=8)
         active["shared"]={p.key:tk.StringVar(master=dialog,value=plan.source_options.get(p.key,p.default)) for p in source.parameters};parameter_fields(shared,source.parameters,active["shared"],dialog,controls)
         for i,spec in enumerate(registry.datasets(source.key),2):

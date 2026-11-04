@@ -6,6 +6,8 @@ and does not claim to rerun DAVID's enrichment statistics.
 
 from __future__ import annotations
 
+from app.output_paths import output_session
+
 import csv
 import hashlib
 import json
@@ -192,8 +194,6 @@ def read_david(source: str | Path, kind: str, *, dataset: str, direction: str,
                 })
     if not found_header:
         raise PipelineError("没有找到 DAVID Functional Annotation Chart 表头。")
-    if not records:
-        raise PipelineError(f"DAVID 表中没有 {kind.upper()} 条目；可能该分类无结果。")
     return records, files
 
 
@@ -202,7 +202,7 @@ def _select(records: list[dict[str, str]], settings: dict[str, str]) -> list[dic
     if mode not in SELECTION_MODES:
         raise PipelineError("未知的条目选择方式。")
     try:
-        threshold = float(settings.get("benjamini_threshold", "0.05"))
+        threshold = float(settings.get("benjamini_threshold", "1"))
         top_n = int(settings.get("top_n", "10"))
     except ValueError as exc:
         raise PipelineError("Benjamini 阈值和每类前 N 必须是数字。") from exc
@@ -222,8 +222,6 @@ def _select(records: list[dict[str, str]], settings: dict[str, str]) -> list[dic
         if unknown:
             raise PipelineError("导出表中没有指定的通路 ID：" + "、".join(sorted(unknown)))
         selected = [r for r in records if r["term_id"].casefold() in ids]
-    if not selected:
-        raise PipelineError("当前条件没有选中通路；可调整 Benjamini 阈值或使用指定通路 ID。")
     chosen = {id(record) for record in selected}
     for record in records:
         record["selected"] = "true" if id(record) in chosen else "false"
@@ -246,17 +244,12 @@ def _write_csv(path: Path, records: list[dict[str, str]]) -> None:
         writer.writerows(records)
 
 
-def _new_run_dir(kind: str) -> Path:
-    RUNS_DIR.mkdir(parents=True, exist_ok=True)
-    while True:
-        path = RUNS_DIR / f"enrichment-{kind}-{datetime.now():%Y%m%d-%H%M%S}-{uuid4().hex[:8]}"
-        try:
-            path.mkdir()
-        except FileExistsError:
-            continue
-        return path
+def _new_run_dir(kind, dataset='蛋白组'):
+    from app.output_paths import new_run_dir
+    return new_run_dir(kind, dataset=dataset, root=RUNS_DIR)
 
 
+@output_session
 def run_enrichment_graph(kind: str, source: str | Path, settings: dict[str, str],
                          cancel_event: threading.Event | None = None) -> RunResult:
     """Import one DAVID export or a folder of GO category exports, then plot."""
@@ -277,7 +270,7 @@ def run_enrichment_graph(kind: str, source: str | Path, settings: dict[str, str]
     selected = _select(records, settings)
     if cancel_event is not None and cancel_event.is_set():
         raise PipelineError("DAVID 绘图已取消。")
-    run_dir = _new_run_dir(kind)
+    run_dir = _new_run_dir(kind, dataset)
     source_dir = run_dir / "source"
     source_dir.mkdir()
     source_info = []
@@ -297,7 +290,15 @@ def run_enrichment_graph(kind: str, source: str | Path, settings: dict[str, str]
         "species": species, "id_type": id_type,
         "background": background, "dataset": dataset, "direction": direction,
         "total_terms": str(len(records)), "selected_terms": str(len(selected)),
+        "benjamini_threshold": settings.get("benjamini_threshold", "1"),
+        "selection_mode": settings.get("selection_mode", SELECTION_MODES[0]),
+        "top_n": settings.get("top_n", "10"),
     }
+    if not selected:
+        reason = f"{direction} {kind.upper()}：无符合条件条目；{metrics['selection_mode']}，Benjamini≤{metrics['benjamini_threshold']}，每类最多 {metrics['top_n']}，导入 {len(records)} 条，筛选后 0 条。"
+        metrics.update(status="complete", outcome="empty", reason=reason)
+        _save_run_record(run_dir, metrics, reason)
+        return RunResult(run_dir, metrics, {"全部富集条目 CSV":run_dir/"enrichment_all.csv", "绘图条目 CSV":run_dir/"plot_data.csv", "筛选设置":run_dir/"settings.json"}, reason)
     try:
         details, r_log = render_enrichment_r(
             kind, run_dir / "plot_data.csv", run_dir / f"{kind}_bubble", settings, cancel_event,

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -13,6 +14,18 @@ from app.proteomics import PipelineError, RunResult
 
 
 class DavidPresetTests(unittest.TestCase):
+    def test_batch_forwards_saved_direct_mode_to_formal_runner(self):
+        source=self.root/'existing-protein';source.mkdir()
+        chart=self.root/'chart.csv';chart.write_text('Category,Term\n',encoding='utf-8')
+        preset=self._preset('david_enrichment')
+        preset=replace(preset,david_settings={**preset.david_settings,'connection_mode':'direct'})
+        with patch.object(presets,'run_david_analysis',return_value=self._result('david',files={'GO Chart':chart,'KEGG Chart':chart})) as runner:
+            result=presets.run_batch(preset,[presets.BatchItem(label='direct',preprocess_dir=str(source))],david_email='example@example.invalid')
+        self.assertEqual(result.status,'complete')
+        self.assertEqual(runner.call_args.kwargs['connection_mode'],'direct')
+        saved=json.loads((result.run_dir/'preset.json').read_text(encoding='utf-8'))
+        self.assertEqual(saved['david_settings']['connection_mode'],'direct')
+
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory(prefix="proms-preset-david-")
         self.addCleanup(self.temp.cleanup)
@@ -54,6 +67,9 @@ class DavidPresetTests(unittest.TestCase):
         kegg_chart = self.root / "kegg_chart.csv"
         go_chart.touch()
         kegg_chart.touch()
+        summary_data=self.root/'summary.csv'
+        summary_data.write_text('group,count\nUp,1\nDown,2\n',encoding='utf-8')
+        summary_result=self._result('summary',files={'柱状图数据':summary_data})
         called: list[tuple] = []
 
         def fake_preprocess(*args: object, **_kwargs: object) -> RunResult:
@@ -75,6 +91,7 @@ class DavidPresetTests(unittest.TestCase):
 
         with (
             patch.object(presets, "run_preprocess", side_effect=fake_preprocess),
+            patch.object(presets, "render_preprocess_summary", return_value=summary_result) as summary,
             patch.object(presets, "run_david_analysis", side_effect=fake_david),
             patch.object(presets, "run_graph", side_effect=fake_graph),
         ):
@@ -84,6 +101,9 @@ class DavidPresetTests(unittest.TestCase):
                 david_email=email,
             )
         self.assertEqual(result.status, "complete")
+        summary.assert_called_once()
+        self.assertEqual(summary.call_args.args[1], 'protein')
+        self.assertEqual(summary.call_args.args[0].run_dir,self.root/'result-preprocess')
         self.assertEqual(called[0][0], "david")
         self.assertEqual(called[0][1][:5], (
             str(self.root / "result-preprocess"), "protein", "up",

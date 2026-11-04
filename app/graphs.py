@@ -6,6 +6,8 @@ The catalog holds only user-facing choices; calculations live in their modules.
 
 from __future__ import annotations
 
+from app.output_paths import output_session
+
 import threading
 from dataclasses import dataclass, replace
 
@@ -135,13 +137,13 @@ def catalog() -> tuple[GraphSpec, ...]:
                   "导入 DAVID GO Chart（单个导出表或 BP/CC/MF 文件夹），保存完整结果并使用 R 原版样式绘图。", (
                       GraphParameter("species", "本次分析物种", ""),
                       GraphParameter("id_type", "原分析编号类型", "OFFICIAL_GENE_SYMBOL", ("OFFICIAL_GENE_SYMBOL", "ENTREZ_GENE_ID", "REFSEQ_PROTEIN")),
-                      GraphParameter("dataset", "数据类型", "蛋白组", ("蛋白组", "乙酰化组", "联合", "其他")),
-                      GraphParameter("direction", "差异方向", "Up", ("Up", "Down", "All")),
+                      GraphParameter("dataset", "数据类型", "蛋白组", ("蛋白组", "乙酰化组", "联合", "其他", "自定义基因集")),
+                      GraphParameter("direction", "方向／集合名称", "Up"),
                       GraphParameter("background", "原分析背景", "DAVID 默认背景",
                                      ("DAVID 默认背景", "自定义背景", "未知（旧表）")),
                       GraphParameter("selection_mode", "选图方式", "Benjamini 阈值",
                                      ("Benjamini 阈值", "每类前 N", "指定通路 ID")),
-                      GraphParameter("benjamini_threshold", "Benjamini 最大值", "0.05"),
+                        GraphParameter("benjamini_threshold", "Benjamini 最大值（本地绘图）", "1"),
                       GraphParameter("top_n", "每类最多条目", "10"),
                       GraphParameter("term_ids", "指定通路 ID（逗号分隔）", ""),
                       GraphParameter("title", "图标题", "GO Enrichment"),
@@ -153,13 +155,13 @@ def catalog() -> tuple[GraphSpec, ...]:
                   "导入 DAVID KEGG Chart，保存完整结果并使用 R 原版样式绘图。", (
                       GraphParameter("species", "本次分析物种", ""),
                       GraphParameter("id_type", "原分析编号类型", "OFFICIAL_GENE_SYMBOL", ("OFFICIAL_GENE_SYMBOL", "ENTREZ_GENE_ID", "REFSEQ_PROTEIN")),
-                      GraphParameter("dataset", "数据类型", "蛋白组", ("蛋白组", "乙酰化组", "联合", "其他")),
-                      GraphParameter("direction", "差异方向", "Up", ("Up", "Down", "All")),
+                      GraphParameter("dataset", "数据类型", "蛋白组", ("蛋白组", "乙酰化组", "联合", "其他", "自定义基因集")),
+                      GraphParameter("direction", "方向／集合名称", "Up"),
                       GraphParameter("background", "原分析背景", "DAVID 默认背景",
                                      ("DAVID 默认背景", "自定义背景", "未知（旧表）")),
                       GraphParameter("selection_mode", "选图方式", "Benjamini 阈值",
                                      ("Benjamini 阈值", "每类前 N", "指定通路 ID")),
-                      GraphParameter("benjamini_threshold", "Benjamini 最大值", "0.05"),
+                        GraphParameter("benjamini_threshold", "Benjamini 最大值（本地绘图）", "1"),
                       GraphParameter("top_n", "每类最多条目", "10"),
                       GraphParameter("term_ids", "指定通路 ID（逗号分隔）", ""),
                       GraphParameter("title", "图标题", "KEGG Enrichment"),
@@ -318,10 +320,13 @@ def _run_graph_impl(spec_key: str, source: GraphSource,
     raise PipelineError(f"图形模块未接入运行器：{spec_key}")
 
 
+@output_session
 def run_graph(spec_key: str, source: GraphSource,
               settings: dict[str, str] | None = None,
               cancel_event: threading.Event | None = None) -> RunResult:
     """Execute the catalog contract and record the exact effective parameters."""
+    from app.runtime_progress import emit
+    emit('绘图：'+spec_key, 'app/graphs.py → run_graph')
     from app.module_contracts import get_module
     import json
     from pathlib import Path

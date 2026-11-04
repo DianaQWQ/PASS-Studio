@@ -67,7 +67,7 @@ def publish(result, dataset):
                     headers[role] = [str(value or '') for value in next(book[entry['sheet']].values, ())]
         finally: book.close()
         assets[name] = digest(file)
-    for name in ('sample-design.csv', 'analysis.csv', 'run_info.tsv'):
+    for name in ('sample-design.csv', 'analysis.csv', 'run_info.tsv', 'sample-contract.json', 'protein-reuse.json'):
         if (result.run_dir / name).is_file(): assets[name] = digest(result.run_dir / name)
     with (result.run_dir / NAME).open('x', encoding='utf-8') as handle:
         json.dump({'schema_version': 1, 'dataset': dataset, 'tables': layout,

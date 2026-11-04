@@ -5,6 +5,8 @@ here. Experimental tables and original research code are always read-only.
 """
 from __future__ import annotations
 
+from app.output_paths import output_session
+
 import csv
 import hashlib
 import json
@@ -256,6 +258,7 @@ def _tsv(path, values):
 
 
 @record_execution("maxquant_import")
+@output_session
 def run_maxquant_import(source_dir, sample_mapping=None, options=None, cancel_event: threading.Event | None = None):
     """Export pro/ace without applying any downstream preprocessing math."""
     values = settings(options); info = inspect_maxquant(source_dir)
@@ -276,17 +279,22 @@ def run_maxquant_import(source_dir, sample_mapping=None, options=None, cancel_ev
         paths["annotation_reference"] = Path(values["reference_file"]).expanduser().resolve()
         if not paths["annotation_reference"].is_file():
             raise PipelineError("注释参照不存在。")
+    from app.runtime_progress import emit
+    emit('校验 MaxQuant 输入与参考文件', 'app/maxquant_import.py → digest')
     hashes = {key: digest(path) for key, path in paths.items()}
     RUNS_DIR.mkdir(parents=True, exist_ok=True)
-    folder = Path(tempfile.mkdtemp(prefix="maxquant-import-", dir=RUNS_DIR))
+    from app.output_paths import new_run_dir
+    folder = new_run_dir('maxquant', dataset=values['mode'], root=RUNS_DIR)
     metrics = {"stage":"maxquant_import", "status":"running", "mode":values["mode"], "source_dir":info["txt_dir"]}
     files = {}; counts = Counter()
     warnings = ["本模块只整理表格，不进行归一化、缺失值填补、蛋白丰度矫正或差异检验。"]
     try:
+        emit('读取 FASTA 和同版注释', 'app/maxquant_reference.py')
         fasta = fasta_annotations(values["fasta_file"], cancel_event)
         annotations = read_annotations(values["reference_file"], cancel_event, info["search_reference"].get("assembly", ""))
         for accession,(gene,description,_) in fasta.items():
             if description:annotations.descriptions.setdefault(accession,description)
+        emit('保存原始输入快照', 'app/maxquant_import.py → source')
         snapshot = folder/"source"; snapshot.mkdir(); snapshot_paths = {}
         for key, path in paths.items():
             cancelled(cancel_event)

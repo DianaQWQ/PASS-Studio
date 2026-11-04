@@ -174,16 +174,18 @@ def module_catalog() -> tuple[ModuleContract,...]:
                         ParameterSpec("min_nonzero_per_group","每组有效重复","2",kind="integer",editable=False)),
             dependencies=("蛋白组中心化结果",),datasets=("acetyl",),description="按基因汇总位点并按蛋白丰度矫正",
             method="矫正正值 log2 后双侧等方差 t 检验",sample_requirement="两组各三个重复；导入向导可映射自定义列"),
-        ModuleContract("david_enrichment","DAVID GO/KEGG","1.3",
-            (InputSpec("source_dir","预处理或注释目录",kind="directory"),
+        ModuleContract("david_enrichment","DAVID GO/KEGG","1.5",
+            (InputSpec("source_dir","预处理或可选映射目录",kind="directory",required=False),
              InputSpec("foreground_file","可选自定义前景",required=False),
              InputSpec("background_file","可选自定义背景",required=False)),
             (OutputSpec("genes","提交基因列表","gene_list.csv"),OutputSpec("go","GO Chart","go_chart.csv"),
              OutputSpec("kegg","KEGG Chart","kegg_chart.csv"),
              OutputSpec("paired","上下调富集结果","DAVID_results.xlsx")),
-            parameters=(ParameterSpec("dataset","数据类型","protein",("protein","acetyl")),
-                        ParameterSpec("direction","方向","both",("up","down","both")),
+            parameters=(ParameterSpec("analysis_mode","分析模式","preprocessed",("preprocessed","custom")),
+                        ParameterSpec("dataset","数据类型","protein",("protein","acetyl","custom")),
+                        ParameterSpec("direction","方向","both",("up","down","both","custom")),
                         ParameterSpec("species","研究物种","",required=True),
+                        ParameterSpec("connection_mode","连接方式","system",("system","direct")),
                         ParameterSpec("id_type","编号类型","OFFICIAL_GENE_SYMBOL",("OFFICIAL_GENE_SYMBOL","ENTREZ_GENE_ID","REFSEQ_PROTEIN")),
                         ParameterSpec("background_mode","背景选择","david",("david","source","file")),
                         ParameterSpec("loc_policy","LOC策略","keep",("keep","exclude")),
@@ -211,7 +213,8 @@ def record_execution(module_key: str):
         signature=inspect.signature(function)
         @functools.wraps(function)
         def wrapped(*args,**kwargs):
-            result=function(*args,**kwargs)
+            from app.runtime_progress import observed
+            result=observed(module_key, function.__module__+'.'+function.__name__)(function)(*args,**kwargs)
             from app.proteomics import RunResult
             import json
             if not isinstance(result,RunResult) or not (result.run_dir/"run_info.tsv").is_file():

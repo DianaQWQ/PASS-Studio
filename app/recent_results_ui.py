@@ -31,6 +31,20 @@ class ResultPreview(tk.Toplevel):
         ttk.Label(toolbar, text=f"共 {len(self.figures)} 张图；同一图形的 PNG / PDF / SVG 合并显示。").pack(side="left")
         ttk.Button(toolbar, text="打开任务文件夹",
                    command=lambda: app._open_raw_path(self.folder)).pack(side="right")
+        from app.batch_feedback import task_feedback
+        feedback=task_feedback(entry)
+        if feedback:
+            from tkinter import scrolledtext
+            detail=scrolledtext.ScrolledText(self,height=7,wrap="word")
+            detail.grid(row=2,column=0,sticky="ew",padx=10,pady=5)
+            detail.insert("1.0",feedback);detail.configure(state="disabled")
+        checkpoints=[Path(f.get("path",f.get("source",""))) for r in entry.get("records",[]) for f in r.get("files",[]) if Path(f.get("path",f.get("source",""))).name=="resume.json"]
+        if checkpoints:
+            def replot():
+                app._show_page("presets");app.preset_panel._load_for_replot(checkpoints[0]);self.destroy()
+            ttk.Button(toolbar,text="修改参数并补图",command=replot).pack(side="right",padx=6)
+            logs=[f.get("path",f.get("source","")) for r in entry.get("records",[]) for f in r.get("files",[]) if Path(f.get("path",f.get("source",""))).name=="batch.log"]
+            if logs:ttk.Button(toolbar,text="查看详细日志",command=lambda:app._open_raw_path(Path(logs[0]))).pack(side="right",padx=6)
         panes = ttk.Panedwindow(self, orient="horizontal")
         panes.grid(row=1, column=0, sticky="nsew", padx=10, pady=(0, 10))
         files = ttk.Frame(panes)

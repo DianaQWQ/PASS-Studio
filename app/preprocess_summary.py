@@ -7,6 +7,8 @@ preprocessing result or the reference figure folder.
 
 from __future__ import annotations
 
+from app.output_paths import output_session
+
 import csv
 import hashlib
 import math
@@ -20,6 +22,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 from app.proteomics import RUNS_DIR, PipelineError, RunResult, _read_manifest
+from app.runtime_progress import observed
 
 
 # Match the red/blue palette and compact white layout used by the original
@@ -88,17 +91,9 @@ def _source_counts(source: RunResult, dataset: str) -> tuple[int, int, int, dict
     return up, down, kept, source_hashes
 
 
-def _new_run_dir(dataset: str) -> Path:
-    RUNS_DIR.mkdir(parents=True, exist_ok=True)
-    while True:
-        path = RUNS_DIR / (
-            f"summary-bar-{dataset}-{datetime.now():%Y%m%d-%H%M%S}-{uuid4().hex[:8]}"
-        )
-        try:
-            path.mkdir()
-        except FileExistsError:
-            continue
-        return path
+def _new_run_dir(dataset):
+    from app.output_paths import new_run_dir
+    return new_run_dir('summary', dataset=dataset, root=RUNS_DIR)
 
 
 def _draw_chart(run_dir: Path, up: int, down: int, dataset: str, font_size: float) -> None:
@@ -155,6 +150,8 @@ def _draw_chart(run_dir: Path, up: int, down: int, dataset: str, font_size: floa
             plt.close(fig)
 
 
+@observed("生成数据预处理上下调柱状图", "app.preprocess_summary.render_preprocess_summary")
+@output_session
 def render_preprocess_summary(
     source: RunResult, dataset: str, *, font_size: float = 9.0
 ) -> RunResult:

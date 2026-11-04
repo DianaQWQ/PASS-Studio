@@ -507,8 +507,8 @@ class LegacyGraphPanel(tk.Frame):
                 return
         self.select_module(spec.key, source_values={"enrichment_path": str(path)}, parameter_values={
             "species": metrics.get("species", ""),
-            "dataset": "乙酰化组" if metrics.get("dataset") == "acetyl" else "蛋白组",
-            "direction": selected_direction or ("All" if metrics.get("foreground_file") else "Down" if metrics.get("direction") == "down" else "Up"),
+            "dataset": "自定义基因集" if metrics.get("dataset")=="custom" else "乙酰化组" if metrics.get("dataset") == "acetyl" else "蛋白组",
+            "direction": metrics.get("set_name") or selected_direction or ("All" if metrics.get("foreground_file") else "Down" if metrics.get("direction") == "down" else "Up"),
             "background": metrics.get("background_label", "自定义背景" if metrics.get("background") == "custom" else "DAVID 默认背景"),
             "id_type": metrics.get("id_type", "OFFICIAL_GENE_SYMBOL"),
         })

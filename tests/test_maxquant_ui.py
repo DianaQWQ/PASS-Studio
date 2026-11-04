@@ -11,6 +11,7 @@ class MaxQuantUITests(unittest.TestCase):
         self.fixture=fixtures.MaxQuantTests('test_exact_output_schemas_numeric_raw_order_and_site_position');self.fixture.setUp();self.addCleanup(self.fixture.doCleanups)
         self.pref=patch.object(main,'RUNS_DIR',self.fixture.root/'preferences/runs');self.pref.start();self.addCleanup(self.pref.stop)
         self.app=main.ProMSApp();self.app.geometry('1180x760');self.app.update();self.addCleanup(self.app.destroy)
+        self.app.analysis_flow_var.set('联合分析')
         self.app._show_page('maxquant');self.app.update();self.panel=self.app.maxquant_panel
         self.panel.source_var.set(str(self.fixture.txt));self.panel.option_vars['reference_file'].set(str(self.fixture.reference));self.panel.option_vars['fasta_file'].set(str(self.fixture.fasta));self.panel.inspect();self.app.update()
     def run_task(self):
@@ -46,7 +47,7 @@ class MaxQuantUITests(unittest.TestCase):
     def test_preset_exposes_upstream_stage_and_generated_inputs_need_not_be_selected(self):
         self.app._show_page('presets');self.app.update();panel=self.app.preset_panel
         for key,var in panel.stage_vars.items():var.set(key in ('maxquant_import','preprocess','acetyl'))
-        self.assertEqual(panel._required_input_fields(),('label','preparation_source'))
+        self.assertEqual(panel._required_input_fields(),('label','protein_maxquant_dir','acetyl_maxquant_dir'))
         panel.maxquant_settings={'localization_min':'0.9'}
         state=self.app.capture_workspace();self.assertEqual(state['presets']['maxquant_settings']['localization_min'],'0.9')
         self.app.apply_workspace(state);self.app.update();self.assertEqual(self.app.preset_panel.maxquant_settings['localization_min'],'0.9')

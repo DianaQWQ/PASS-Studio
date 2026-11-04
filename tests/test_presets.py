@@ -33,6 +33,18 @@ class PresetBatchTests(unittest.TestCase):
         self.protein = self._file("protein.xlsx")
         self.ace = self._file("acetyl.xlsx")
         self.design = self._file("design.csv")
+        # These orchestration tests isolate rendering just as they isolate R.
+        context = patch.object(presets, "render_preprocess_summary", side_effect=self._summary)
+        context.start()
+        self.addCleanup(context.stop)
+
+    def _summary(self, source, dataset):
+        folder = self.root / (source.run_dir.name + "-summary")
+        folder.mkdir(exist_ok=True)
+        data = folder / "plot_data.csv"
+        data.write_text("group,count\nUp,1\nDown,2\n", encoding="utf-8")
+        return RunResult(folder, {"stage":"summary_bar", "dataset":dataset, "status":"complete"},
+                         {"柱状图数据":data}, "")
 
     def _file(self, name: str) -> Path:
         path = self.root / name
@@ -106,7 +118,7 @@ class PresetBatchTests(unittest.TestCase):
         self.assertEqual(Path(called[3][1][0]), self.root / "fake-acetyl")
         self.assertEqual(called[3][1][1], {"title": "Acetyl plot"})
         self.assertEqual(set(result.items[0].stage_results),
-                         {"preprocess", "acetyl", "volcano", "acetyl_volcano"})
+                         {"preprocess", "preprocess_summary", "acetyl", "acetyl_summary", "volcano", "acetyl_volcano"})
         self.assertTrue(result.summary_file.is_file())
         self.assertTrue((result.run_dir / "run_info.tsv").is_file())
         self.assertTrue((result.run_dir / "preset.json").is_file())
@@ -185,12 +197,12 @@ class PresetBatchTests(unittest.TestCase):
             )
 
         self.assertEqual(seen, ["preprocess", "acetyl", "volcano", "acetyl_volcano"])
-        self.assertEqual(result.status, "failed")
-        self.assertEqual(result.items[0].status, "failed")
+        self.assertEqual(result.status, "partial")
+        self.assertEqual(result.items[0].status, "partial")
         self.assertEqual(result.items[0].failed_stage, "volcano")
         self.assertIn("synthetic plot failure", result.items[0].error)
         self.assertEqual(set(result.items[0].stage_results),
-                         {"preprocess", "acetyl", "acetyl_volcano"})
+                         {"preprocess", "preprocess_summary", "acetyl", "acetyl_summary", "acetyl_volcano"})
         summary = result.summary_file.read_text(encoding="utf-8-sig")
         self.assertIn(str(acetyl_result.run_dir), summary)
 
@@ -213,7 +225,7 @@ class PresetBatchTests(unittest.TestCase):
         volcano.assert_called_once()
         acetyl_volcano.assert_not_called()
         self.assertEqual(result.items[0].failed_stage, "acetyl")
-        self.assertEqual(set(result.items[0].stage_results), {"preprocess", "volcano"})
+        self.assertEqual(set(result.items[0].stage_results), {"preprocess", "preprocess_summary", "volcano"})
 
     def test_existing_acetyl_result_can_be_plotted_without_preprocessing(self) -> None:
         old_acetyl = self.root / "old-acetyl"
