@@ -413,7 +413,7 @@ def run_david_analysis(
     preview = None
     if analysis_mode == "custom":
         from app.david_custom import preview_inputs, require_valid
-        if loc_policy!="keep":raise PipelineError("独立集合仅使用显式导入条件；LOC策略仅用于预处理结果模式。")
+        if loc_policy!="keep":raise PipelineError("独立集合仅直接使用导入编号；LOC策略仅用于预处理结果模式。")
         custom_inputs = dict(custom_inputs or {})
         preview = preview_inputs(custom_inputs, id_type, species_name)
         require_valid(preview)
@@ -518,16 +518,13 @@ def run_david_analysis(
     if preview is not None:
         metrics.update(analysis_mode='custom', set_name=preview['set_name'],
                        direction='custom', foreground_unique_source_genes='',background_unique_source_genes='',
-                       original_rows=str(preview['foreground']['raw_count']),filtered_rows=str(preview['foreground']['selected_count']),
+                       original_rows=str(preview['foreground']['raw_count']),
                        submitted_id_count=str(preview['foreground']['unique_count']),local_issue_count=str(preview['issue_count']))
         local_counts=preview['foreground']['counts']
-        metrics.update(missing_rows=str(local_counts.get('empty',0)),invalid_id_rows=str(local_counts.get('invalid',0)),
-                       unmatched_rows=str(local_counts.get('unmatched',0)),conflict_rows=str(local_counts.get('conflict',0)),
-                       one_to_many_rows=str(local_counts.get('one_to_many',0)),filtered_out_rows=str(local_counts.get('filtered_out',0)),
-                       filter_invalid_rows=str(local_counts.get('filter_invalid',0)))
+        metrics.update(missing_rows=str(local_counts.get('empty',0)),invalid_id_rows=str(local_counts.get('invalid',0)))
         preview_path=run_dir/'import-preview.json'
         preview_path.write_text(json.dumps({'configuration':custom_inputs,'preview':preview},ensure_ascii=False,indent=2),encoding='utf-8')
-        files['导入预览与条件']=preview_path
+        files['导入预览与处理记录']=preview_path
         from app.david_custom import AUDIT_FIELDS as IMPORT_AUDIT_FIELDS
         for role in ('foreground','background'):
             if preview[role] is not None:
@@ -658,8 +655,7 @@ def run_david_analysis(
         from app.pathway_gene_names import write_chart_workbook
         chart_file = run_dir / "DAVID_results.xlsx"
         write_chart_workbook(chart_file, {metrics.get('set_name',selection.direction): rows['go'] + rows['kegg']},
-                             custom_inputs.get('foreground',{}).get('mapping_source','') if preview else source_dir,
-                             custom_inputs.get('foreground',{}).get('mapping_dataset','custom') if preview else selection.dataset, species_name, id_type)
+                             '' if preview else source_dir, 'custom' if preview else selection.dataset, species_name, id_type)
         files["富集结果 Excel"] = chart_file
         _cancelled(cancel_event)
         metrics["status"] = "complete"

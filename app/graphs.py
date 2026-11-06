@@ -129,8 +129,11 @@ def catalog() -> tuple[GraphSpec, ...]:
             )
             specs.append(GraphSpec(
                 key=f"{dataset}_{key}", label=f"{label} · {name}",
-                source_kind=dataset, description=description,
-                parameters=style + parameters, category="样本质量与差异",
+                source_kind=dataset, description=description+" 支持本软件分析结果或独立XLSX/CSV/TSV；明确两组各3重复的列映射。",
+                parameters=style + parameters + (
+                    GraphParameter('matrix_source', '矩阵输入来源', '本软件分析结果', ('本软件分析结果','自定义文件')),
+                    GraphParameter('matrix_import', '矩阵导入规则（由选表选列预览填写）', '{}'),
+                ), category="样本质量与差异",
             ))
     specs.extend((
         GraphSpec("go_bubble", "GO 富集气泡图", "enrichment",
@@ -311,6 +314,12 @@ def _run_graph_impl(spec_key: str, source: GraphSource,
         if spec_key.startswith(prefix):
             from app.graph_matrix import run_matrix_graph
             directory = source.protein_dir if dataset == "protein" else source.acetyl_dir
+            mode = values.pop('matrix_source', '本软件分析结果')
+            rules = values.pop('matrix_import', '{}')
+            if mode == '自定义文件':
+                from app.matrix_input import options
+                return run_matrix_graph(spec_key[len(prefix):], directory, dataset,
+                                        values, cancel_event, input_options=options(rules))
             return run_matrix_graph(spec_key[len(prefix):], directory, dataset,
                                     values, cancel_event)
     if spec_key in {"nine_quadrant", "gene_venn", "composition", "de_bar", "de_venn"}:
@@ -333,7 +342,9 @@ def run_graph(spec_key: str, source: GraphSource,
     spec = next((item for item in catalog() if item.key == spec_key), None)
     if spec is None: raise PipelineError("未知图形模块："+spec_key)
     report = None
-    if spec.source_kind in ("protein", "acetyl"):
+    from app.matrix_input import is_matrix
+    custom_matrix = is_matrix(spec_key) and (settings or {}).get('matrix_source')=='自定义文件'
+    if spec.source_kind in ("protein", "acetyl") and not custom_matrix:
         source_dir = source.protein_dir if spec.source_kind=="protein" else source.acetyl_dir
         if Path(source_dir).is_dir():
             from app.result_sources import resolve_result_dir

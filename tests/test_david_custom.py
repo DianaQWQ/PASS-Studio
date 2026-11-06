@@ -5,7 +5,7 @@ from dataclasses import replace,asdict
 from unittest.mock import patch
 from openpyxl import Workbook,load_workbook
 from app import david_analysis as d,presets
-from app.david_custom import inspect_source,preview_list,preview_inputs,require_valid,_mapping,batch_inputs,reusable_rules
+from app.david_custom import inspect_source,preview_list,preview_inputs,require_valid,batch_inputs,reusable_rules
 from app.output_paths import scoped_run_root
 from app.proteomics import PipelineError,RunResult
 from app.workflow_config import compile_workflow
@@ -51,18 +51,10 @@ class IndependentListsTests(unittest.TestCase):
         p=preview_list(spec,'REFSEQ_PROTEIN','Homo sapiens')
         self.assertEqual(p['identifiers'],['XP_011','XP_012','XP_013']);self.assertEqual(p['audit'][0]['source_row'],'2')
         self.assertEqual(p['audit'][0]['raw_id'],'XP_011.2')
-    def test_nine_quadrant_filter_uses_only_chosen_rules(self):
-        path=self.table();before=path.read_bytes()
-        spec={'path':str(path),'sheet':'实际数据','column':1,'conditions':[{'column':0,'op':'eq','value':'Mid_Down'}]}
-        p=preview_list(spec,'REFSEQ_PROTEIN','Homo sapiens')
-        self.assertEqual((p['raw_count'],p['selected_count'],p['unique_count']),(3,2,2));self.assertEqual(p['identifiers'],['XP_001','XP_003'])
-        self.assertEqual(before,path.read_bytes());self.assertEqual(p['condition_labels'][0]['column'],'1: 所属象限')
-    def test_numeric_and_text_rules_and_or_do_not_evaluate_code(self):
-        spec={'path':str(self.table()),'sheet':'实际数据','column':1,'conditions':[{'column':0,'op':'eq','value':'Mid_Down'},{'column':3,'op':'gt','value':'2'}]}
-        self.assertEqual(preview_list(spec,'REFSEQ_PROTEIN','Homo sapiens')['identifiers'],['XP_003'])
-        spec['logic']='OR';self.assertEqual(preview_list(spec,'REFSEQ_PROTEIN','Homo sapiens')['unique_count'],3)
-        spec['conditions'][0]['op']='__import__'
-        with self.assertRaisesRegex(PipelineError,'运算符'):preview_list(spec,'REFSEQ_PROTEIN','Homo sapiens')
+    def test_old_filtered_config_is_rejected_instead_of_expanding_ids(self):
+        spec={'path':str(self.table()),'sheet':'实际数据','column':1,'conditions':[{'column':0,'op':'eq','value':'Mid_Down'}]}
+        with self.assertRaisesRegex(PipelineError,'已移除.*重新预览'):preview_list(spec,'REFSEQ_PROTEIN','Homo sapiens')
+
     def test_csv_tsv_txt_and_no_header_preserve_original_line_numbers(self):
         for suffix,delimiter in (('.csv',','),('.tsv','\t'),('.txt','\t')):
             with self.subTest(suffix=suffix):
@@ -87,17 +79,12 @@ class IndependentListsTests(unittest.TestCase):
         with self.assertRaisesRegex(PipelineError,'5290'):require_valid(p)
         self.assertEqual(p['foreground']['identifiers'],['7157','1956','5290'])
         self.assertIsNone(preview_inputs(self.config,'ENTREZ_GENE_ID','Homo sapiens')['background'])
-    def test_result_conversion_distinguishes_unmatched_conflict_one_to_many(self):
-        file=self.root/'mapping.xlsx';b=Workbook();s=b.active;s.title='All'
-        s.append(['Gene name','Protein accession','NCBI GeneID','Annotation status']);s.append(['A','XP_001.1','1','confirmed']);s.append(['A','XP_002.1','2','confirmed']);s.append(['B','XP_003.1','3','ambiguous']);b.save(file)
-        run=RunResult(self.root,{'stage':'preprocess','species':'Homo sapiens'},{},'')
-        spec={'text':'A B C','conversion':'result','input_id_type':'OFFICIAL_GENE_SYMBOL','mapping_source':str(self.root)}
-        with patch.object(d,'_source',return_value=(run,file,'All')),patch('app.analysis_data.table_for',return_value=(file,'All')):
-            p=preview_list(spec,'REFSEQ_PROTEIN','Homo sapiens')
-        self.assertEqual([r['decision'] for r in p['audit']],['one_to_many','conflict','unmatched'])
-    def test_no_cross_species_reference_mapping(self):
-        with self.assertRaisesRegex(PipelineError,'未跨物种'):
-            _mapping({'conversion':'reference','input_id_type':'REFSEQ_PROTEIN'},'OFFICIAL_GENE_SYMBOL','Homo sapiens')
+    def test_old_conversion_is_rejected_without_loading_a_mapping(self):
+        for mode in ('result','reference'):
+            with patch.object(d,'_source',side_effect=AssertionError('removed mapping must not execute')):
+                with self.assertRaisesRegex(PipelineError,'已移除'):
+                    preview_list({'text':'7157','conversion':mode},'ENTREZ_GENE_ID','Homo sapiens')
+
     def test_actual_shared_soap_pipeline_exports_named_workbook_and_local_audit(self):
         service=Service()
         with scoped_run_root(self.root/'online-simulated'),patch.object(d,'_source',side_effect=AssertionError('independent direct IDs must not read history')),patch.object(d,'DavidSOAPClient',return_value=service):

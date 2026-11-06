@@ -114,6 +114,28 @@ gm_read_source <- function(dataset, source_dir, kind) {
        tracked_files = tracked_files, tracked_hashes = source_hashes)
 }
 
+gm_read_custom <- function(source_dir) {
+  meta_path <- file.path(source_dir, "source.csv")
+  matrix_path <- file.path(source_dir, "matrix.csv")
+  design_path <- file.path(source_dir, "samples.csv")
+  meta <- utils::read.csv(meta_path, check.names=FALSE, stringsAsFactors=FALSE,
+                          fileEncoding="UTF-8-BOM", na.strings=character())
+  meta <- stats::setNames(meta$value, meta$key)
+  frame <- utils::read.csv(matrix_path, check.names=FALSE, stringsAsFactors=FALSE,
+                           fileEncoding="UTF-8-BOM", colClasses="character", na.strings=character())
+  design <- utils::read.csv(design_path, check.names=FALSE, stringsAsFactors=FALSE,
+                            fileEncoding="UTF-8-BOM", colClasses="character", na.strings=character())
+  tracked <- c(meta_path, matrix_path, design_path, meta[["file"]])
+  list(dir=dirname(meta[["file"]]), workbook=meta[["file"]], sheet=meta[["sheet"]],
+       data=frame, ids=frame$feature_id, genes=frame$gene,
+       row_numbers=as.integer(frame$source_row), samples=design$sample,
+       groups=design$group, case=meta[["case"]], control=meta[["control"]],
+       intensity=design$column, normalized=design$column,
+       fc_col="FC", p_col="P_value",
+       thresholds=c(up=as.numeric(meta[["up"]]), down=as.numeric(meta[["down"]]), p=as.numeric(meta[["p"]])),
+       tracked_files=tracked, tracked_hashes=unname(tools::md5sum(tracked)))
+}
+
 gm_read_settings <- function(path, kind, dataset) {
   if (!kind %in% gm_kinds) stop("Unsupported matrix graph kind")
   raw <- utils::read.csv(path, check.names = FALSE,
@@ -222,7 +244,7 @@ gm_heatmap <- function(source, settings, kind) {
     gene = source$genes[chosen[table$column]],
     plot_label = labels[table$column],
     regulation = regulation[table$column],
-    source_excel_row = chosen[table$column] + 1L,
+    source_excel_row = if (is.null(source$row_numbers)) chosen[table$column] + 1L else source$row_numbers[chosen[table$column]],
     FC = fc[table$column], P_value = pv[table$column],
     sample_or_group = row_labels[table$row],
     source_value = source_values[cbind(table$row, table$column)],

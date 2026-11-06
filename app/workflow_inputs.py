@@ -73,6 +73,9 @@ def edit_batch_row(panel, initial=None):
         from app.david_custom_ui import CustomSetEditor
         from app.preset_ui import DAVID_IDS,BACKGROUND_CHOICES
         settings={k:v.get() for k,v in panel.david_vars.items()}
+        if settings.get('id_type') not in DAVID_IDS:
+            from app.david_inputs import REMOVED_SYMBOL_NOTICE
+            messagebox.showerror("请重新选择编号类型",REMOVED_SYMBOL_NOTICE,parent=dialog);return
         settings['background_mode']=BACKGROUND_CHOICES.get(settings.get('background_mode'),'david')
         config=batch_inputs(settings,{k:v.get() for k,v in variables.items()})
         def save(value):
@@ -81,6 +84,26 @@ def edit_batch_row(panel, initial=None):
             variables['gene_set_inputs'].set(json.dumps(value,ensure_ascii=False))
             info.set('已预览集合 '+value['set_name']+'；导入设置与本行绑定。')
         return CustomSetEditor(dialog,config,DAVID_IDS.get(settings.get('id_type'),'REFSEQ_PROTEIN'),settings.get('species',''),save)
+
+    def edit_matrix(dataset):
+        from app.matrix_input_ui import MatrixImportDialog
+        from app.matrix_input import is_matrix, CUSTOM, batch_file
+        try:own=json.loads(variables['matrix_inputs'].get() or '{}')
+        except ValueError:own={}
+        stages=[k for k in panel._selected_stages() if is_matrix(k) and k.startswith(dataset+'_') and panel.graph_settings.get(k,{}).get('matrix_source')==CUSTOM]
+        if not stages:return
+        # One row may supply different numeric columns for QC and heatmaps.
+        chooser=tk.Toplevel(dialog);chooser.title('选择本行矩阵图');chooser.transient(dialog)
+        def edit(stage):
+            chooser.destroy()
+            rules=own.get(stage,own.get(dataset,panel.graph_settings.get(stage,{}).get('matrix_import','{}')))
+            def save(path,rule):
+                files=json.loads(variables['matrix_files'].get() or '{}');files[stage]=path
+                variables['matrix_files'].set(json.dumps(files,ensure_ascii=False));own[stage]=rule
+                variables['matrix_inputs'].set(json.dumps(own,ensure_ascii=False))
+                info.set('本行 '+stage+' 已预览。其它图可独立选择列；未设置的图使用预设规则。')
+            MatrixImportDialog(dialog,batch_file({k:v.get() for k,v in variables.items()},stage),rules,stage.split('_',1)[1],save,scope='仅本行本图：'+stage)
+        for stage in stages:ttk.Button(chooser,text=stage+'：选表 / 选列 / 分组与预览…',command=lambda k=stage:edit(k)).pack(fill='x',padx=12,pady=5)
 
     def refresh():
         for dataset,(frame,choices) in sample_edits.items():
@@ -95,8 +118,12 @@ def edit_batch_row(panel, initial=None):
             if key.endswith("maxquant_dir"):ttk.Button(body,text="检测文件／样本",command=lambda k=key:inspect_source(k)).grid(row=i,column=3)
             if key=="protein_result_dir":ttk.Button(body,text="从历史选择…",command=lambda:select_protein(True)).grid(row=i,column=3)
         row=len(required)
+        for dataset in ('protein','acetyl'):
+            if dataset+'_matrix_file' in required:
+                ttk.Button(body,text=('蛋白组' if dataset=='protein' else '乙酰化组')+'本行矩阵：选表／选列／分组／预览…',command=lambda d=dataset:edit_matrix(d)).grid(row=row,column=0,columnspan=4,sticky='w',pady=8)
+                row+=1
         if panel.david_vars['analysis_mode'].get() in {'custom','自定义基因集分析'} and 'david_enrichment' in panel._selected_stages():
-            ttk.Button(body,text="本行集合：导入 / 粘贴 / 选表选列 / 筛选与预览…",command=edit_gene_set).grid(row=row,column=0,columnspan=4,sticky='w',pady=8)
+            ttk.Button(body,text="本行集合：导入 / 粘贴 / 选表选列 / 预览…",command=edit_gene_set).grid(row=row,column=0,columnspan=4,sticky='w',pady=8)
             row+=1
         if "acetyl" in panel._selected_stages():
             advanced=ttk.LabelFrame(body,text="高级选项（可选；样本按名称和分组匹配）",padding=6);advanced.grid(row=row,column=0,columnspan=4,sticky="ew",pady=8);advanced.columnconfigure(1,weight=1)

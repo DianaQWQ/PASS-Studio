@@ -186,6 +186,9 @@ def _image_folder(images: list[str], fallback: Path) -> str:
     return str(fallback)
 
 
+from app.david_timing import timed_step
+
+@timed_step('结果网页导出')
 def _report(task: dict, destination: Path) -> None:
     from app.result_figures import write_figure_report
     write_figure_report(task, destination)
@@ -754,6 +757,8 @@ class _DirectExecution:
                 self.run_root.rmdir();(self.folder/"执行信息.json").unlink();self.folder.rmdir()
             except OSError:pass
             return False
+        from app.david_timing import timing_target
+        timing_target(self.folder)
         self.task["execution_state"]="cancelled" if any("取消" in str(e) for e in self.errors) else "failed" if self.errors else "complete"
         if self.errors:
             self.task["error"]=_redact_contact("\n".join(str(e) for e in self.errors))

@@ -96,6 +96,9 @@ def _new_run_dir(dataset):
     return new_run_dir('summary', dataset=dataset, root=RUNS_DIR)
 
 
+from app.david_timing import timed_step
+
+@timed_step('上下调柱图绘制及导出')
 def _draw_chart(run_dir: Path, up: int, down: int, dataset: str, font_size: float) -> None:
     _, _, subject, _ = _DATASETS[dataset]
     counts = (up, down)

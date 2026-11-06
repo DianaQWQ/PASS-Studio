@@ -1,0 +1,10 @@
+# Run: Rscript tests/test_geneid_blank_export.R <project_root> <new_output.xlsx>
+args <- commandArgs(trailingOnly=TRUE)
+stopifnot(length(args)==2L, !file.exists(args[[2]]))
+.libPaths(c(file.path(args[[1]],'.Rlib'),.libPaths()))
+source(file.path(args[[1]],'R','proteomics.R'),encoding='UTF-8')
+x <- data.frame(`NCBI GeneID`=c('','123',NA_character_),unchanged=c(NA,1,2),check.names=FALSE)
+writexl::write_xlsx(protein_workbook_sheets(list(Data=x)),args[[2]],na='N/A')
+actual <- readxl::read_excel(args[[2]],col_types=c('text','text'))
+stopifnot(is.na(actual[[1]][1]),actual[[1]][2]=='123',is.na(actual[[1]][3]),actual[[2]][1]=='N/A')
+cat('GeneID empty/NA stay blank; numeric text and other-column N/A unchanged\n')

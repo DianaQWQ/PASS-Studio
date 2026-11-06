@@ -2,7 +2,7 @@
 from __future__ import annotations
 from app.output_paths import output_session
 import csv, hashlib, json, math, numbers, tempfile, threading
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from openpyxl import Workbook
@@ -187,6 +187,9 @@ def inspect_plan(plan: ImportPlan, min_nonzero: int = 2, cancel_event=None) -> d
 def materialize_plan(plan: ImportPlan, root: Path, min_nonzero=2, cancel_event=None) -> dict:
     """Create a persistent new snapshot; never edit the original workbook."""
     before=digest(plan.source)
+    preview=workbook_preview(plan.source,plan.sheet,plan.header_row)
+    extra=["NCBI GeneID"] if "NCBI GeneID" in preview["columns"] else []
+    if extra:plan=replace(plan,metadata={**plan.metadata,"NCBI GeneID":"NCBI GeneID"})
     quality=inspect_plan(plan,min_nonzero,cancel_event)
     root=Path(root); root.mkdir(parents=True,exist_ok=True)
     from app.output_paths import new_run_dir
@@ -197,9 +200,9 @@ def materialize_plan(plan: ImportPlan, root: Path, min_nonzero=2, cancel_event=N
     wb=Workbook(write_only=True); sheet=wb.create_sheet("Input")
     if plan.dataset=="acetyl": sheet.append(["导入向导生成：原表只读，原始列名/分组见 mapping.json"])
     names=["LFQ intensity "+x.sample for x in samples] if plan.dataset=="protein" else ["Intensity "+x for x in CANONICAL]
-    sheet.append(list(metadata)+names)
+    sheet.append(list(metadata)+names+extra)
     for _,meta,values in mapped_rows(plan,cancel_event):
-        sheet.append([meta.get(key,0 if key=="Unique peptides" else "") for key in metadata]+values)
+        sheet.append([meta.get(key,0 if key=="Unique peptides" else "") for key in metadata]+values+[str(meta.get(key) or "") for key in extra])
     wb.save(output)
     design=folder/"sample-design.csv"
     with design.open("x",encoding="utf-8-sig",newline="") as handle:
@@ -234,13 +237,14 @@ def prepare_correction_protein(path: str, mapping: dict, root: Path) -> tuple[st
         rows=wb["Normalized_FC_Pval"].iter_rows(values_only=True); header=list(next(rows))
         fc=f"FC ({plan.case_group}/{plan.control_group})"
         required=list(PROTEIN_META)+["LFQ intensity "+s.sample for s in samples]+["Normalized "+s.sample for s in samples]+[fc,"P-value"]
+        extra=["NCBI GeneID"] if "NCBI GeneID" in header else []
         if any(key not in header for key in required): raise PipelineError("乙酰化与蛋白中心化表的样本名称/分组方向不一致；请在导入向导使用相同样本名和实验/对照")
         from app.output_paths import new_run_dir
         folder=new_run_dir('protein-correction',root=root)
         target=folder/"pro_centered.xlsx"
         out=Workbook(write_only=True); sh=out.create_sheet("Normalized_FC_Pval")
-        sh.append(list(PROTEIN_META)+["LFQ intensity "+x for x in CANONICAL]+["Normalized "+x for x in CANONICAL]+["FC (SCRaV/Con)","P-value"])
-        indices=[header.index(x) for x in required]
+        sh.append(list(PROTEIN_META)+["LFQ intensity "+x for x in CANONICAL]+["Normalized "+x for x in CANONICAL]+["FC (SCRaV/Con)","P-value"]+extra)
+        indices=[header.index(x) for x in required+extra]
         before=digest(path)
         for row in rows: sh.append([row[index] if index<len(row) else None for index in indices])
         out.save(target)

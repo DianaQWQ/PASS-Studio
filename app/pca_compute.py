@@ -95,6 +95,9 @@ def _protein_columns(
     return columns, samples, groups, case, control
 
 
+from app.david_timing import timed_step
+
+@timed_step('读取PCA丰度矩阵')
 def _load_abundances(
     workbook: Path,
     sheet_name: str,
@@ -144,6 +147,7 @@ def _load_abundances(
         book.close()
 
 
+@timed_step('PCA计算及数据导出')
 def compute_pca_scores(
     source: RunResult,
     dataset: str,
@@ -160,49 +164,60 @@ def compute_pca_scores(
     run_dir = Path(output_dir)
     if not run_dir.is_dir():
         raise PipelineError(f"PCA 输出目录不存在：{run_dir}")
-    source_dir = Path(source.run_dir)
-    if run_dir.resolve().is_relative_to(source_dir.resolve()):
-        raise PipelineError("PCA 输出目录不能位于预处理结果目录内。")
-    if source.metrics.get("status") != "complete" or source.metrics.get(
-        "stage"
-    ) != ("preprocess" if dataset == "protein" else "acetyl"):
-        raise PipelineError("请选择已完成的数据预处理结果。")
-    manifest_path = source_dir / "run_info.tsv"
-    if not manifest_path.is_file():
-        raise PipelineError("PCA 来源缺少 run_info.tsv。")
-    manifest_hash = _md5(manifest_path)
-
-    if dataset == "protein":
-        if source.metrics.get("module") != "preprocess":
-            raise PipelineError("请选择蛋白组预处理结果。")
-        columns, samples, groups, case, control = _protein_columns(source)
-        from app.analysis_data import table_for
-        workbook, sheet = table_for(source, dataset, "matrix")
-        expected_hash = source.metrics.get("pro_centered_md5", "")
-        identifier = "Protein accession"
-        needed = ([identifier, "Gene name"] + columns +
-                  ["Normalized " + sample for sample in samples] +
-                  [f"FC ({case}/{control})", "P-value"])
-        plot_columns = ["Normalized " + sample for sample in samples]
+    from app.matrix_input import CustomMatrix
+    custom = isinstance(source, CustomMatrix)
+    if custom:
+        source.verify()
+        source_dir = source.run_dir; workbook = source.file; sheet = source.sheet
+        manifest_path = source.file; manifest_hash = source.md5
+        samples = source.samples; groups = source.groups; case = source.case; control = source.control
+        source_hash = workbook_hash = source.md5
+        matrix = source.matrix.copy(); source_rows = len(matrix)
+        columns = source.columns; plot_columns = []
     else:
-        if source.metrics.get("module") != "acetylation":
-            raise PipelineError("请选择乙酰化组预处理结果。")
-        samples = list(_SAMPLES)
-        columns = [sample + "_sum" for sample in samples]
-        plot_columns = ["Corrected_" + sample for sample in samples]
-        groups = ["SCRaV"] * 3 + ["Con"] * 3
-        case, control = "SCRaV", "Con"
-        from app.analysis_data import table_for
-        workbook, sheet = table_for(source, dataset, "matrix")
-        expected_hash = source.metrics.get("workbook_md5", "")
-        identifier = "ACE protein accession"
-        needed = ([identifier, "Gene name"] + columns + plot_columns +
-                  ["FC (Corrected)", "P-value (Corrected)"])
+        source_dir = Path(source.run_dir)
+        if run_dir.resolve().is_relative_to(source_dir.resolve()):
+            raise PipelineError("PCA 输出目录不能位于预处理结果目录内。")
+        if source.metrics.get("status") != "complete" or source.metrics.get(
+            "stage"
+        ) != ("preprocess" if dataset == "protein" else "acetyl"):
+            raise PipelineError("请选择已完成的数据预处理结果。")
+        manifest_path = source_dir / "run_info.tsv"
+        if not manifest_path.is_file():
+            raise PipelineError("PCA 来源缺少 run_info.tsv。")
+        manifest_hash = _md5(manifest_path)
 
-    source_hash = _check_hash(workbook, expected_hash, "工作簿")
-    matrix, source_rows = _load_abundances(
-        workbook, sheet, columns, needed, identifier
-    )
+        if dataset == "protein":
+            if source.metrics.get("module") != "preprocess":
+                raise PipelineError("请选择蛋白组预处理结果。")
+            columns, samples, groups, case, control = _protein_columns(source)
+            from app.analysis_data import table_for
+            workbook, sheet = table_for(source, dataset, "matrix")
+            expected_hash = source.metrics.get("pro_centered_md5", "")
+            identifier = "Protein accession"
+            needed = ([identifier, "Gene name"] + columns +
+                      ["Normalized " + sample for sample in samples] +
+                      [f"FC ({case}/{control})", "P-value"])
+            plot_columns = ["Normalized " + sample for sample in samples]
+        else:
+            if source.metrics.get("module") != "acetylation":
+                raise PipelineError("请选择乙酰化组预处理结果。")
+            samples = list(_SAMPLES)
+            columns = [sample + "_sum" for sample in samples]
+            plot_columns = ["Corrected_" + sample for sample in samples]
+            groups = ["SCRaV"] * 3 + ["Con"] * 3
+            case, control = "SCRaV", "Con"
+            from app.analysis_data import table_for
+            workbook, sheet = table_for(source, dataset, "matrix")
+            expected_hash = source.metrics.get("workbook_md5", "")
+            identifier = "ACE protein accession"
+            needed = ([identifier, "Gene name"] + columns + plot_columns +
+                      ["FC (Corrected)", "P-value (Corrected)"])
+
+        source_hash = _check_hash(workbook, expected_hash, "工作簿")
+        matrix, source_rows = _load_abundances(
+            workbook, sheet, columns, needed, identifier
+        )
     # Use the original group membership, including arbitrary sample ordering.
     case_idx = [index for index, group in enumerate(groups) if group == case]
     control_idx = [index for index, group in enumerate(groups) if group == control]
@@ -253,7 +268,7 @@ def compute_pca_scores(
     if _md5(manifest_path) != manifest_hash or _md5(workbook) != source_hash:
         raise PipelineError("PCA 来源在计算过程中发生变化。")
     from app.sample_display import display_mapping
-    sample_names, group_names, display_metadata = display_mapping(source)
+    sample_names, group_names, display_metadata = ({}, {}, {}) if custom else display_mapping(source)
     samples = [sample_names.get(sample, sample) for sample in samples]
     groups = [group_names.get(group, group) for group in groups]
     case, control = group_names.get(case, case), group_names.get(control, control)
@@ -281,7 +296,7 @@ def compute_pca_scores(
         "source_sample_columns": "|".join(columns),
         "plot_sample_columns": "|".join(columns),
         "required_derived_columns": "|".join(plot_columns),
-        "source_manifest_md5": manifest_hash,
+        "source_manifest_md5": "" if custom else manifest_hash,
         "source_workbook_md5": source_hash,
     }
     return destination, metadata

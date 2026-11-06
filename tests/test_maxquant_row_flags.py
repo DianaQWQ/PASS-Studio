@@ -28,9 +28,9 @@ class MaxQuantRowFlagTests(unittest.TestCase):
         f.write(pro=[{**f.pro, 'Protein IDs': 'P1;P2;REV__R1;CON__C1'}],
                 ace=[{**f.ace, 'Proteins': 'P1;P2;REV__R1;CON__C1'}])
         result = f.run_import()
-        self.assertEqual(f.rows(result.run_dir / 'pro.xlsx')[1],
+        self.assertEqual(f.rows(result.run_dir / 'pro.xlsx')[1][:-1],
                          ('P2', 'beta [species]', 'gene2', 3, 4, 5, 6, 1, 2, 3))
-        self.assertEqual(f.rows(result.run_dir / 'ace.xlsx', 2)[0],
+        self.assertEqual(f.rows(result.run_dir / 'ace.xlsx', 2)[0][:-1],
                          ('P2', 22, 'K', 'beta [species]', 'gene2', 'AK(1)R', 40, 50, 60, 10, 20, 30))
         with (result.run_dir / '整理明细.csv').open(encoding='utf-8-sig') as stream:
             rows = list(csv.DictReader(stream))
@@ -70,9 +70,9 @@ class MaxQuantRowFlagTests(unittest.TestCase):
         self.assertEqual(result.metrics['acetyl_output'], '1')
         self.assertEqual(result.metrics['protein_excluded_reverse'], '1')
         self.assertEqual(result.metrics['acetyl_excluded_reverse'], '1')
-        self.assertEqual(f.rows(result.run_dir / 'pro.xlsx')[1],
+        self.assertEqual(f.rows(result.run_dir / 'pro.xlsx')[1][:-1],
                          ('P2', 'beta [species]', 'gene2', 3, 4, 5, 6, 1, 2, 3))
-        self.assertEqual(f.rows(result.run_dir / 'ace.xlsx', 2)[0],
+        self.assertEqual(f.rows(result.run_dir / 'ace.xlsx', 2)[0][:-1],
                          ('P2', 22, 'K', 'beta [species]', 'gene2', 'AK(1)R', 40, 50, 60, 10, 20, 30))
         with (result.run_dir / '整理明细.csv').open(encoding='utf-8-sig') as stream:
             audit = {row['maxquant_id']: row for row in csv.DictReader(stream)}

@@ -104,6 +104,9 @@ def _parse_abundance(value: object, column: str, excel_row: int) -> float:
     return number
 
 
+from app.david_timing import timed_step
+
+@timed_step('读取RSD丰度矩阵')
 def _read_matrix(
     workbook: Path,
     sheet_name: str,
@@ -161,6 +164,7 @@ def _read_matrix(
         book.close()
 
 
+@timed_step('RSD计算及数据导出')
 def compute_rsd_data(
     source: RunResult,
     dataset: str,
@@ -177,49 +181,60 @@ def compute_rsd_data(
     run_dir = Path(output_dir)
     if not run_dir.is_dir():
         raise PipelineError(f"RSD 输出目录不存在：{run_dir}")
-    source_dir = Path(source.run_dir)
-    if run_dir.resolve().is_relative_to(source_dir.resolve()):
-        raise PipelineError("RSD 输出目录不能位于预处理结果目录内。")
-    if (
-        source.metrics.get("status") != "complete"
-        or source.metrics.get("stage") != ("preprocess" if dataset == "protein" else "acetyl")
-        or source.metrics.get("module") != ("preprocess" if dataset == "protein" else "acetylation")
-    ):
-        raise PipelineError("请选择已完成的相应数据预处理结果。")
-    manifest_path = source_dir / "run_info.tsv"
-    if not manifest_path.is_file():
-        raise PipelineError("RSD 来源缺少 run_info.tsv。")
-    manifest_hash = _md5(manifest_path)
-
-    if dataset == "protein":
-        intensity, groups, case, control, extra_hashes = _protein_design(source)
-        samples = [re.sub(r"^LFQ intensity\s+", "", column, flags=re.IGNORECASE)
-                   for column in intensity]
-        from app.analysis_data import table_for
-        workbook, sheet = table_for(source, dataset, "qc")
-        expected_hash = source.metrics.get("pro_centered_md5", "")
-        identifier = "Protein accession"
-        normalized = ["Normalized " + sample for sample in samples]
-        required = ([identifier, "Gene name"] + intensity + normalized +
-                    [f"FC ({case}/{control})", "P-value"])
+    from app.matrix_input import CustomMatrix
+    custom = isinstance(source, CustomMatrix)
+    if custom:
+        source.verify()
+        source_dir = source.run_dir; workbook = source.file; sheet = source.sheet
+        manifest_path = source.file; manifest_hash = source.md5
+        samples = source.samples; groups = source.groups; case = source.case; control = source.control
+        source_hash = workbook_hash = source.md5
+        matrix = source.matrix.copy(); feature_ids = source.ids; genes = source.genes
+        intensity = source.columns; normalized = []; extra_hashes = {}
     else:
-        samples = list(_SAMPLES)
-        intensity = [sample + "_sum" for sample in samples]
-        groups = ["SCRaV"] * 3 + ["Con"] * 3
-        case, control = "SCRaV", "Con"
-        from app.analysis_data import table_for
-        workbook, sheet = table_for(source, dataset, "qc")
-        expected_hash = source.metrics.get("workbook_md5", "")
-        identifier = "ACE protein accession"
-        normalized = ["Corrected_" + sample for sample in samples]
-        required = ([identifier, "Gene name"] + intensity + normalized +
-                    ["FC (Corrected)", "P-value (Corrected)"])
-        extra_hashes = {}
+        source_dir = Path(source.run_dir)
+        if run_dir.resolve().is_relative_to(source_dir.resolve()):
+            raise PipelineError("RSD 输出目录不能位于预处理结果目录内。")
+        if (
+            source.metrics.get("status") != "complete"
+            or source.metrics.get("stage") != ("preprocess" if dataset == "protein" else "acetyl")
+            or source.metrics.get("module") != ("preprocess" if dataset == "protein" else "acetylation")
+        ):
+            raise PipelineError("请选择已完成的相应数据预处理结果。")
+        manifest_path = source_dir / "run_info.tsv"
+        if not manifest_path.is_file():
+            raise PipelineError("RSD 来源缺少 run_info.tsv。")
+        manifest_hash = _md5(manifest_path)
 
-    workbook_hash = _check_hash(workbook, expected_hash, "工作簿")
-    matrix, feature_ids, genes = _read_matrix(
-        workbook, sheet, intensity, required, identifier
-    )
+        if dataset == "protein":
+            intensity, groups, case, control, extra_hashes = _protein_design(source)
+            samples = [re.sub(r"^LFQ intensity\s+", "", column, flags=re.IGNORECASE)
+                       for column in intensity]
+            from app.analysis_data import table_for
+            workbook, sheet = table_for(source, dataset, "qc")
+            expected_hash = source.metrics.get("pro_centered_md5", "")
+            identifier = "Protein accession"
+            normalized = ["Normalized " + sample for sample in samples]
+            required = ([identifier, "Gene name"] + intensity + normalized +
+                        [f"FC ({case}/{control})", "P-value"])
+        else:
+            samples = list(_SAMPLES)
+            intensity = [sample + "_sum" for sample in samples]
+            groups = ["SCRaV"] * 3 + ["Con"] * 3
+            case, control = "SCRaV", "Con"
+            from app.analysis_data import table_for
+            workbook, sheet = table_for(source, dataset, "qc")
+            expected_hash = source.metrics.get("workbook_md5", "")
+            identifier = "ACE protein accession"
+            normalized = ["Corrected_" + sample for sample in samples]
+            required = ([identifier, "Gene name"] + intensity + normalized +
+                        ["FC (Corrected)", "P-value (Corrected)"])
+            extra_hashes = {}
+
+        workbook_hash = _check_hash(workbook, expected_hash, "工作簿")
+        matrix, feature_ids, genes = _read_matrix(
+            workbook, sheet, intensity, required, identifier
+        )
     rows: list[tuple[str, str, str, float]] = []
     for group in (case, control):
         indices = [index for index, membership in enumerate(groups)
@@ -241,12 +256,12 @@ def compute_rsd_data(
     # Detect changes to every verified input before writing the new result.
     if _md5(manifest_path) != manifest_hash or _md5(workbook) != workbook_hash:
         raise PipelineError("RSD 来源在计算过程中发生变化。")
-    if dataset == "protein":
+    if dataset == "protein" and not custom:
         if (_md5(source_dir / "analysis.csv") != extra_hashes["source_analysis_md5"]
                 or _md5(source_dir / "sample-design.csv") != extra_hashes["source_design_md5"]):
             raise PipelineError("RSD 来源样本设计或分析配置在计算过程中发生变化。")
     from app.sample_display import display_mapping
-    _, group_names, display_metadata = display_mapping(source)
+    _, group_names, display_metadata = ({}, {}, {}) if custom else display_mapping(source)
     rows = [(feature, gene, group_names.get(group, group), value) for feature, gene, group, value in rows]
     case, control = group_names.get(case, case), group_names.get(control, control)
     destination = run_dir / "plot_data.csv"
@@ -265,7 +280,7 @@ def compute_rsd_data(
         "source_sample_columns": "|".join(intensity),
         "plot_sample_columns": "|".join(intensity),
         "required_derived_columns": "|".join(normalized),
-        "source_manifest_md5": manifest_hash,
+        "source_manifest_md5": "" if custom else manifest_hash,
         "source_workbook_md5": workbook_hash,
         **extra_hashes,
         "plotted_rows": str(len(rows)),

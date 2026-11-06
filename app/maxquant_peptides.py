@@ -8,10 +8,14 @@ from __future__ import annotations
 import csv
 import math
 import re
+import time
+import sys
 from collections import Counter
+from functools import lru_cache
 from pathlib import Path
 
 from openpyxl.cell import WriteOnlyCell
+from openpyxl.cell.cell import ERROR_CODES
 from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
 
@@ -55,6 +59,20 @@ def literal_cell(sheet, value, *, header=False):
         cell.font = _FONT
         cell.fill = _FILL
     return cell
+
+
+def _stream_value(sheet, value):
+    # Let write-only append bind ordinary scalars once instead of passing a Cell
+    # through its exception-based Cell conversion. Never reuse coordinate cells.
+    if isinstance(value, str):
+        if len(value) > 32767 or _ILLEGAL.search(value):
+            raise PipelineError("工作表文本超过 Excel 单元格长度限制或包含非法控制字符；未截断原始信息。")
+        if value.startswith('=') or value in ERROR_CODES:
+            return literal_cell(sheet, value)
+    elif value is None:
+        # Preserve explicit blank cells, including their numeric type in OOXML.
+        return literal_cell(sheet, value)
+    return value
 
 
 def _read(path, required, event):
@@ -140,7 +158,9 @@ class PeptideDetails:
         self.peptides = Path(peptides) if peptides else None
         self.mapping = dict(mapping)
         self.options = options
-        self.annotation = annotation
+        self.annotation = lru_cache(maxsize=1024)(annotation)
+        self._split_cached = lru_cache(maxsize=1024)(_split)
+        self.export_timings = []
         self.event = event
         self.index = {}
         self.warnings = []
@@ -182,10 +202,10 @@ class PeptideDetails:
             identifier = row["id"].strip()
             if not identifier or not row["Sequence"].strip():
                 raise PipelineError(f"evidence 第{number}行 id 或 Sequence 为空。")
-            proteins = _split(row["Proteins"])
+            proteins = self._members(row["Proteins"])
             selected, chosen_from = "", ""
             for field in ("Leading razor protein", "Leading proteins", "Proteins"):
-                members = _split(row.get(field))
+                members = self._members(row.get(field))
                 if members:
                     selected, chosen_from = members[0], field
                     break
@@ -229,9 +249,17 @@ class PeptideDetails:
             )
             yield values
 
+    def _members(self, value):
+        # Limit both entry count and retained key length; unusually long source
+        # lists still undergo the original parsing and Excel validation.
+        if isinstance(value, str) and len(value) <= 4096:
+            return self._split_cached(value)
+        return _split(value)
+
     def append_to(self, book):
         from app.runtime_progress import emit
-        emit('流式导出肽段明细', 'app/maxquant_peptides.py → append_to')
+        from app.david_timing import span, _SESSION
+        emit('流式导出肽段明细（读取与写入交错累计）', 'app.maxquant_peptides.append_to')
         counts = Counter()
         names = []
         sheet = None
@@ -251,17 +279,39 @@ class PeptideDetails:
             result.append([literal_cell(result, value, header=True) for value in HEADERS])
             return result
 
-        sheet = create_sheet()
-        for values in self._rows(counts):
-            _cancel(self.event)
-            if written >= MAX_DATA_ROWS:
-                sheet.auto_filter.ref = f"A1:{get_column_letter(len(HEADERS))}{written + 1}"
-                sheet = create_sheet()
-                written = 0
-            sheet.append([literal_cell(sheet, value) for value in values])
-            written += 1
-            if counts['output'] % 10000 == 0:
-                emit(f"已写入 {counts['output']:,} 条肽段观测", 'app/maxquant_peptides.py → append_to')
+        read_seconds = write_seconds = 0.0
+        started = time.perf_counter()
+        with span('步骤', '肽段明细流式读取与写入（交错累计）', location='app.maxquant_peptides.append_to'):
+            try:
+                tick = time.perf_counter()
+                try: sheet = create_sheet()
+                finally: write_seconds += time.perf_counter() - tick
+                iterator = iter(self._rows(counts))
+                while True:
+                    tick = time.perf_counter()
+                    try: values = next(iterator)
+                    except StopIteration: break
+                    finally: read_seconds += time.perf_counter() - tick
+                    tick = time.perf_counter()
+                    try:
+                        _cancel(self.event)
+                        if written >= MAX_DATA_ROWS:
+                            sheet.auto_filter.ref = f"A1:{get_column_letter(len(HEADERS))}{written + 1}"
+                            sheet = create_sheet()
+                            written = 0
+                        sheet.append([_stream_value(sheet, value) for value in values])
+                        written += 1
+                    finally: write_seconds += time.perf_counter() - tick
+                    if counts['output'] % 10000 == 0:
+                        emit(f"已写入 {counts['output']:,} 条肽段观测；读取处理累计 {read_seconds:.1f}秒，单元格及写入累计 {write_seconds:.1f}秒", 'app.maxquant_peptides.append_to')
+            finally:
+                status = 'cancelled' if self.event is not None and self.event.is_set() else 'failed' if sys.exc_info()[0] else 'complete'
+                timing = dict(read_process_seconds=read_seconds, cell_write_seconds=write_seconds,
+                              stream_seconds=time.perf_counter()-started, status=status)
+                self.export_timings.append(timing)
+                session = _SESSION.get()
+                if session is not None:
+                    session.write(f'肽段流式分段累计 状态={status} evidence读取及行处理={read_seconds:.6f}s 单元格构造及工作表写入={write_seconds:.6f}s；两项互斥，包含于流式步骤；不含后续工作簿压缩保存，不与父步骤相加。')
         _cancel(self.event)
         sheet.auto_filter.ref = f"A1:{get_column_letter(len(HEADERS))}{written + 1}"
         counts.setdefault("input", 0)

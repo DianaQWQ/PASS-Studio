@@ -44,7 +44,7 @@ DAVID_DEFAULTS = {
     "analysis_mode":"preprocessed", "custom_rules":"{}",
     "dataset": "protein", "direction": "up", "species": "",
     "ease_threshold": "1.0", "min_count": "2",
-    "id_type": "OFFICIAL_GENE_SYMBOL",
+    "id_type": "REFSEQ_PROTEIN",
     "connection_mode": "system",
     "background_mode": "david", "background_file": "", "foreground_file": "", "loc_policy": "keep",
 }
@@ -94,6 +94,10 @@ class BatchItem:
     foreground_file: str = ""
     background_file: str = ""
     gene_set_inputs: str = ""
+    protein_matrix_file: str = ""
+    acetyl_matrix_file: str = ""
+    matrix_inputs: str = ""
+    matrix_files: str = ""
 
 
 @dataclass(frozen=True)
@@ -298,6 +302,17 @@ def _run_catalog_graph(context: _StageContext, key: str) -> RunResult:
     david_result = context.completed.get("david_enrichment")
     enrichment_path = context.inputs.get("enrichment_path", "")
     settings = context.preset.graph_settings.get(key, {}).copy()
+    from app.matrix_input import is_matrix, CUSTOM
+    if is_matrix(key) and settings.get('matrix_source')==CUSTOM:
+        dataset=key.split('_',1)[0]
+        try:
+            own=json.loads(context.inputs.get('matrix_inputs','') or '{}')
+            if not isinstance(own,dict):raise ValueError('每行导入设置需要按图形保存的键值表')
+            rules=own.get(key,own.get(dataset))
+            if rules is not None:settings['matrix_import']=json.dumps(rules,ensure_ascii=False)
+        except (ValueError,TypeError) as exc:raise PipelineError('本行矩阵导入设置无效：'+str(exc)) from exc
+        from app.matrix_input import batch_file
+        return run_graph(key,GraphSource(**{dataset+'_dir':batch_file(context.inputs,key)}),settings,context.cancel_event)
     if key in {"go_bubble", "kegg_bubble"} and "david_enrichment" in context.preset.stages:
         if david_result is not None and david_result.metrics.get("direction") == "both":
             from app.david_pair import run_paired_graph
@@ -338,6 +353,9 @@ def stage_produced_inputs(spec, preset):
 
 def stage_required_inputs(spec: StageSpec, preset: WorkflowPreset) -> tuple[str, ...]:
     """Resolve source-dependent inputs without changing the saved batch CSV."""
+    from app.matrix_input import is_matrix, CUSTOM
+    if is_matrix(spec.key) and preset.graph_settings.get(spec.key,{}).get('matrix_source')==CUSTOM:
+        return (spec.key.split('_',1)[0]+'_matrix_file',)
     if preset.source_layout == "separate":
         if spec.key == "maxquant_import":
             return tuple(key+"_maxquant_dir" for key in preparation_plan(preset).datasets)
@@ -408,12 +426,18 @@ INPUT_LABELS.update(_FLOW_FIELDS)
 
 def _validate_stage_inputs(context: _StageContext, spec: StageSpec) -> None:
     if spec.key=='david_enrichment' and context.preset.david_settings.get('analysis_mode')=='custom':
+        from app.david_custom import batch_inputs,removed_input_message
+        warning=removed_input_message(batch_inputs(context.preset.david_settings,context.inputs))
+        if warning:raise PipelineError(warning)
         from app.workflow_config import compile_workflow
         missing=compile_workflow(context.preset).missing(context.inputs)
         if missing:raise PipelineError('该行缺少：'+'、'.join(INPUT_LABELS.get(k,k) for k in missing))
         return
     if spec.key=="maxquant_import":context.inputs["preparation_source"]=context.inputs.get("preparation_source") or context.inputs.get("maxquant_dir", "")
     for name in stage_required_inputs(spec, context.preset):
+        if name.endswith('_matrix_file'):
+            from app.matrix_input import batch_file
+            if batch_file(context.inputs,spec.key):continue
         if name == "protein_result_dir" and context.inputs.get("protein_centered_file"): continue
         if name.endswith("_maxquant_dir") and len(preparation_plan(context.preset).datasets)==1 and (context.inputs.get("preparation_source") or context.inputs.get("maxquant_dir")): continue
         if not context.inputs.get(name, "").strip():
@@ -452,7 +476,7 @@ def _design_path(value: str) -> Path:
 
 
 def _validate_preset(
-    preset: WorkflowPreset, *, legacy_v1: bool = False,
+    preset: WorkflowPreset, *, legacy_v1: bool = False, allow_removed_id: bool = False,
 ) -> WorkflowPreset:
     if preset.workflow_mode not in {"protein","acetyl","joint","custom"} or preset.source_layout not in {"legacy","separate"}:
         raise PipelineError("流程类型或输入布局无效。")
@@ -505,12 +529,15 @@ def _validate_preset(
             try:rules=_json.loads(david_settings['custom_rules'])
             except (ValueError,TypeError) as exc:raise PipelineError('自定义导入规则格式错误。') from exc
             if not isinstance(rules,dict):raise PipelineError('自定义导入规则须为对象。')
-            david_settings['custom_rules']=_json.dumps(reusable_rules(rules),ensure_ascii=False,sort_keys=True)
+            david_settings['custom_rules']=_json.dumps(reusable_rules(rules,preserve_removed=True),ensure_ascii=False,sort_keys=True)
             david_settings['foreground_file']='';david_settings['background_file']='';david_settings['loc_policy']='keep'
         if david_settings['analysis_mode']!='custom' and david_settings["background_mode"] == "file" and not david_settings["background_file"]:
             raise PipelineError("请选择自定义背景文件。")
         if david_settings["id_type"] not in {"OFFICIAL_GENE_SYMBOL", "ENTREZ_GENE_ID", "REFSEQ_PROTEIN"}:
             raise PipelineError("DAVID 编号类型无效。")
+        if david_settings["id_type"]=="OFFICIAL_GENE_SYMBOL" and not allow_removed_id:
+            from app.david_inputs import REMOVED_SYMBOL_NOTICE
+            raise PipelineError(REMOVED_SYMBOL_NOTICE)
         if david_settings["dataset"] not in {"protein", "acetyl"}:
             raise PipelineError("DAVID 数据类型须为蛋白组或乙酰化组。")
         if david_settings["direction"] not in {"up", "down", "both"}:
@@ -536,6 +563,9 @@ def _validate_preset(
                 f"{graph_specs[graph_key].label}存在未知参数：" +
                 "、".join(sorted(unknown_settings)))
         graph_settings[graph_key] = {str(k): str(v) for k, v in values.items()}
+        from app.matrix_input import is_matrix, options
+        if is_matrix(graph_key) and 'matrix_import' in graph_settings[graph_key]:
+            graph_settings[graph_key]['matrix_import']=json.dumps(options(graph_settings[graph_key]['matrix_import']),ensure_ascii=False,sort_keys=True)
     for graph_key in ("go_bubble","kegg_bubble"):
         if graph_key not in stages:continue
         values=graph_settings.setdefault(graph_key,{})
@@ -605,6 +635,10 @@ def decode_preset(raw):
                 david["id_type"] = "REFSEQ_PROTEIN"
             raw["david_settings"] = david
         migration_note = "旧预设的LOC注释阶段已移除，请核对当前组合、数据来源和编号类型后再运行。"
+    removed_id = raw.get("david_settings",{}).get("id_type")=="OFFICIAL_GENE_SYMBOL"
+    if removed_id:
+        from app.david_inputs import REMOVED_SYMBOL_NOTICE
+        migration_note = (migration_note+" "+REMOVED_SYMBOL_NOTICE).strip()
     candidate = WorkflowPreset(
         name=raw["name"],
         stages=tuple(raw["stages"]),
@@ -623,7 +657,7 @@ def decode_preset(raw):
         design_rows=tuple(raw.get("design_rows", ())),
     )
     preset = (candidate if migration_note and not candidate.stages else
-              _validate_preset(candidate, legacy_v1=version == 1))
+              _validate_preset(candidate, legacy_v1=version == 1, allow_removed_id=removed_id))
     return preset
 
 
@@ -689,6 +723,7 @@ SUMMARY_FIELDS = (
     *(f"{stage}_run_dir" for stage in STAGES),
     "preprocess_summary_run_dir", "acetyl_summary_run_dir",
     "gene_set_name","foreground_file","background_file","gene_set_inputs",
+    "protein_matrix_file","acetyl_matrix_file","matrix_inputs","matrix_files",
     "protein_maxquant_dir", "acetyl_maxquant_dir", "protein_result_dir", "sample_map_file",
 )
 
@@ -702,7 +737,7 @@ def _safe_message(value: object, david_email: str) -> str:
 
 def _summary_row(item: BatchItem, result: BatchItemResult) -> dict[str, str]:
     row = {
-        **{key:getattr(item,key) for key in ("gene_set_name","foreground_file","background_file","gene_set_inputs")},
+        **{key:getattr(item,key) for key in ("gene_set_name","foreground_file","background_file","gene_set_inputs","protein_matrix_file","acetyl_matrix_file","matrix_inputs","matrix_files")},
         "index": str(result.index),
         "label": result.label,
         "status": result.status,
@@ -732,7 +767,6 @@ def _summary_row(item: BatchItem, result: BatchItemResult) -> dict[str, str]:
 
 from app.david_timing import timed_run, timing_target
 
-@timed_run
 @output_session
 def run_batch(
     preset: WorkflowPreset,
@@ -758,15 +792,9 @@ def run_batch(
     needs_design="preprocess" in preset.stages and ("maxquant_import" not in preset.stages or "protein" not in preparation_plan(preset).datasets)
     design = _design_path(preset.design_file) if needs_design and not preset.design_rows else None
     run_dir = _new_batch_dir()
-    if "david_enrichment" in preset.stages:
-        timing_target(run_dir, cancel_event)
-    from app.resume_store import Checkpoint, input_snapshot
+    from app.resume_store import Checkpoint, batch_input_snapshot
     config = {"preset": asdict(preset), "items": [asdict(item) for item in rows]}
-    snapshot = {} if replot_from else input_snapshot(config)
-    if not replot_from and preset.david_settings.get('analysis_mode')=='custom':
-        from app.david_custom import batch_inputs
-        for row in rows:snapshot.update(input_snapshot(batch_inputs(preset.david_settings,asdict(row))))
-    if design is not None and not replot_from: snapshot.update(input_snapshot(str(design.resolve())))
+    snapshot = {} if replot_from else batch_input_snapshot(preset,rows,config,design,run_dir)
     checkpoint = Checkpoint(run_dir, "batch", config, snapshot, resume_from)
     if replot_from:
         _seed_replot(checkpoint, replot_from, preset, rows)
@@ -933,6 +961,10 @@ def run_batch(
                 recorded={s["stage"] for s in steps}
                 for pending in preset.stages:
                     if pending not in recorded:steps.append({"stage":pending,"status":"cancelled" if status in ("cancelled","skipped") else "blocked","reason":"尚未执行"})
+                from app.david_timing import decision
+                for step in steps:
+                    if step['status'] in ('skipped','blocked','cancelled'):
+                        decision(f"第 {index} 行 {step['stage']}", 'skipped' if step['status']=='cancelled' else step['status'])
                 failed_stage = ",".join(stage for stage, _ in failures if stage)
                 error = " | ".join(
                     f"{STAGES[stage].label if stage in STAGES else stage}: {message}" if stage else message

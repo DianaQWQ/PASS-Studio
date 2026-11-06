@@ -73,6 +73,9 @@ def _tick_step(ymax: float) -> float:
     return min(candidates, key=lambda value: abs(math.log(value / target)))
 
 
+from app.david_timing import timed_step
+
+@timed_step('RSD绘图及图片导出')
 def render_rsd_style(
     data_csv: str | Path,
     output_dir: str | Path,

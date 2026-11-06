@@ -10,6 +10,7 @@ from __future__ import annotations
 from app.output_paths import route_worker, note_output_error
 
 import queue
+import json
 import threading
 import tkinter as tk
 from pathlib import Path
@@ -141,6 +142,59 @@ def _open_raw_path(app: object, path: Path) -> None:
     opener(path)
 
 
+def bind_form_wheel(canvas):
+    """Scroll only this form; text/table scrolling and image zoom stay local."""
+    top=canvas.winfo_toplevel()
+    def wheel(event):
+        widget=event.widget
+        while widget is not None and widget is not canvas:
+            if isinstance(widget,(tk.Text,ttk.Treeview)):return
+            widget=getattr(widget,'master',None)
+        if widget is canvas and canvas.yview() != (0.0,1.0):
+            canvas.yview_scroll(-max(1,abs(event.delta)//120) if event.delta>0 else max(1,abs(event.delta)//120),'units')
+            return 'break'
+    token=top.bind('<MouseWheel>',wheel,add='+')
+    canvas.bind('<Destroy>',lambda e:top.unbind('<MouseWheel>',token) if e.widget is canvas else None,add='+')
+
+
+def file_access(parent, app, actions):
+    """Keep all outputs accessible in a scrollable list, without shrinking the image."""
+    dialog=tk.Toplevel(parent);dialog.title('本次结果 · 图片、数据与技术附件');dialog.geometry('840x440');dialog.transient(parent)
+    dialog.columnconfigure(0,weight=1);dialog.rowconfigure(0,weight=1)
+    table=ttk.Treeview(dialog,columns=('label','path'),show='headings',selectmode='browse')
+    table.heading('label',text='文件 / 操作');table.heading('path',text='本次实际位置')
+    table.column('label',width=230);table.column('path',width=560)
+    table.grid(row=0,column=0,sticky='nsew');bar=ttk.Scrollbar(dialog,command=table.yview);bar.grid(row=0,column=1,sticky='ns');table.configure(yscrollcommand=bar.set)
+    rows=list(actions() if callable(actions) else actions)
+    for i,(label,path,raw) in enumerate(rows):table.insert('','end',iid=str(i),values=(label,str(path)))
+    def open_selected(_event=None):
+        if table.selection():
+            _,path,raw=rows[int(table.selection()[0])]
+            (_open_raw_path if raw else lambda a,p:a._open_path(p))(app,Path(path))
+    table.bind('<Double-1>',open_selected)
+    ttk.Button(dialog,text='打开所选文件 / 目录',command=open_selected).grid(row=1,column=0,sticky='e',padx=10,pady=10)
+    if rows:table.selection_set('0')
+    return dialog
+
+
+def result_actions(frame, app, actions):
+    for child in frame.winfo_children():child.destroy()
+    rows=list(actions)
+    frame.available_actions=rows
+    if not rows:return
+    # At most two primary actions; every original attachment is in the list.
+    primary=next((row for row in rows if '图片目录' in row[0]),rows[0])
+    label,path,raw=primary
+    ttk.Button(frame,text=label,command=lambda:(_open_raw_path if raw else lambda a,p:a._open_path(p))(app,Path(path))).grid(row=0,column=0,sticky='w',padx=(0,6))
+    ttk.Button(frame,text='图片格式 / 数据 / 附件…',command=lambda:file_access(frame,app,rows)).grid(row=0,column=1,sticky='w')
+
+
+def result_state(result):
+    if result.metrics.get('outcome')=='empty':return '无符合条件条目'
+    value=result.metrics.get('status','complete')
+    return {'complete':'完成','success':'完成','partial':'部分完成','failed':'失败','cancelled':'已取消','empty':'无符合条件条目'}.get(value,value)
+
+
 class LegacyGraphPanel(tk.Frame):
     """Run any registered graph from verified upstream data or a separate file."""
 
@@ -165,6 +219,8 @@ class LegacyGraphPanel(tk.Frame):
         self.module_var = tk.StringVar(master=app)
         self.description_var = tk.StringVar(master=app)
         self.status_var = tk.StringVar(master=app, value="选择图形模块并填写输入。")
+        self.result_owner_var=tk.StringVar(master=app,value='尚无本次任务；历史结果请从最近任务打开。')
+        self._task_folder=None
         self.source_vars = {
             "protein_dir": tk.StringVar(master=app, value=app.preprocess_dir_var.get()),
             "acetyl_dir": tk.StringVar(master=app, value=app.acetyl_preprocess_dir_var.get()),
@@ -193,7 +249,7 @@ class LegacyGraphPanel(tk.Frame):
         raise PipelineError("图形计算模块尚未安装。")
 
     def _build(self) -> None:
-        self.grid_columnconfigure(0, minsize=455)
+        self.grid_columnconfigure(0, minsize=355)
         self.grid_columnconfigure(1, weight=1)
         self.grid_rowconfigure(0, weight=1)
 
@@ -210,6 +266,8 @@ class LegacyGraphPanel(tk.Frame):
         form_id = canvas.create_window((0, 0), window=form, anchor="nw")
         form.bind("<Configure>", lambda _event: canvas.configure(scrollregion=canvas.bbox("all")))
         canvas.bind("<Configure>", lambda event: canvas.itemconfigure(form_id, width=event.width))
+        self.form_canvas=canvas
+        bind_form_wheel(canvas)
         form.grid_columnconfigure(0, weight=1)
 
         module_box = ttk.LabelFrame(form, text="1  选择图形模块", padding=12)
@@ -231,13 +289,15 @@ class LegacyGraphPanel(tk.Frame):
             justify="left", foreground="#63758d",
         ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(9, 0))
 
-        source_box = ttk.LabelFrame(form, text="2  输入数据", padding=12)
+        source_box = ttk.LabelFrame(form, text="2  输入来源与数据", padding=12)
         source_box.grid(row=1, column=0, sticky="ew", pady=(12, 0))
         source_box.grid_columnconfigure(0, weight=1)
         self.source_rows: dict[str, ttk.Frame] = {}
+        self.source_kind_var=tk.StringVar(self)
+        ttk.Label(source_box,textvariable=self.source_kind_var,wraplength=330,foreground='#185aa5').grid(row=0,column=0,sticky='ew')
         for index, key in enumerate(SOURCE_LABELS):
             row = ttk.Frame(source_box)
-            row.grid(row=index, column=0, sticky="ew", pady=(0, 8))
+            row.grid(row=index+1, column=0, sticky="ew", pady=(0, 8))
             row.grid_columnconfigure(0, weight=1)
             ttk.Label(row, text=SOURCE_LABELS[key]).grid(
                 row=0, column=0, columnspan=3, sticky="w", pady=(0, 4)
@@ -262,20 +322,18 @@ class LegacyGraphPanel(tk.Frame):
                     row, text="使用本次结果",
                     command=lambda field=key: self._use_current(field),
                 ).grid(row=1, column=2, padx=(6, 0))
-            if key in ("protein_dir", "acetyl_dir"):
-                ttk.Button(row, text="导入文件…", command=lambda field=key: self._choose_source(field, file=True)).grid(row=2, column=0, sticky="w", pady=(5, 0))
             self.source_rows[key] = row
         ttk.Label(
-            source_box, text="只读取输入；每次出图会在 runs 中新建结果目录。",
+            source_box, text="只读取输入；本次结果保存到顶部所选位置的新任务目录。",
             wraplength=410, foreground="#63758d",
-        ).grid(row=len(SOURCE_LABELS), column=0, sticky="w")
+        ).grid(row=len(SOURCE_LABELS)+1, column=0, sticky="w")
 
         self.settings_box = ttk.LabelFrame(form, text="3  图形参数", padding=12)
         self.settings_box.grid(row=2, column=0, sticky="ew", pady=(12, 0))
         self.settings_box.grid_columnconfigure(1, weight=1)
 
-        actions = ttk.Frame(form)
-        actions.grid(row=3, column=0, sticky="ew", pady=(15, 0))
+        actions = ttk.Frame(left)
+        actions.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(12, 8))
         self.run_button = ttk.Button(
             actions, text="生成图形", style="Run.TButton", command=self._start,
             state="disabled",
@@ -292,10 +350,12 @@ class LegacyGraphPanel(tk.Frame):
         right.grid(row=0, column=1, sticky="nsew")
         right.grid_columnconfigure(0, weight=1)
         right.grid_rowconfigure(1, weight=1)
+        header=ttk.Frame(right);header.grid(row=0,column=0,sticky='ew')
+        ttk.Label(header,textvariable=self.result_owner_var,wraplength=550,foreground='#63758d').grid(row=0,column=0,sticky='ew')
         ttk.Label(
-            right, textvariable=self.status_var, wraplength=550,
+            header, textvariable=self.status_var, wraplength=550,
             foreground="#172b49",
-        ).grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        ).grid(row=1, column=0, sticky="ew", pady=(0, 8))
         self.preview = ZoomImagePreview(
             right, initial_text="生成后在此预览 PNG；PDF 和数据文件可从下方打开。",
         )
@@ -303,7 +363,7 @@ class LegacyGraphPanel(tk.Frame):
         self.file_actions = ttk.Frame(right)
         self.file_actions.grid(row=2, column=0, sticky="ew", pady=(9, 0))
         self.log_text = scrolledtext.ScrolledText(
-            right, height=8, wrap="word", font=("Consolas", 9),
+            right, height=3, wrap="word", font=("Consolas", 9),
             background="white", foreground="#172b49", state="disabled",
         )
         self.log_text.grid(row=3, column=0, sticky="ew", pady=(12, 0))
@@ -375,6 +435,7 @@ class LegacyGraphPanel(tk.Frame):
         self._remember_settings()
         self.active_key = spec.key
         self.description_var.set(spec.description)
+        self.source_kind_var.set('输入来源：'+{'protein+acetyl':'用户选择的两份结果目录（直接读取所需 Excel）','enrichment':'已有富集结果表 / 文件夹','external_pair':'两份自定义文件','external':'自定义文件'}.get(spec.source_kind,'本软件分析结果'))
         self._show_source_fields(SOURCE_FIELDS[spec.source_kind])
         self._render_parameters(spec)
         self.run_button.configure(state="normal" if not self.app.running else "disabled")
@@ -410,7 +471,7 @@ class LegacyGraphPanel(tk.Frame):
                 master=self.app, value=saved.get(parameter.key, str(parameter.default))
             )
             self.parameter_vars[parameter.key] = variable
-            if parameter.key in KEYS: continue
+            if parameter.key in KEYS or parameter.key in ("matrix_source","matrix_import"): continue
             index=visible_row; visible_row+=1
             ttk.Label(self.settings_box, text=parameter.label).grid(
                 row=index, column=0, sticky="w", padx=(0, 8), pady=5
@@ -537,7 +598,12 @@ class LegacyGraphPanel(tk.Frame):
         self._run_project = _project_snapshot(self.app)
         self._run_spec = spec
         self._run_settings = settings.copy()
+        self.result = None
+        self._task_folder=None
+        self.result_owner_var.set(f'本次任务：{spec.label} · 项目：{self._run_project or "当前项目"}（正在创建）')
         self.result_entry = None
+        self.preview.clear('本次正在运行；尚未生成本次图片。历史结果仍保存在最近任务中。')
+        result_actions(self.file_actions,self.app,[])
         self.app.running = True
         self.app.cancel_event = threading.Event()
         self.running_key = spec.key
@@ -546,7 +612,7 @@ class LegacyGraphPanel(tk.Frame):
         self.run_button.configure(state="disabled")
         self.cancel_button.configure(state="normal")
         self.progress.start(12)
-        self.status_var.set(f"正在运行 {spec.label}；结果将保存到 {RUNS_DIR} 下的新目录。")
+        self.status_var.set(f"本次正在运行：{spec.label}；项目：{self._run_project or '当前项目'}。")
         self._set_log(f"正在运行：{spec.label}\n")
         threading.Thread(
             target=self._worker,
@@ -561,9 +627,15 @@ class LegacyGraphPanel(tk.Frame):
         cancel_event: threading.Event,
     ) -> None:
         try:
+            from app.output_paths import _ACTIVE_TASK
+            task=_ACTIVE_TASK.get()
+            if task is not None:self.events.put(('task',task.folder))
             result = self.runner(key, source, settings, cancel_event=cancel_event)
         except Exception as exc:
             note_output_error(exc)
+            from app.output_paths import _ACTIVE_TASK
+            task=_ACTIVE_TASK.get()
+            if task is not None:exc.workbench_folder=task.folder
             self.events.put(("error", exc))
         else:
             self.events.put(("complete", result))
@@ -580,6 +652,10 @@ class LegacyGraphPanel(tk.Frame):
             if self.running_key:
                 self._schedule_poll()
             return
+        if kind=='task':
+            self._task_folder=Path(payload)
+            self.result_owner_var.set('本次结果任务：'+self._task_folder.name+' · 项目：'+str(self._run_project or '当前项目'))
+            self._schedule_poll();return
         finished_key = self.running_key
         self.running_key = ""
         self.app.running = False
@@ -596,15 +672,24 @@ class LegacyGraphPanel(tk.Frame):
             self._show_result(payload, finished_key)
         else:
             error = payload
-            self.status_var.set(f"运行失败：{error}")
+            state='已取消' if self.app.cancel_event.is_set() else '失败'
+            self.status_var.set(f"本次{state} · {self._run_spec.label if self._run_spec else finished_key}：{error}；尚无可展示的本次图片。")
             log = error.log if isinstance(error, PipelineError) else ""
             self._set_log(log or str(error))
+            self.preview.clear(f'本次{state}；没有已确认的本次图片。\n'+str(error))
+            folder=getattr(error,'workbench_folder',None)
+            actions=[]
+            if folder is not None:
+                actions=[('打开本次已有结果',Path(folder),True)]
+                actions.extend((p.name,p,True) for p in Path(folder).rglob('*') if p.is_file())
+            result_actions(self.file_actions,self.app,actions)
         _release_project(self.app)
         if self.app.close_after_cancel:
             self.app.destroy()
 
     def _show_result(self, result: RunResult, module_key: str) -> None:
         self.result = result
+        if self._task_folder is None:self.result_owner_var.set('本次结果：'+str(result.run_dir))
         spec = self._run_spec or next((item for item in self.modules.values() if item.key == module_key), None)
         title = spec.label if spec is not None else module_key
         dataset = _result_dataset(result, source_kind=spec.source_kind if spec else "",
@@ -614,31 +699,18 @@ class LegacyGraphPanel(tk.Frame):
         self.result_entry = _save_result_entry(
             self.app, "record_result", result, dataset=dataset, title=title,
             label=f"{dataset} · {title}", task_key=str(result.run_dir), project=self._run_project,
+            status=result.metrics.get('status','complete'),
         )
         if module_key == "site_count":
             self.app.site_dir_var.set(str(result.run_dir))
             self.source_vars["site_dir"].set(str(result.run_dir))
-        self.status_var.set(f"完成：{result.run_dir.name}")
+        self.status_var.set(f"本次{result_state(result)} · {title}：{result.run_dir.name}"+('；'+result.metrics.get('reason',result.metrics.get('empty_reason','')) if result.metrics.get('outcome')=='empty' or result.metrics.get('status')=='empty' else ''))
         self._set_log(result.log + f"\n结果目录：{result.run_dir}\n")
-        for child in self.file_actions.winfo_children():
-            child.destroy()
-        ttk.Button(
-            self.file_actions, text="打开图片目录",
-            command=lambda path=_image_folder(self.result_entry, result.run_dir): self.app._open_path(path),
-        ).pack(side="left", padx=(0, 6), pady=3)
-        ttk.Button(
-            self.file_actions, text="打开原始技术结果",
-            command=lambda path=result.run_dir: _open_raw_path(self.app, path),
-        ).pack(side="left", padx=(0, 6), pady=3)
-        for label, path in result.files.items():
-            ttk.Button(
-                self.file_actions, text=label,
-                command=lambda output=path: self.app._open_path(output),
-            ).pack(side="left", padx=(0, 6), pady=3)
+        result_actions(self.file_actions,self.app,[('打开图片目录',_image_folder(self.result_entry,result.run_dir),False),('打开原始技术结果',result.run_dir,True),*((label,path,False) for label,path in result.files.items())])
         png = next((path for path in result.files.values()
                     if path.suffix.lower() == ".png"), None)
         if png is None:
-            self.preview.clear("已生成结果，请在下方打开文件。")
+            self.preview.clear(f"本次{result_state(result)}；没有本次图片。请打开数据 / 附件查看记录。")
             return
         try:
             self.preview.set_image(png)
@@ -682,6 +754,7 @@ class GraphPanel(tk.Frame):
         "complete": "完成", "completed": "完成", "failed": "失败",
         "error": "失败", "cancelled": "已取消", "canceled": "已取消",
         "skipped": "未运行", "partial": "部分完成",
+        "empty": "无符合条件条目",
     }
 
     def __init__(
@@ -699,6 +772,9 @@ class GraphPanel(tk.Frame):
         self._batch_dataset = "其他"
         self._batch_chart_labels: dict[str, str] = {}
         self._chart_settings: dict[tuple[str, str], dict[str, str]] = {}
+        self._chart_sources = {}
+        self._volcano_modes = {}
+        self._updating_source = False
         self._dataset_selections: dict[str, tuple[str, ...]] = {}
         self._editing_dataset = ""
         self._editing_chart = ""
@@ -730,7 +806,14 @@ class GraphPanel(tk.Frame):
         self.dataset_var = tk.StringVar(master=self)
         self.dataset_description_var = tk.StringVar(master=self)
         self.source_label_var = tk.StringVar(master=self)
+        self.matrix_source_var = tk.StringVar(master=self, value='本软件分析结果')
+        for dataset in ('protein','acetyl'):
+            self.source_vars[dataset+'_matrix_file'] = tk.StringVar(master=self)
+            self.source_vars[dataset+'_volcano_file'] = tk.StringVar(master=self)
+        self.current_source_var=tk.StringVar(self)
+        self.current_source_var.trace_add('write',self._current_input_changed)
         self.batch_status_var = tk.StringVar(master=self, value="选择数据类型和结果目录，再勾选需要的图形。")
+        self.batch_owner_var=tk.StringVar(self,value='尚无本次任务；输入提示不会改变已显示结果的任务归属。')
         self.parameter_description_var = tk.StringVar(master=self)
         self.datasets: dict[str, object] = {}
         self.charts: dict[str, object] = {}
@@ -793,11 +876,11 @@ class GraphPanel(tk.Frame):
         from app.graphs import catalog
         spec = next(spec for spec in catalog() if spec.key == legacy_key)
         dataset = self.datasets[self.dataset_var.get()]
-        return graph_help(spec, settings, source_dir=self.source_vars[dataset.source_field].get())
+        return graph_help(spec, settings, source_dir=self._chart_source(chart_key))
 
     def _build_workbench(self) -> None:
         body = self.batch_frame
-        body.columnconfigure(0, minsize=420)
+        body.columnconfigure(0, minsize=365)
         body.columnconfigure(1, weight=1)
         body.rowconfigure(0, weight=1)
         left = ttk.Frame(body)
@@ -814,8 +897,10 @@ class GraphPanel(tk.Frame):
         form_id = canvas.create_window((0, 0), window=form, anchor="nw")
         form.bind("<Configure>", lambda _event: canvas.configure(scrollregion=canvas.bbox("all")))
         canvas.bind("<Configure>", lambda event: canvas.itemconfigure(form_id, width=event.width))
+        self.form_canvas=canvas
+        bind_form_wheel(canvas)
 
-        data_box = ttk.LabelFrame(form, text="1  选择数据", padding=12)
+        data_box = ttk.LabelFrame(form, text="1  当前编辑图的输入来源", padding=12)
         data_box.grid(row=0, column=0, sticky="ew")
         data_box.columnconfigure(0, weight=1)
         self.dataset_combo = ttk.Combobox(data_box, textvariable=self.dataset_var, state="readonly")
@@ -823,18 +908,36 @@ class GraphPanel(tk.Frame):
         self.dataset_combo.bind("<<ComboboxSelected>>", self._dataset_changed)
         ttk.Label(data_box, textvariable=self.dataset_description_var, wraplength=370,
                   foreground="#63758d").grid(row=1, column=0, columnspan=3, sticky="ew", pady=(7, 9))
-        ttk.Label(data_box, textvariable=self.source_label_var).grid(
-            row=2, column=0, columnspan=3, sticky="w", pady=(0, 5))
-        self.dataset_source_entry = ttk.Entry(data_box)
+        ttk.Label(data_box,text='输入来源（仅当前编辑图）',foreground='#185aa5').grid(row=2,column=0,columnspan=3,sticky='w')
+        self.dataset_source_entry = ttk.Entry(data_box,textvariable=self.current_source_var)
         self.dataset_source_entry.grid(row=3, column=0, columnspan=3, sticky="ew")
         self.choose_dataset_button = ttk.Button(data_box, text="选择结果目录…", command=self._choose_dataset_source)
         self.choose_dataset_button.grid(row=4, column=0, sticky="w", pady=(7, 0))
         self.current_dataset_button = ttk.Button(data_box, text="使用本次结果", command=self._use_dataset_current)
         self.current_dataset_button.grid(row=4, column=2, sticky="e", pady=(7, 0))
         self.custom_volcano_button = ttk.Button(data_box, text="导入火山图文件…", command=self._choose_volcano_file)
-        self.custom_volcano_button.grid(row=4, column=1, padx=5, pady=(7, 0))
-        ttk.Button(data_box, text="运行前检查与兼容性…", command=self._preflight_selected).grid(row=5, column=0, columnspan=3, sticky="w", pady=(7, 0))
+        self.custom_volcano_button.grid(row=6, column=0, columnspan=3,sticky='w', pady=(7, 0))
+        ttk.Button(data_box, text="检查本次勾选图的实际输入…", command=self._preflight_selected).grid(row=10, column=0, columnspan=3, sticky="w", pady=(7, 0))
 
+        self.matrix_source_combo = ttk.Combobox(data_box,textvariable=self.matrix_source_var,
+            values=('本软件分析结果','自定义文件'),state='readonly')
+        self.matrix_source_combo.grid(row=3,column=0,columnspan=3,sticky='ew',pady=(5,0))
+        self.matrix_source_combo.bind('<<ComboboxSelected>>',self._matrix_source_changed)
+        self.dataset_source_entry.grid(row=5,column=0,columnspan=3,sticky='ew',pady=(4,0))
+        self.choose_dataset_button.grid(row=6,column=0,sticky='w',pady=(7,0))
+        self.current_dataset_button.grid(row=6,column=2,sticky='e',pady=(7,0))
+        # The file/dir name always follows the source choice.
+        for widget in data_box.grid_slaves(row=4):
+            if isinstance(widget,ttk.Label):widget.grid_remove()
+        ttk.Label(data_box,textvariable=self.source_label_var,wraplength=340).grid(row=4,column=0,columnspan=3,sticky='ew',pady=(5,0))
+        self.matrix_import_button = ttk.Button(data_box,text='应用到勾选图形：矩阵文件与导入规则…',command=self._edit_matrix_input)
+        self.matrix_import_button.grid(row=8,column=0,columnspan=3,sticky='ew',pady=(7,0))
+        self.matrix_hint_var=tk.StringVar(self)
+        ttk.Label(data_box,textvariable=self.matrix_hint_var,wraplength=340,foreground='#63758d').grid(row=9,column=0,columnspan=3,sticky='ew')
+        self.input_summary_var=tk.StringVar(self)
+        summary=ttk.LabelFrame(form,text='实际输入摘要 · 勾选项才运行',padding=8)
+        summary.grid(row=3,column=0,sticky='ew',pady=(8,0))
+        ttk.Label(summary,textvariable=self.input_summary_var,wraplength=340,justify='left').pack(fill='x')
         self.charts_box = ttk.LabelFrame(form, text="2  勾选图形", padding=12)
         self.charts_box.grid(row=1, column=0, sticky="ew", pady=(10, 0))
         self.charts_box.columnconfigure(0, weight=1)
@@ -856,8 +959,10 @@ class GraphPanel(tk.Frame):
         right.grid(row=0, column=1, sticky="nsew", pady=(10, 0))
         right.columnconfigure(0, weight=1)
         right.rowconfigure(2, weight=1)
-        ttk.Label(right, textvariable=self.batch_status_var, wraplength=580,
-                  foreground="#172b49").grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        header=ttk.Frame(right);header.grid(row=0,column=0,sticky='ew')
+        ttk.Label(header,textvariable=self.batch_owner_var,wraplength=550,foreground='#63758d').grid(row=0,column=0,sticky='ew')
+        ttk.Label(header, textvariable=self.batch_status_var, wraplength=550,
+                  foreground="#172b49").grid(row=1, column=0, sticky="ew", pady=(0, 8))
         self.results_table = ttk.Treeview(right, columns=("chart", "status"), show="headings", height=5,
                                           selectmode="browse")
         self.results_table.heading("chart", text="图形")
@@ -870,7 +975,7 @@ class GraphPanel(tk.Frame):
         self.batch_preview.grid(row=2, column=0, sticky="nsew")
         self.batch_file_actions = ttk.Frame(right)
         self.batch_file_actions.grid(row=3, column=0, sticky="ew", pady=(8, 0))
-        self.batch_log = scrolledtext.ScrolledText(right, height=6, wrap="word", font=("Consolas", 9),
+        self.batch_log = scrolledtext.ScrolledText(right, height=3, wrap="word", font=("Consolas", 9),
                                                   background="white", foreground="#172b49", state="disabled")
         self.batch_log.grid(row=4, column=0, sticky="ew", pady=(9, 0))
 
@@ -913,13 +1018,25 @@ class GraphPanel(tk.Frame):
             raise KeyError("选择了该数据类型尚不支持的图形。")
         self._remember_chart_settings()
         self._remember_selection()
+        self._refresh_input_summary()
         self._editing_dataset = ""
         if choices:
             self._dataset_selections[dataset_key] = choices
         self.dataset_var.set(spec.label)
         self._dataset_changed()
         if source_dir is not None:
+            targets=choices or (self._editing_chart,)
+            for key in self.charts:
+                if key not in targets:
+                    mode=self._chart_mode(key)
+                    self._chart_sources.setdefault((spec.key,key,mode),self._chart_source(key))
             self.source_vars[spec.source_field].set(str(source_dir))
+            for key in targets:
+                mode=self._chart_mode(key)
+                if key=='volcano' and Path(source_dir).suffix.lower() in {'.xlsx','.csv','.tsv','.txt'}:
+                    mode='自定义火山图';self._volcano_modes[spec.key]=mode
+                self._chart_sources[(spec.key,key,mode)]=str(source_dir)
+            self._update_matrix_source()
         self.notebook.select(self.batch_frame)
         return True
 
@@ -939,12 +1056,18 @@ class GraphPanel(tk.Frame):
                         for field, value in (source_values or {}).items():
                             if field not in self.source_vars:
                                 raise KeyError(f"未知图形输入字段：{field}")
-                            self.source_vars[field].set(value)
+                            if field==dataset.source_field:
+                                mode=(parameter_values or {}).get('matrix_source',self._chart_mode(chart.key))
+                                if chart.key=='volcano' and Path(value).suffix.lower() in {'.xlsx','.csv','.tsv','.txt'}:
+                                    mode='自定义火山图';self._volcano_modes[dataset.key]=mode
+                                self._chart_sources[(dataset.key,chart.key,mode)]=value
+                            else:self.source_vars[field].set(value)
                         for name, value in (parameter_values or {}).items():
                             if name not in self._parameter_vars:
                                 raise KeyError(f"未知图形参数：{name}")
                             self._parameter_vars[name].set(value)
                         self._remember_chart_settings()
+                        self._update_matrix_source()
                         return True
             self.notebook.select(self.legacy)
         return self.legacy.select_module(key, source_values=source_values, parameter_values=parameter_values)
@@ -964,14 +1087,13 @@ class GraphPanel(tk.Frame):
             return
         self._remember_chart_settings()
         self._remember_selection()
+        self._refresh_input_summary()
         dataset = self.datasets.get(self.dataset_var.get())
         if dataset is None:
             return
         self._editing_dataset = dataset.key
         self._editing_chart = ""
         self.dataset_description_var.set(dataset.description)
-        self.source_label_var.set(f"{dataset.label}前处理结果目录 / 自定义火山图文件" if dataset.key in ("protein", "acetyl") else f"{dataset.label}结果目录")
-        self.dataset_source_entry.configure(textvariable=self.source_vars[dataset.source_field])
         self.charts = {chart.key: chart for chart in self.workflow.chart_catalog(dataset.key)}
         for child in self.charts_box.winfo_children():
             child.destroy()
@@ -989,13 +1111,14 @@ class GraphPanel(tk.Frame):
             status = tk.StringVar(master=self)
             self.chart_status_vars[chart.key] = status
             ttk.Label(self.charts_box, textvariable=status, foreground="#63758d").grid(row=row, column=1, padx=4)
-            edit = ttk.Button(self.charts_box, text="参数…", command=lambda key=chart.key: self._edit_chart(key))
+            edit = ttk.Button(self.charts_box, text="编辑本图…", command=lambda key=chart.key: self._edit_chart(key,select=False))
             edit.grid(row=row, column=2, sticky="e", pady=4)
             question = help_button(self.charts_box, lambda key=chart.key: self._chart_help_document(key))
             question.grid(row=row, column=3, sticky="e", padx=(5, 0))
             self.chart_help_buttons[chart.key] = question
             self.chart_controls.extend((check, edit))
         self._edit_chart(next((key for key in self.charts if key in selected), ""), select=False)
+        self._update_matrix_source()
         self.batch_run_button.configure(state="normal" if self.charts else "disabled")
         if not self.charts:
             ttk.Label(self.charts_box, text="该数据类型尚未接入图形。", foreground="#63758d").grid(row=0, column=0)
@@ -1006,12 +1129,14 @@ class GraphPanel(tk.Frame):
         elif chart_key == self._editing_chart:
             self._edit_chart(next((key for key, var in self.chart_vars.items() if var.get()), ""), select=False)
         self._remember_selection()
+        self._update_matrix_source()
 
     def _remember_chart_settings(self) -> None:
         if self._editing_dataset and self._editing_chart:
             self._chart_settings[(self._editing_dataset, self._editing_chart)] = {
                 name: variable.get() for name, variable in self._parameter_vars.items()
             }
+        self._refresh_input_summary()
 
     def _edit_chart(self, chart_key: str, *, select: bool = True) -> None:
         if self.running_dataset:
@@ -1019,6 +1144,7 @@ class GraphPanel(tk.Frame):
         self._remember_chart_settings()
         self._editing_chart = chart_key
         self._parameter_vars = {}
+        self._parameter_widgets={}
         for child in self.chart_settings_box.winfo_children():
             child.destroy()
         chart = self.charts.get(chart_key)
@@ -1026,11 +1152,14 @@ class GraphPanel(tk.Frame):
             self.chart_settings_box.configure(text="3  图形参数")
             ttk.Label(self.chart_settings_box, text="勾选图形后，点击「参数」编辑。", foreground="#63758d").grid(
                 row=0, column=0, columnspan=2, sticky="w")
+            self.source_label_var.set('请先点击某张图的“编辑本图”，再选择其输入来源。')
+            for widget in (self.dataset_source_entry,self.matrix_source_combo,self.choose_dataset_button,self.current_dataset_button):widget.configure(state='disabled')
+            self._refresh_input_summary()
             return
         if select:
             self.chart_vars[chart_key].set(True)
-        self.chart_settings_box.configure(text=f"3  图形参数 · {chart.label}")
-        ttk.Label(self.chart_settings_box, text=chart.description, wraplength=370,
+        self.chart_settings_box.configure(text=f"3  当前编辑 · {chart.label}（勾选才运行）")
+        ttk.Label(self.chart_settings_box, textvariable=self.parameter_description_var, wraplength=330,
                   foreground="#63758d").grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 8))
         saved = self._chart_settings.get((self.dataset_key, chart_key), {})
         parameters = tuple(self.workflow.chart_parameters(self.dataset_key, chart_key))
@@ -1040,20 +1169,27 @@ class GraphPanel(tk.Frame):
         for row, parameter in enumerate(parameters, start=1):
             variable = tk.StringVar(master=self, value=saved.get(parameter.key, str(parameter.default)))
             self._parameter_vars[parameter.key] = variable
-            if parameter.key in KEYS: continue
+            if parameter.key in KEYS or parameter.key in ("matrix_source","matrix_import"): continue
             row=visible_row; visible_row+=1
-            ttk.Label(self.chart_settings_box, text=parameter.label).grid(row=row, column=0, sticky="w", padx=(0, 8), pady=4)
+            heading=ttk.Label(self.chart_settings_box, text=parameter.label,wraplength=155)
+            heading.grid(row=row, column=0, sticky="w", padx=(0, 8), pady=4)
             if parameter.choices:
                 widget = ttk.Combobox(self.chart_settings_box, textvariable=variable, values=parameter.choices, state="readonly")
             else:
-                widget = ttk.Entry(self.chart_settings_box, textvariable=variable)
+                widget = ttk.Entry(self.chart_settings_box, textvariable=variable,width=14)
             widget.grid(row=row, column=1, sticky="ew", pady=4)
+            self._parameter_widgets[parameter.key]=(heading,widget)
+            variable.trace_add('write',lambda *_:self._refresh_input_summary())
         if parameters:
             style_button(self.chart_settings_box,self._parameter_vars,row=visible_row)
             ttk.Button(self.chart_settings_box,text="样式应用到勾选图形",command=self._apply_dataset_style).grid(row=visible_row+1,column=0,columnspan=2,sticky="ew")
+            if 'matrix_import' in self._parameter_vars:
+                ttk.Button(self.chart_settings_box,text='仅本图：选表 / 选列 / 分组与预览…',command=lambda:self._edit_matrix_input(current_only=True)).grid(row=visible_row+2,column=0,columnspan=2,sticky='ew',pady=5)
         if not parameters:
             ttk.Label(self.chart_settings_box, text="此图形使用内置参数。", foreground="#63758d").grid(row=1, column=0, columnspan=2)
         self._remember_selection()
+        self.matrix_source_var.set(self._chart_mode(chart_key))
+        self._update_matrix_source()
 
     def _apply_dataset_style(self):
         from app.paper_style import KEYS
@@ -1061,41 +1197,153 @@ class GraphPanel(tk.Frame):
         shared={key:var.get() for key,var in self._parameter_vars.items() if key in KEYS or key in ("font_size","dpi")}
         for key,var in self.chart_vars.items():
             if var.get(): self._chart_settings.setdefault((self.dataset_key,key),{}).update(shared)
-        self.status_var.set("字体、线宽和DPI已应用到勾选图形，各图尺寸与分析参数分别保留。")
+        self.batch_status_var.set("字体、线宽和DPI已应用到勾选图形，各图尺寸与分析参数分别保留。")
+
+    def _chart_mode(self, key):
+        if key=='volcano':
+            default=self.source_vars[self.datasets[self.dataset_var.get()].source_field].get()
+            return self._volcano_modes.get(self.dataset_key,'自定义火山图' if Path(default).suffix.lower() in {'.xlsx','.csv','.tsv','.txt'} else '本软件分析结果')
+        values=self._parameter_vars if key==self._editing_chart else {}
+        return values['matrix_source'].get() if 'matrix_source' in values else self._chart_settings.get((self.dataset_key,key),{}).get('matrix_source','本软件分析结果')
+
+    def _chart_source(self, key, mode=None):
+        spec=self.datasets[self.dataset_var.get()];mode=mode or self._chart_mode(key)
+        binding=(spec.key,key,mode)
+        if binding in self._chart_sources:return self._chart_sources[binding]
+        field=spec.key+'_matrix_file' if mode=='自定义文件' else spec.key+'_volcano_file' if mode=='自定义火山图' else spec.source_field
+        value=self.source_vars[field].get()
+        if mode=='自定义火山图' and not value:value=self.source_vars[spec.source_field].get()
+        return value
+
+    def _current_input_changed(self,*_):
+        if self._updating_source or not self._editing_chart:return
+        self._chart_sources[(self.dataset_key,self._editing_chart,self._chart_mode(self._editing_chart))]=self.current_source_var.get()
+        self._refresh_input_summary()
+
+    def _selected_matrix_source(self, spec):
+        return self._chart_source(self._editing_chart) if self._editing_chart else self.source_vars[spec.source_field].get()
+
+    def _selected_matrix_settings(self, dataset, keys):
+        self._remember_chart_settings()
+        return {key:dict(self._chart_settings.get((dataset,key),{})) for key in keys}
+
+    def _refresh_input_summary(self):
+        if not hasattr(self,'input_summary_var'):return
+        if not self._editing_chart:
+            self.input_summary_var.set('当前未编辑图形；本次未勾选图形。点击“编辑本图”配置，勾选后才运行。');return
+        from app.matrix_input import options
+        selected=[key for key,var in self.chart_vars.items() if var.get()]
+        lines=['当前编辑：'+self.charts[self._editing_chart].label,'本次勾选：'+('、'.join(self.charts[k].label for k in selected) or '无')]
+        for key in dict.fromkeys([self._editing_chart,*selected]):
+            values={k:v.get() for k,v in self._parameter_vars.items()} if key==self._editing_chart else self._chart_settings.get((self.dataset_key,key),{})
+            mode=self._chart_mode(key);path=self._chart_source(key)
+            inherited=(self.dataset_key,key,mode) not in self._chart_sources
+            lines.append('\n'+self.charts[key].label+' · '+mode+('（继承旧配置默认来源）' if inherited else '（本图独立输入）')+'\n'+(path or '尚未选择文件 / 目录'))
+            if mode=='自定义文件':
+                try:
+                    rules=options(values.get('matrix_import'))
+                    lines.append('工作表：'+str(rules.get('sheet') or '未选择')+'；尺度：'+str(rules.get('scale') or '未声明'))
+                    lines.append('分组：'+str(rules.get('case_group','?'))+' / '+str(rules.get('control_group','?'))+'；样本顺序：'+'、'.join(str(s.get('sample','?'))+'='+str(s.get('group','?')) for s in sorted(rules.get('samples',[]),key=lambda s:int(s.get('order',0)))))
+                    if key.startswith('heatmap'):
+                        lines.append(str(rules.get('fc_scale','FC'))+'列：'+str(rules.get('fc_column','未选择'))+'；P列：'+str(rules.get('p_column','未选择'))+'；方向：'+str(rules.get('comparison','未声明')))
+                        lines.append('FC≥'+str(rules.get('up_fc',1.5))+' / ≤'+str(rules.get('down_fc',.667))+'；P<'+str(rules.get('p_threshold',.05))+'；各方向Top '+str(values.get('top_n','原默认')))
+                except Exception as exc:lines.append('导入设置待修正：'+str(exc))
+            elif mode=='自定义火山图':
+                lines.append('工作表：'+str(values.get('input_sheet','自动 / 待选择'))+'；FC列：'+str(values.get('fc_column',''))+'；P列：'+str(values.get('p_column',''))+'；比较方向：'+str(values.get('comparison','')))
+        self.input_summary_var.set('\n'.join(lines))
+
+    def _update_matrix_source(self):
+        spec=self.datasets.get(self.dataset_var.get())
+        if spec is None or not self._editing_chart:return
+        mode=self._chart_mode(self._editing_chart);custom=mode=='自定义文件';volcano=mode=='自定义火山图'
+        for widget in (self.dataset_source_entry,self.choose_dataset_button,self.current_dataset_button):widget.configure(state='normal')
+        self.matrix_source_combo.configure(state='readonly')
+        self.parameter_description_var.set('自定义矩阵只按本图导入规则读取；尺度、分组和适用的热图FC/P见实际输入摘要及帮助。' if custom else '直接读取自定义FC/P表；不要求预处理目录或完成记录。' if volcano else self.charts[self._editing_chart].description)
+        self.matrix_source_combo.configure(values=('本软件分析结果','自定义火山图') if self._editing_chart=='volcano' else ('本软件分析结果','自定义文件'))
+        if spec.key not in ('protein','acetyl'):self.matrix_source_combo.configure(values=('本软件分析结果',))
+        self.matrix_source_var.set(mode)
+        self._updating_source=True
+        try:self.current_source_var.set(self._chart_source(self._editing_chart))
+        finally:self._updating_source=False
+        self.source_label_var.set(self.charts[self._editing_chart].label+' · '+('自定义矩阵文件（XLSX / CSV / TSV）' if custom else '自定义火山图文件（FC/P 表）' if volcano else spec.label+'本软件分析结果目录'))
+        self.choose_dataset_button.configure(text='选择本图文件…' if custom or volcano else '选择本图结果目录…')
+        self.custom_volcano_button.grid_remove()
+        if self._editing_chart=='volcano':
+            from app.graph_custom_volcano import CUSTOM_KEYS
+            for key in CUSTOM_KEYS:
+                for widget in self._parameter_widgets.get(key,()):
+                    widget.grid() if volcano else widget.grid_remove()
+        if mode=='本软件分析结果':self.current_dataset_button.grid()
+        else:self.current_dataset_button.grid_remove()
+        matrix_selected=any(key!='volcano' and var.get() for key,var in self.chart_vars.items())
+        self.matrix_import_button.configure(state='normal' if spec.key in ('protein','acetyl') and matrix_selected else 'disabled')
+        self.matrix_hint_var.set('仅改变当前编辑图；其它图的文件、工作表、映射和尺度保持各自设置。批量替换请用“应用到勾选图形”。'+('自定义矩阵须选择文件并配置导入规则；不要求预处理完成记录。' if custom else '自定义火山图按本图FC/P设置读取。' if volcano else '目录模式保留原完成状态、必要文件和完整性校验。'))
+        self._refresh_input_summary()
+
+    def _matrix_source_changed(self, _event=None):
+        mode=self.matrix_source_var.get();self._remember_chart_settings()
+        if self._editing_chart=='volcano':self._volcano_modes[self.dataset_key]=mode
+        elif self._editing_chart:
+            self._chart_settings.setdefault((self.dataset_key,self._editing_chart),{})['matrix_source']=mode
+            if 'matrix_source' in self._parameter_vars:self._parameter_vars['matrix_source'].set(mode)
+        self._update_matrix_source()
+        self.batch_status_var.set('已切换当前编辑图的输入来源；其它图保持原输入。')
+
+    def _apply_matrix_input(self,dataset,targets,path,rule):
+        for key in targets:
+            self._chart_sources[(dataset,key,'自定义文件')]=str(path)
+            self._chart_settings.setdefault((dataset,key),{}).update(matrix_source='自定义文件',matrix_import=json.dumps(rule,ensure_ascii=False))
+        if self.dataset_key==dataset and self._editing_chart in targets:
+            for key,value in (('matrix_source','自定义文件'),('matrix_import',json.dumps(rule,ensure_ascii=False))):
+                if key in self._parameter_vars:self._parameter_vars[key].set(value)
+        self._update_matrix_source()
+        self.batch_status_var.set('已保存输入；作用范围：'+'、'.join(self.charts[k].label for k in targets)+'。实际运行会重新校验。')
+
+    def _edit_matrix_input(self, current_only=False, target_keys=None):
+        from app.matrix_input_ui import MatrixImportDialog
+        from app.matrix_input import KINDS
+        self._remember_chart_settings()
+        selected=[key for key,var in self.chart_vars.items() if key in KINDS and var.get()]
+        if current_only:
+            selected=[self._editing_chart] if self._editing_chart in KINDS else []
+        elif target_keys is None:
+            if not selected:
+                self.batch_status_var.set('请先勾选要批量应用的矩阵图。');return
+            chooser=tk.Toplevel(self.app);chooser.title('应用到勾选图形 · 确认替换范围');chooser.transient(self.app);chooser.grab_set()
+            ttk.Label(chooser,text='仅替换下列明确选中的图：文件、工作表、列映射、尺度、分组及适用的热图FC/P设置。\n各图的绘图参数与统计算法保留。',wraplength=580).pack(padx=14,pady=12)
+            targets={key:tk.BooleanVar(chooser,value=True) for key in selected}
+            for key,var in targets.items():ttk.Checkbutton(chooser,text=self.charts[key].label,variable=var).pack(anchor='w',padx=18,pady=3)
+            def proceed():
+                chosen=[k for k,v in targets.items() if v.get()]
+                if not chosen:return
+                chooser.destroy();self._edit_matrix_input(target_keys=chosen)
+            ttk.Button(chooser,text='确认范围，继续选文件与规则…',command=proceed).pack(padx=14,pady=12)
+            return chooser
+        else:selected=[k for k in target_keys if k in selected]
+        if not selected:return
+        dataset=self.dataset_key;kind=self._editing_chart if self._editing_chart in selected else selected[0]
+        rules=self._chart_settings.get((dataset,kind),{}).get('matrix_import','{}')
+        return MatrixImportDialog(self.app,self._chart_source(kind,'自定义文件'),rules,kind,lambda path,rule:self._apply_matrix_input(dataset,selected,path,rule),kinds=selected,scope='仅本图：'+self.charts[kind].label if current_only else '应用到：'+'、'.join(self.charts[k].label for k in selected))
 
     def _choose_dataset_source(self) -> None:
-        spec = self.datasets.get(self.dataset_var.get())
-        if spec is None:
-            return
-        current = self.source_vars[spec.source_field].get().strip()
-        initial = Path(current) if current and Path(current).is_dir() else Path.home()
-        selected = filedialog.askdirectory(parent=self.app, initialdir=str(initial))
-        if selected:
-            self.source_vars[spec.source_field].set(selected)
+        if not self._editing_chart:return
+        mode=self._chart_mode(self._editing_chart)
+        chosen=filedialog.askopenfilename(parent=self.app,filetypes=(('数据文件','*.xlsx *.csv *.tsv *.txt'),)) if mode!='本软件分析结果' else filedialog.askdirectory(parent=self.app)
+        if chosen:self.current_source_var.set(chosen)
 
     def _choose_volcano_file(self) -> None:
-        spec=self.datasets.get(self.dataset_var.get())
-        if spec is None or spec.key not in ("protein", "acetyl"):
-            messagebox.showinfo("输入范围", "当前自定义FC/P表支持蛋白组与乙酰化组火山图。", parent=self.app)
-            return
-        chosen=filedialog.askopenfilename(parent=self.app, filetypes=(("火山图数据", "*.xlsx *.csv *.tsv *.txt"), ("所有文件", "*.*")))
-        if chosen:
-            self.source_vars[spec.source_field].set(chosen)
-            for key, variable in self.chart_vars.items(): variable.set(key=="volcano")
-            self._edit_chart("volcano")
-            self._remember_selection()
+        self._edit_chart('volcano',select=False)
+        self.matrix_source_var.set('自定义火山图');self._matrix_source_changed()
+        self._choose_dataset_source()
 
     def _use_dataset_current(self) -> None:
-        spec = self.datasets.get(self.dataset_var.get())
-        if spec is None:
-            return
-        field = self.CURRENT_RESULT_FIELDS.get(spec.source_field, "")
-        variable = getattr(self.app, field, None) if field else None
-        current = variable.get().strip() if variable is not None else ""
+        spec=self.datasets.get(self.dataset_var.get())
+        if spec is None:return
+        variable=getattr(self.app,self.CURRENT_RESULT_FIELDS.get(spec.source_field,''),None)
+        current=variable.get().strip() if variable is not None else ''
         if current:
-            self.source_vars[spec.source_field].set(current)
-        else:
-            messagebox.showinfo("当前没有结果", "请先完成对应的数据预处理，或手动选择结果目录。", parent=self.app)
+            self.matrix_source_var.set('本软件分析结果');self._matrix_source_changed();self.current_source_var.set(current)
+        else:messagebox.showinfo('当前没有结果','请先完成对应的数据预处理，或选择本图结果目录。',parent=self.app)
 
     def _preflight_selected(self):
         if self.app.running:
@@ -1107,10 +1355,11 @@ class GraphPanel(tk.Frame):
         dataset = self.datasets.get(self.dataset_var.get())
         if dataset is None:
             return
-        source = self.source_vars[dataset.source_field].get()
-        settings = {key:dict(self._chart_settings.get((dataset.key,key),{})) for key in selected}
+        source = self._selected_matrix_source(dataset)
+        settings = self._selected_matrix_settings(dataset.key,selected)
+        sources={key:self._chart_source(key) for key in selected}
         return ReportWindow(self.app, "绘图运行前检查",
-                            lambda event:check_dataset_graphs(dataset.key,selected,source,settings,event))
+                            lambda event:check_dataset_graphs(dataset.key,selected,source,settings,event,chart_sources=sources))
 
     def _start_batch(self) -> None:
         if self.app.running:
@@ -1120,19 +1369,25 @@ class GraphPanel(tk.Frame):
         if spec is None or not selected:
             messagebox.showerror("缺少图形", "请至少勾选一个图形。", parent=self.app)
             return
-        source = self.source_vars[spec.source_field].get().strip()
-        if not source or not (Path(source).is_dir() or Path(source).is_file()):
-            messagebox.showerror("缺少输入", "请选择有效的前处理结果目录或自定义火山图文件。", parent=self.app)
-            return
-        if Path(source).is_file() and selected != ("volcano",):
-            messagebox.showerror("输入不匹配", "自定义FC/P表请选择火山图；其他图请使用完整前处理结果目录。", parent=self.app)
-            return
         self._remember_chart_settings()
         self._remember_selection()
-        settings = {key: dict(self._chart_settings.get((spec.key, key), {})) for key in selected}
+        settings = self._selected_matrix_settings(spec.key,selected)
+        sources={key:self._chart_source(key).strip() for key in selected}
+        for key,path in sources.items():
+            mode=self._chart_mode(key)
+            valid=Path(path).is_file() if mode!='本软件分析结果' else Path(path).is_dir()
+            if not path or not valid:
+                reason='矩阵文件及本图选表、选列、分组和尺度导入设置' if mode=='自定义文件' else '自定义火山图文件及FC/P设置' if mode=='自定义火山图' else '本图的本软件分析结果目录'
+                self.batch_status_var.set(self.charts[key].label+'：缺少'+reason)
+                messagebox.showerror('缺少输入',self.batch_status_var.get(),parent=self.app);return
+            if mode=='自定义文件' and settings[key].get('matrix_import','').strip() in ('','{}'):
+                self.batch_status_var.set(self.charts[key].label+'：请配置本图矩阵文件的选表、列映射、尺度和样本分组。')
+                messagebox.showerror('缺少矩阵导入设置',self.batch_status_var.get(),parent=self.app);return
+        source=sources[selected[0]]
         self.batch_result = None
         self.batch_entry = None
         self._batch_project = _project_snapshot(self.app)
+        self.batch_owner_var.set(f'本次任务：{spec.label}批量绘图 · 项目：{self._batch_project or "当前项目"}（正在创建）')
         self._batch_dataset = _result_dataset(source_kind=spec.key)
         self._batch_chart_labels = {key: self.charts[key].label for key in selected}
         self._batch_items = {}
@@ -1151,26 +1406,34 @@ class GraphPanel(tk.Frame):
         self.running_dataset = spec.key
         self._set_batch_busy(True)
         self.batch_status_var.set(f"正在绘制 {spec.label}的 {len(selected)} 个图形。")
-        threading.Thread(target=self._batch_worker, args=(spec.key, selected, source, settings, self.app.cancel_event), daemon=True).start()
+        threading.Thread(target=self._batch_worker, args=(spec.key, selected, source, settings, self.app.cancel_event, sources), daemon=True).start()
         self._schedule_batch_poll()
 
     def _set_batch_busy(self, busy: bool) -> None:
         self.dataset_combo.configure(state="disabled" if busy else "readonly")
+        self.matrix_source_combo.configure(state='disabled' if busy else 'readonly')
+        self.matrix_import_button.configure(state='disabled' if busy else 'normal')
         for widget in (self.dataset_source_entry, self.choose_dataset_button, self.current_dataset_button, self.custom_volcano_button,
                        self.batch_run_button, *self.chart_controls):
             widget.configure(state="disabled" if busy else "normal")
         for widget in self.chart_settings_box.winfo_children():
-            if isinstance(widget, (ttk.Entry, ttk.Combobox)):
+            if isinstance(widget, (ttk.Entry, ttk.Combobox,ttk.Button)):
                 widget.configure(state="disabled" if busy else "readonly" if isinstance(widget, ttk.Combobox) else "normal")
         self.batch_cancel_button.configure(state="normal" if busy else "disabled")
+        if not busy:self._update_matrix_source()
 
     @route_worker("graph_batch")
     def _batch_worker(self, dataset_key: str, chart_keys: tuple[str, ...], source: str,
-                      settings: dict[str, dict[str, str]], cancel_event: threading.Event) -> None:
+                      settings: dict[str, dict[str, str]], cancel_event: threading.Event, sources=None) -> None:
         try:
+            from app.output_paths import _ACTIVE_TASK
+            task=_ACTIVE_TASK.get()
+            if task is not None:self.batch_events.put(('task',task.folder))
+            extra={'chart_sources':sources} if sources and any(p!=source for p in sources.values()) else {}
             result = self.workflow.run_dataset_graphs(
                 dataset_key, chart_keys, source, settings, cancel_event=cancel_event,
                 progress=lambda done, total, item: self.batch_events.put(("progress", (done, total, item))),
+                **extra,
             )
         except Exception as exc:
             note_output_error(exc)
@@ -1189,6 +1452,9 @@ class GraphPanel(tk.Frame):
                 kind, payload = self.batch_events.get_nowait()
             except queue.Empty:
                 break
+            if kind=='task':
+                self.batch_owner_var.set('本次结果任务：'+Path(payload).name+' · 项目：'+str(self._batch_project or '当前项目'))
+                continue
             if kind == "progress":
                 done, total, item = payload
                 self.batch_progress.configure(maximum=total, value=done)
@@ -1209,7 +1475,8 @@ class GraphPanel(tk.Frame):
                 self._set_batch_log(payload.log)
                 self._result_selected()
             else:
-                self.batch_status_var.set(f"绘图失败：{payload}")
+                state='已取消' if self.app.cancel_event.is_set() else '失败'
+                self.batch_status_var.set(f"本次{state}：{payload}；本次已完成图形保留在列表中。")
                 self._set_batch_log(getattr(payload, "log", "") or str(payload))
                 self._mark_unstarted_charts()
                 self._render_file_actions(None)
@@ -1271,11 +1538,11 @@ class GraphPanel(tk.Frame):
         result = item.result if item is not None else None
         self._render_file_actions(result)
         if result is None:
-            self.batch_preview.clear(str(item.error) if item is not None and item.error else "选择已完成的图形查看预览。")
+            self.batch_preview.clear('本次此图尚无图片：'+str(item.error) if item is not None and item.error else "选择本次已完成的图形查看预览。")
             return
         png = next((Path(path) for path in result.files.values() if Path(path).suffix.lower() == ".png"), None)
         if png is None:
-            self.batch_preview.clear("已生成结果，请打开下方文件。")
+            self.batch_preview.clear(f"本次{result_state(result)}；没有本次图片，请查看数据 / 附件。")
         else:
             try:
                 self.batch_preview.set_image(png)
@@ -1294,11 +1561,7 @@ class GraphPanel(tk.Frame):
         if result is not None:
             actions.append(("打开该图原始技术结果", result.run_dir, True))
             actions.extend((label, path, False) for label, path in result.files.items())
-        for index, (label, path, raw) in enumerate(actions):
-            ttk.Button(self.batch_file_actions, text=label,
-                       command=lambda output=path, original=raw: _open_raw_path(self.app, output)
-                       if original else self.app._open_path(output)).grid(
-                           row=index // 3, column=index % 3, sticky="w", padx=(0, 6), pady=3)
+        result_actions(self.batch_file_actions,self.app,actions)
 
     def _set_batch_log(self, content: str) -> None:
         self.batch_log.configure(state="normal")

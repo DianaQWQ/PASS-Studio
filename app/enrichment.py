@@ -140,6 +140,9 @@ def _term(full: str, short: str, kind: str) -> tuple[str, str]:
     return match.group(1), (match.group(2) or short or candidate).strip()
 
 
+from app.david_timing import timed_step
+
+@timed_step('读取GO/KEGG通路结果')
 def read_david(source: str | Path, kind: str, *, dataset: str, direction: str,
                species: str, background: str,
                id_type: str = "OFFICIAL_GENE_SYMBOL",
@@ -197,6 +200,7 @@ def read_david(source: str | Path, kind: str, *, dataset: str, direction: str,
     return records, files
 
 
+@timed_step('GO/KEGG本地绘图筛选')
 def _select(records: list[dict[str, str]], settings: dict[str, str]) -> list[dict[str, str]]:
     mode = settings.get("selection_mode", SELECTION_MODES[0])
     if mode not in SELECTION_MODES:
@@ -326,6 +330,7 @@ def run_enrichment_graph(kind: str, source: str | Path, settings: dict[str, str]
     return RunResult(run_dir, metrics, files_out, log)
 
 
+@timed_step('富集绘图记录导出')
 def _save_run_record(run_dir: Path, metrics: dict[str, str], log: str) -> None:
     with (run_dir / "run_info.tsv").open("x", encoding="utf-8-sig", newline="") as handle:
         writer = csv.writer(handle, delimiter="\t")

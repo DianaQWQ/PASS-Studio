@@ -124,6 +124,8 @@ class WorkspaceMixin:
                 "dataset":panel.dataset_key,"sources":{key:var.get() for key,var in panel.source_vars.items()},
                 "settings":[{"dataset":dataset,"chart":chart,"values":values} for (dataset,chart),values in panel._chart_settings.items()],
                 "selections":panel._dataset_selections,"editing_chart":panel._editing_chart,
+                "chart_sources":[dict(dataset=d,chart=c,mode=m,path=p) for (d,c,m),p in panel._chart_sources.items()],
+                "volcano_modes":panel._volcano_modes,
                 "legacy_key":panel.legacy.active_key,"legacy_settings":panel.legacy.saved_settings,
                 "special_tab":panel.notebook.select()==str(panel.legacy)}
         panel=self.preset_panel
@@ -191,6 +193,8 @@ class WorkspaceMixin:
                 panel._editing_dataset = ""
                 panel._editing_chart = ""
                 panel._chart_settings={(row["dataset"],row["chart"]):dict(row["values"]) for row in graph.get("settings",[])}
+                panel._chart_sources={(row['dataset'],row['chart'],row['mode']):str(row['path']) for row in graph.get('chart_sources',[])}
+                panel._volcano_modes=dict(graph.get('volcano_modes',{}))
                 panel._dataset_selections={key:tuple(value) for key,value in graph.get("selections",{}).items()}
                 for key,value in graph.get("sources",{}).items():
                     if key in panel.source_vars:panel.source_vars[key].set(str(value))
@@ -226,7 +230,17 @@ class WorkspaceMixin:
                     panel.custom_config=state[name].get("custom_inputs",{})
                     for key,value in state[name].items():
                         if key!="email" and hasattr(panel,key+"_var"):getattr(panel,key+"_var").set(str(value))
+                    if panel.analysis_mode_var.get()=="自定义基因集分析" and "background_mode" in state[name]:
+                        from app.david_inputs import BACKGROUND_CHOICES
+                        saved_mode=state[name]["background_mode"]
+                        saved_mode=BACKGROUND_CHOICES.get(saved_mode,saved_mode)
+                        if saved_mode in {"david","file","source"}:
+                            panel.custom_config={**panel.custom_config,"background_mode":saved_mode}
                     panel._mode_changed()
+                    if panel.id_type_var.get() in {"Official Gene Symbol","OFFICIAL_GENE_SYMBOL"}:
+                        from app.david_inputs import REMOVED_SYMBOL_NOTICE
+                        warnings.append(REMOVED_SYMBOL_NOTICE)
+                        panel.status_var.set(REMOVED_SYMBOL_NOTICE)
             page=state.get("current_page","overview")
             self._show_page(page if page in ("maxquant","preprocess","acetyl","gallery","presets","david","history","overview") else "overview")
             for key,value in state.get("results",{}).items():

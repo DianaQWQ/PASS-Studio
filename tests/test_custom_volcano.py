@@ -62,7 +62,7 @@ class CustomVolcanoTests(unittest.TestCase):
         self.assertEqual(set(PREPROCESS_FILES.values()),{'pro_DE.xlsx','pro_centered.xlsx'})
 
 class CustomVolcanoUITests(unittest.TestCase):
-    def test_file_picker_selects_only_volcano_and_preprocess_has_no_legacy_button(self):
+    def test_volcano_file_picker_preserves_other_chart_inputs_and_preprocess_has_no_legacy_button(self):
         from app import main
         with tempfile.TemporaryDirectory() as temp,patch.object(main,'RUNS_DIR',Path(temp)/'runs'):
             app=main.ProMSApp();app.withdraw()
@@ -70,10 +70,12 @@ class CustomVolcanoUITests(unittest.TestCase):
                 app._show_page('preprocess');self.assertNotIn('火山图输入数据',app.output_buttons)
                 app._show_page('gallery');panel=app.graph_panel
                 panel.select_dataset('protein',chart_keys=('volcano','pca'))
+                previous=panel._chart_source('pca')
                 with patch('app.graph_ui.filedialog.askopenfilename',return_value=str(Path(temp)/'custom.csv')):
                     panel.custom_volcano_button.invoke()
-                self.assertEqual(tuple(k for k,v in panel.chart_vars.items() if v.get()),('volcano',))
-                self.assertTrue(panel.source_vars['protein_dir'].get().endswith('custom.csv'))
+                self.assertEqual(tuple(k for k,v in panel.chart_vars.items() if v.get()),('volcano','pca'))
+                self.assertTrue(panel._chart_source('volcano').endswith('custom.csv'))
+                self.assertEqual(panel._chart_source('pca'),previous)
                 self.assertIn('fc_column',panel.parameter_vars)
             finally:app.destroy()
 

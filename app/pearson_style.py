@@ -100,6 +100,9 @@ def _palette_color(value: float, minimum: float, maximum: float) -> tuple[float,
     return tuple(start + (end - start) * position for start, end in zip(mid, high))
 
 
+from app.david_timing import timed_step
+
+@timed_step('Pearson绘图及图片导出')
 def render_pearson_style(
     data_csv: str | Path,
     output_dir: str | Path,

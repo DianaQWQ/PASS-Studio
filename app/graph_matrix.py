@@ -44,6 +44,9 @@ def _md5(path: Path) -> str:
 def _python_matrix_source_files(
     source: RunResult, dataset: str
 ) -> dict[str, tuple[Path, str]]:
+    from app.matrix_input import CustomMatrix
+    if isinstance(source, CustomMatrix):
+        return {"source_workbook_md5": (source.file, source.md5)}
     if dataset == "protein":
         files = {
             "source_workbook_md5": (
@@ -507,6 +510,31 @@ def _run_python_rsd(
     )
 
 
+def _run_custom_heatmap(kind, source, dataset, settings, cancel_event):
+    from app.matrix_input import finish
+    with TemporaryDirectory(prefix='proms-custom-matrix-') as temp_name:
+        temp = Path(temp_name)
+        matrix_file = temp/'matrix.csv'
+        with matrix_file.open('x',encoding='utf-8-sig',newline='') as f:
+            writer=csv.writer(f);writer.writerow(('feature_id','gene','source_row',*[f'S{i}' for i in range(6)],'FC','P_value'))
+            for i, values in enumerate(source.matrix):
+                writer.writerow((source.ids[i],source.genes[i],source.row_numbers[i],
+                                 *['NA' if math.isnan(x) else repr(float(x)) for x in values],
+                                 'NA' if math.isnan(source.fc[i]) else repr(source.fc[i]),
+                                 'NA' if math.isnan(source.p[i]) else repr(source.p[i])))
+        with (temp/'samples.csv').open('x',encoding='utf-8-sig',newline='') as f:
+            writer=csv.writer(f);writer.writerow(('column','sample','group'))
+            writer.writerows((f'S{i}',sample,group) for i,(sample,group) in enumerate(zip(source.samples,source.groups)))
+        _write_settings(temp/'source.csv',{'case':source.case,'control':source.control,
+            'file':str(source.file),'sheet':source.sheet,**{k:str(v) for k,v in source.thresholds.items()}})
+        _write_settings(temp/'settings.csv',{key:str(value) for key,value in settings.items()})
+        result = _run_cli('run_graph_matrix.R', ['--kind',kind,'--dataset',dataset,
+            '--source-dir',str(temp),'--settings',str(temp/'settings.csv'),'--input-mode','custom'],
+            GRAPH_MATRIX_FILES,rscript=None,cancel_event=cancel_event,expected_stage='graph_matrix')
+        source.verify()
+        return finish(result,source)
+
+
 @output_session
 def run_matrix_graph(
     kind: str,
@@ -514,6 +542,7 @@ def run_matrix_graph(
     dataset: str,
     settings: dict[str, str] | None = None,
     cancel_event: threading.Event | None = None,
+    input_options: dict | None = None,
 ) -> RunResult:
     """Create one figure in a fresh run directory without modifying source files.
 
@@ -529,11 +558,15 @@ def run_matrix_graph(
         raise PipelineError(f"不支持的数据类型：{dataset}")
     if not source_dir:
         raise PipelineError("请选择已完成的数据预处理结果目录。")
-    source = (
-        load_preprocess_result(source_dir)
-        if dataset == "protein"
-        else load_acetyl_preprocess_result(source_dir)
-    )
+    if input_options is not None:
+        from app.matrix_input import load_matrix
+        source = load_matrix(source_dir, input_options, kind, cancel_event)
+    else:
+        source = (
+            load_preprocess_result(source_dir)
+            if dataset == "protein"
+            else load_acetyl_preprocess_result(source_dir)
+        )
     settings = settings or {}
     if not isinstance(settings, dict):
         raise PipelineError("绘图设置必须是键值表。")
@@ -542,6 +575,12 @@ def run_matrix_graph(
     unknown = set(settings) - allowed
     if unknown:
         raise PipelineError("未知矩阵图设置：" + "、".join(sorted(unknown)))
+    if input_options is not None and kind.startswith('heatmap_'):
+        return _run_custom_heatmap(kind, source, dataset, settings, cancel_event)
+    if input_options is not None:
+        from app.matrix_input import finish
+        runner = {'pca': _run_python_pca, 'pearson': _run_python_pearson, 'rsd': _run_python_rsd}[kind]
+        return finish(runner(source, dataset, settings, cancel_event), source)
     if kind == "pca":
         return _run_python_pca(source, dataset, settings, cancel_event)
     if kind == "rsd":

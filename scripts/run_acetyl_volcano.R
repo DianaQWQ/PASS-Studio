@@ -56,6 +56,9 @@ main <- function() {
   copy_module_config(plot_path, run_dir, "plot.csv", plot_hash)
   data_file <- file.path(run_dir, "acetyl_volcano_data.csv")
   if (file.exists(data_file)) stop("Refusing to overwrite acetyl plot data")
+  if ("NCBI GeneID" %in% names(volcano$data)) {
+    volcano$data[["NCBI GeneID"]][is.na(volcano$data[["NCBI GeneID"]])] <- ""
+  }
   utils::write.csv(volcano$data, data_file, row.names = FALSE,
                    na = "N/A", fileEncoding = "UTF-8")
   save_acetyl_volcano(volcano$plot, preset, run_dir)

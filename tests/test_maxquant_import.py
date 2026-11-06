@@ -41,9 +41,9 @@ class MaxQuantTests(unittest.TestCase):
     def test_exact_output_schemas_numeric_raw_order_and_site_position(self):
         result=self.run_import();pro=self.rows(result.run_dir/'pro.xlsx');ace=self.rows(result.run_dir/'ace.xlsx',1)
         self.assertEqual(pro[0][:4],('Protein accession','Protein description','Gene name','Unique peptides'))
-        self.assertEqual(pro[1],('P2','beta [species]','gene2',3,4,5,6,1,2,3))
-        self.assertEqual(ace[1],('P2',22,'K','beta [species]','gene2','AK(1)R',40,50,60,10,20,30))
-        self.assertEqual(len(ace[0]),12);self.assertEqual(len(pro[0]),10)
+        self.assertEqual(pro[1][:-1],('P2','beta [species]','gene2',3,4,5,6,1,2,3))
+        self.assertEqual(ace[1][:-1],('P2',22,'K','beta [species]','gene2','AK(1)R',40,50,60,10,20,30))
+        self.assertEqual(len(ace[0]),13);self.assertEqual(len(pro[0]),11)
         self.assertFalse(any('Normalized' in str(h) or 'P-value'==h or str(h).startswith('FC') for h in pro[0]+ace[0]))
         self.assertEqual(int(result.metrics['protein_multi_protein_rows']),1)
     def test_flags_and_probability_are_audited_with_inclusive_boundary(self):
@@ -54,7 +54,7 @@ class MaxQuantTests(unittest.TestCase):
         self.assertEqual(next(r for r in rows if r['maxquant_id']=='21')['reasons'],'low_localization_probability')
     def test_zero_and_blank_values_are_kept_and_reported(self):
         self.pro.update({'LFQ intensity '+s:('' if i==0 else '0') for i,s in enumerate(SAMPLES)});self.write()
-        result=self.run_import();self.assertEqual(self.rows(result.run_dir/'pro.xlsx')[1][4:],(0,0,0,0,0,0))
+        result=self.run_import();self.assertEqual(self.rows(result.run_dir/'pro.xlsx')[1][4:-1],(0,0,0,0,0,0))
         self.assertEqual(result.metrics['protein_all_zero_retained'],'1');self.assertEqual(result.metrics['protein_blank_intensities_as_zero'],'1')
     def test_disabling_contaminant_filter_really_retains_its_row(self):
         self.write(pro=[self.pro,{**self.pro,'Protein IDs':'CON__C1','Majority protein IDs':'CON__C1','Potential contaminant':'+','id':'11'}])

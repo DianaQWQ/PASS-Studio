@@ -1,3 +1,11 @@
+protein_workbook_sheets <- function(sheets) {
+  # Keep the existing workbook-wide N/A rule; only missing GeneID is blank.
+  lapply(sheets, function(data) {
+    if (!"NCBI GeneID" %in% names(data)) return(data)
+    writexl::xl_sheet(data, cols = writexl::xl_col_spec("NCBI GeneID", na = ""))
+  })
+}
+
 read_analysis_config <- function(path) {
   keys <- c("case_group", "control_group", "min_nonzero_per_group",
             "up_fc", "down_fc", "p_threshold", "round_digits")
@@ -56,7 +64,11 @@ read_protein_input <- function(path, design) {
                 "Gene name", "Unique peptides")
   # List cells preserve Excel's actual per-cell type; guessing a numeric column
   # can silently convert a late text cell to NA before validation sees it.
-  types <- c(rep("text", 3L), rep("list", 1L + nrow(design)))
+  header <- names(readxl::read_excel(path, sheet = 1, n_max = 0,
+                                     .name_repair = "minimal"))
+  has_geneid <- "NCBI GeneID" %in% header
+  types <- c(rep("text", 3L), rep("list", 1L + nrow(design)),
+             if (has_geneid) "text")
   raw <- as.data.frame(readxl::read_excel(path, sheet = 1,
                                            col_types = types,
                                            .name_repair = "minimal"),
@@ -64,10 +76,11 @@ read_protein_input <- function(path, design) {
   if (!nrow(raw) || anyDuplicated(names(raw))) {
     stop("Input needs data rows and unique column names")
   }
-  expected <- c(metadata, design$column)
+  expected <- c(metadata, design$column, if (has_geneid) "NCBI GeneID")
   if (!identical(names(raw), expected)) {
     stop("Input columns must match the four metadata columns followed by sample design order")
   }
+  if (has_geneid) raw[["NCBI GeneID"]][is.na(raw[["NCBI GeneID"]])] <- ""
   if (any(is.na(raw[[metadata[1L]]]) |
           !nzchar(trimws(as.character(raw[[metadata[1L]]])))) ||
       anyDuplicated(raw[[metadata[1L]]])) {

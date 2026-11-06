@@ -38,7 +38,9 @@ class RuntimeSidebar(ttk.Frame):
         self.resources=tk.StringVar(self,value='')
         self.interface=tk.StringVar(self,value='')
         self.request=None
-        for variable in (self.status,self.phase,self.code,self.interface,self.elapsed,self.resources):
+        self.step_elapsed=tk.StringVar(self,value='')
+        self.timing={};self.timing_failure=None
+        for variable in (self.status,self.phase,self.code,self.step_elapsed,self.interface,self.elapsed,self.resources):
             ttk.Label(self.body,textvariable=variable,wraplength=208,justify='left').pack(fill='x',pady=4)
         self.bar=ttk.Progressbar(self.body,mode='indeterminate');self.bar.pack(fill='x',pady=6)
         ttk.Label(self.body,text='执行记录（仅本次会话）').pack(anchor='w')
@@ -73,9 +75,24 @@ class RuntimeSidebar(ttk.Frame):
             self.active_id=event['id'];self.started=event['time'];self.finished=None;self.running=True
             self.status.set(event['message']);self.phase.set('启动任务');self.code.set('')
             self.request=None;self.interface.set('')
+            self.timing={};self.timing_failure=None;self.step_elapsed.set('')
             self.history.configure(state='normal');self.history.delete('1.0','end');self.history.configure(state='disabled')
             self.bar.configure(mode='indeterminate');self.bar.start(12)
         if event['id']!=self.active_id:return
+        if event['kind']=='timing_start':
+            self.timing[event['request_id']]=event
+            self.phase.set(event.get('module') or event['method'])
+            self.code.set(event.get('location',''))
+            self.bar.stop();self.bar.configure(mode='indeterminate');self.bar.start(12)
+        if event['kind']=='timing_end':
+            self.timing.pop(event['request_id'],None)
+            label={'complete':'完成','partial':'部分完成','failed':'失败','cancelled':'取消'}.get(event['state'],event['state'])
+            text=f"{event['method']} · {label} · {event['seconds']:.3f} 秒"
+            self.step_elapsed.set(text)
+            self._line(text)
+            if event['state'] in ('failed','cancelled'):
+                if self.timing_failure is None or event['depth']>=self.timing_failure['depth']:
+                    self.timing_failure={**event,'text':text}
         if event['kind']=='request_start':
             self.request=event
             self.bar.stop();self.bar.configure(mode='indeterminate');self.bar.start(12)
@@ -96,6 +113,10 @@ class RuntimeSidebar(ttk.Frame):
         if event['kind']=='finish':
             self.finished=event['time'];self.running=False;self.bar.stop()
             self.status.set({'complete':'已完成','partial':'部分完成，请查看定位信息','failed':'存在失败，请查看记录','cancelled':'已取消'}.get(event['state'],event['state']))
+            self.timing.clear()
+            if event['state'] in ('failed','partial','cancelled') and self.timing_failure:
+                self.step_elapsed.set(self.timing_failure['text'])
+                self.code.set(self.timing_failure.get('location',''))
             self._line(self.status.get()+('：'+event['message'] if event['message'] else ''))
 
     def _tick(self):
@@ -105,6 +126,11 @@ class RuntimeSidebar(ttk.Frame):
             while True:self._consume(self.monitor.events.get_nowait())
         except queue.Empty:pass
         now=time.monotonic();cpu=time.process_time()
+        if self.timing:
+            step=max(self.timing.values(),key=lambda e:(e['depth'],e['started']))
+            cancel=step.get('cancel_event')
+            state='已请求取消，等待当前步骤结束' if cancel is not None and cancel.is_set() else '运行中'
+            self.step_elapsed.set(f"{step['method']}\n{state} · {max(0,now-step['started']):.1f} 秒")
         if self.request is not None:
             event=self.request
             cancel=event.get('cancel_event')

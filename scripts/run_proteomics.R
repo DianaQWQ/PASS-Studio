@@ -137,12 +137,12 @@ main <- function() {
   }
 
   writexl::write_xlsx(
-    list(Summary = result$summary,
-         Normalized_FC_Pval = result$processed),
+    protein_workbook_sheets(list(Summary = result$summary,
+         Normalized_FC_Pval = result$processed)),
     file.path(run_dir, "pro_centered.xlsx"), na = "N/A")
   writexl::write_xlsx(
-    list(Summary = result$summary, All = result$all,
-         Up = result$up, Down = result$down),
+    protein_workbook_sheets(list(Summary = result$summary, All = result$all,
+         Up = result$up, Down = result$down)),
     file.path(run_dir, "pro_DE.xlsx"), na = "N/A")
   utils::write.csv(volcano$data, file.path(run_dir, "volcano_data.csv"),
                    row.names = FALSE, na = "N/A", fileEncoding = "UTF-8")

@@ -51,7 +51,7 @@ def check_protein(source,design,analysis,cancel_event=None) -> CheckReport:
         preview=workbook_preview(str(source))
         metadata={key:key for key in ("Protein accession","Protein description","Gene name","Unique peptides")}
         expected=list(metadata)+[x.column for x in samples]
-        if preview["columns"]!=expected:
+        if preview["columns"] not in (expected,expected+["NCBI GeneID"]):
             raise PipelineError("输入列或顺序与设计不一致；请使用“导入与样本设计”向导映射原表")
         plan=ImportPlan("protein",str(source),preview["sheet"],1,metadata,samples,values["case_group"],values["control_group"])
         quality=inspect_plan(plan,int(values["min_nonzero_per_group"]),cancel_event)
@@ -72,12 +72,33 @@ def check_acetyl(source,protein,cancel_event=None) -> CheckReport:
         from app.input_import import ACETYL_META,CANONICAL
         preview=workbook_preview(str(source),header_row=2)
         expected=list(ACETYL_META)+["Intensity "+s for s in CANONICAL]
-        if preview["columns"]!=expected:
+        if preview["columns"] not in (expected,expected+["NCBI GeneID"]):
             raise PipelineError("位点表需先用导入向导映射，或符合现有六样本格式")
         plan=ImportPlan("acetyl",str(source),preview["sheet"],2,{key:key for key in ACETYL_META},
             tuple(SampleColumn("Intensity "+s,s,"SCRaV" if i<3 else "Con") for i,s in enumerate(CANONICAL)),"SCRaV","Con")
         quality=inspect_plan(plan,2,cancel_event)
         report.metrics=quality; report.warnings.extend(quality["warnings"])
+        if "NCBI GeneID" in preview["columns"]:
+            from app.xlsx_reader import load_workbook
+            from collections import OrderedDict
+            import re
+            grouped=OrderedDict(); book=load_workbook(source,read_only=True,data_only=True)
+            try:
+                header=preview["columns"]; gi=header.index("Gene name"); ai=header.index("Protein accession"); ii=header.index("NCBI GeneID")
+                for number,row in enumerate(book[preview["sheet"]].iter_rows(min_row=3,values_only=True),3):
+                    if cancel_event is not None and cancel_event.is_set():raise PipelineError("本次输入检查已取消。")
+                    gene=str(row[gi] or "").strip()
+                    if not gene:continue  # The original input checker handles total rows and invalid names.
+                    item=grouped.setdefault(gene,{"source":str(source),"gene":gene,"source_rows":[],"accessions":[],"candidates":[]})
+                    item["source_rows"].append(number);item["accessions"].append(str(row[ai] or ""))
+                    value=str(row[ii] or "").strip() if ii<len(row) else ""
+                    if value not in item["candidates"]:item["candidates"].append(value)
+                for item in grouped.values():
+                    values=item["candidates"]
+                    item["NCBI GeneID"]=values[0] if len(values)==1 and re.fullmatch(r"[1-9]\d*",values[0]) else ""
+                    item["status"]="confirmed" if item["NCBI GeneID"] else "conflict" if len([v for v in values if v])>1 else "missing_or_unresolved"
+                report.metrics["geneid_annotation_audit"]=list(grouped.values())
+            finally:book.close()
         report.metrics["analysis_parameters"]={"up_fc":"1.5","down_fc":"0.667","p_threshold":"0.05","min_nonzero_per_group":"2","test":"equal_variance_t_test_log2_corrected"}
         from app.xlsx_reader import load_workbook
         wb=load_workbook(protein,read_only=True,data_only=True)
@@ -86,7 +107,7 @@ def check_acetyl(source,protein,cancel_event=None) -> CheckReport:
             header=list(next(wb["Normalized_FC_Pval"].iter_rows(values_only=True)))
             from app.input_import import PROTEIN_META
             required=list(PROTEIN_META)+["LFQ intensity "+s for s in CANONICAL]+["Normalized "+s for s in CANONICAL]+["FC (SCRaV/Con)","P-value"]
-            if header!=required: raise PipelineError("蛋白中心化表列与本次乙酰化输入不匹配，请检查导入样本名称和分组方向")
+            if [x for x in header if x!="NCBI GeneID"]!=required or len(header)!=len(set(header)): raise PipelineError("蛋白中心化表列与本次乙酰化输入不匹配，请检查导入样本名称和分组方向")
             genes={str(row[header.index("Gene name")] or "").strip() for row in wb["Normalized_FC_Pval"].iter_rows(min_row=2,values_only=True)}
         finally: wb.close()
         source_genes=set()
@@ -101,12 +122,25 @@ def check_acetyl(source,protein,cancel_event=None) -> CheckReport:
     except Exception as exc: report.errors.append(str(exc))
     return report
 
-def check_dataset_graphs(dataset,charts,source,settings=None,cancel_event=None) -> CheckReport:
+def check_dataset_graphs(dataset,charts,source,settings=None,cancel_event=None,chart_sources=None) -> CheckReport:
     report=CheckReport("绘图运行前检查")
+    if chart_sources is not None:
+        for key in charts:
+            checked=check_dataset_graphs(dataset,(key,),chart_sources.get(key,source),{key:(settings or {}).get(key,{})},cancel_event)
+            report.errors.extend(f'{key}：{text}' for text in checked.errors)
+            report.warnings.extend(f'{key}：{text}' for text in checked.warnings)
+            report.metrics.update({key+' / '+str(k):v for k,v in checked.metrics.items()})
+        return report
     try:
         from app import data_workflow
         if not charts: raise PipelineError("请至少选择一种图形")
         if Path(source).is_file():
+            from app.matrix_input import KINDS, CUSTOM, preview, options
+            if dataset in ('protein','acetyl') and set(charts)<=set(KINDS) and all((settings or {}).get(k,{}).get('matrix_source')==CUSTOM for k in charts):
+                for kind in charts:
+                    checked=preview(source,options((settings or {})[kind].get('matrix_import')),kind)
+                    report.metrics[kind]=f"自定义文件；{checked['source_sheet']}；{checked['source_rows']}行；{checked['input_scale']}；{checked['processing_rule']}；阈值{checked['thresholds']}"
+                return report
             if dataset not in ("protein", "acetyl") or set(charts) != {"volcano"}:
                 raise PipelineError("自定义FC/P表用于火山图；其他样本图请使用完整前处理结果。")
             from app.graph_custom_volcano import read_custom_volcano, custom_thresholds

@@ -54,6 +54,9 @@ def table_for(result, dataset, role):
     return result.run_dir / entry['file'], entry['sheet']
 
 
+from app.david_timing import timed_step
+
+@timed_step('预处理标准数据导出')
 def publish(result, dataset):
     layout = _layout(dataset)
     assets = {}; headers = {}

@@ -56,6 +56,9 @@ main <- function() {
   run_dir <- choose_module_run_dir(runs_root, "volcano")
   copy_module_config(plot_path, run_dir, "plot.csv",
                      unname(tools::md5sum(plot_path)))
+  if ("NCBI GeneID" %in% names(volcano$data)) {
+    volcano$data[["NCBI GeneID"]][is.na(volcano$data[["NCBI GeneID"]])] <- ""
+  }
   utils::write.csv(volcano$data, file.path(run_dir, "volcano_data.csv"),
                    row.names = FALSE, na = "N/A", fileEncoding = "UTF-8")
   save_protein_volcano(volcano$plot, preset, run_dir)

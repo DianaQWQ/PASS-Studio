@@ -6,6 +6,7 @@ import tempfile
 import threading
 import time
 import tkinter as tk
+from tkinter import ttk
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -18,6 +19,15 @@ from app.graphs import GraphSpec
 from app.preset_ui import PresetPanel
 from app.presets import BatchItemResult, BatchResult
 from app.proteomics import CONFIG_DIR, RunResult, read_settings
+
+
+def open_attachment(frame,label):
+    next(b for b in frame.winfo_children() if isinstance(b,ttk.Button) and b.cget('text')=='图片格式 / 数据 / 附件…').invoke()
+    dialog=next(w for w in frame.winfo_children() if isinstance(w,tk.Toplevel))
+    table=next(w for w in dialog.winfo_children() if isinstance(w,ttk.Treeview))
+    table.selection_set(next(i for i in table.get_children() if table.item(i)['values'][0]==label))
+    next(b for b in dialog.winfo_children() if isinstance(b,ttk.Button)).invoke()
+    dialog.destroy()
 
 
 class ResultsPlotIntegrationTests(unittest.TestCase):
@@ -103,7 +113,7 @@ class ResultsPlotIntegrationTests(unittest.TestCase):
         self.assertIn("乙酰化组", kwargs["label"])
         buttons = {button.cget("text"): button for button in panel.file_actions.winfo_children()}
         buttons["打开图片目录"].invoke()
-        buttons["打开原始技术结果"].invoke()
+        open_attachment(panel.file_actions,'打开原始技术结果')
         self.assertEqual(self.opened, [self.images])
         self.assertEqual(self.raw_opened, [result.run_dir])
 
@@ -140,7 +150,7 @@ class ResultsPlotIntegrationTests(unittest.TestCase):
                 self.assertEqual(panel.results_table.set("pearson", "status"), "未运行")
                 buttons = {button.cget("text"): button for button in panel.batch_file_actions.winfo_children()}
                 buttons["打开图片目录"].invoke()
-                buttons["打开本批次原始技术结果"].invoke()
+                open_attachment(panel.batch_file_actions,'打开本批次原始技术结果')
                 self.assertEqual(self.opened[-1], self.images)
                 self.assertEqual(self.raw_opened[-1], batch_dir)
 
@@ -197,7 +207,7 @@ class ResultsPlotIntegrationTests(unittest.TestCase):
         self.assertIs(panel.result, result)
         buttons = {button.cget("text"): button for button in panel.file_actions.winfo_children()}
         buttons["打开图片目录"].invoke()
-        buttons["打开原始技术结果"].invoke()
+        open_attachment(panel.file_actions,'打开原始技术结果')
         self.assertEqual(self.opened, [result.run_dir, result.run_dir])
 
     def test_cancelled_batch_saves_before_close_and_restores_project_controls(self):

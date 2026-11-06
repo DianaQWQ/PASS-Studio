@@ -41,7 +41,7 @@ class BatchPreprocessSummaryTests(unittest.TestCase):
         outputs=result.items[0].stage_results
         summaries=[outputs[key] for key in ('preprocess_summary','acetyl_summary')]
         for summary in summaries:
-            self.assertEqual({path.suffix for path in summary.files.values()}, {'.png','.pdf','.svg','.csv'})
+            self.assertEqual({path.suffix for path in summary.files.values()}, {'.png','.pdf','.svg','.csv','.log'})
         library=ResultsLibrary(self.root/'library')
         entry=library.archive_results([(key,value) for key,value in outputs.items()],
              project='test',dataset='joint',title='bars')

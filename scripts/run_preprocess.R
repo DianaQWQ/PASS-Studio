@@ -67,13 +67,13 @@ main <- function() {
   copy_module_config(analysis_path, run_dir, "analysis.csv", tracked_hashes[[3L]])
   message("PROMS_PROGRESS|scripts/run_preprocess.R|\u5199\u51fa\u9884\u5904\u7406 Excel \u7ed3\u679c")
   writexl::write_xlsx(
-    list(Summary = result$summary,
-         Normalized_FC_Pval = result$processed),
+    protein_workbook_sheets(list(Summary = result$summary,
+         Normalized_FC_Pval = result$processed)),
     file.path(run_dir, "pro_centered.xlsx"), na = "N/A")
   message("PROMS_PROGRESS|scripts/run_preprocess.R|\u5199\u51fa\u9884\u5904\u7406 Excel \u7ed3\u679c")
   writexl::write_xlsx(
-    list(Summary = result$summary, All = result$all,
-         Up = result$up, Down = result$down),
+    protein_workbook_sheets(list(Summary = result$summary, All = result$all,
+         Up = result$up, Down = result$down)),
     file.path(run_dir, "pro_DE.xlsx"), na = "N/A")
 
   assert_module_hashes(tracked_files, tracked_hashes, "Input, config or code")

@@ -167,8 +167,10 @@ class DatasetGraphPanelTests(unittest.TestCase):
             self.panel.batch_preview.zoom_in()
             self.assertGreater(self.panel.batch_preview.scale, 1)
             labels = [button.cget("text") for button in self.panel.batch_file_actions.winfo_children()]
-            self.assertIn("绘图汇总", labels)
-            self.assertIn("pca PNG", labels)
+            self.assertIn("图片格式 / 数据 / 附件…", labels)
+            attachments=[label for label,path,raw in self.panel.batch_file_actions.available_actions]
+            self.assertIn("绘图汇总", attachments)
+            self.assertIn("pca PNG", attachments)
             self.panel.batch_preview.clear()
 
     def test_cancel_uses_shared_application_event(self) -> None:

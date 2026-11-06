@@ -103,13 +103,13 @@ TOPICS = {
         "DAVID GO / KEGG 富集分析",
         (
             ("功能与输入", "选择完成的预处理结果目录（兼容已有核验历史结果）、数据类型、上下调一起/单方向和真实物种。"
-             "预处理模式保留完整性校验与差异规则；独立自定义模式可直接导入XLSX/CSV/TSV/TXT或粘贴编号，选择任意工作表、表头和编号列，按可视化AND/OR条件筛选，无需预处理结果。直接GeneID不要求历史注释。RefSeq去版本号有记录。"),
-            ("两种操作", "独立集合使用自定名称，不标为上下调。导入预览展示原始行、筛选和去重数量、实际编号、空值/无效/冲突/一对多及背景缺项；只有明确选择才使用可确定有效条目。直接编号不强制映射，转换仅用同物种参考或已有结果。预处理模式默认一次分别分析上下调，以相同背景分别统计；结果Excel含Up/Down两个工作表，分别进入GO/KEGG绘图。“先准备基因列表”仅生成本地提交清单，不提交实验基因。"
+             "预处理模式保留完整性校验与差异规则；独立自定义模式可直接导入XLSX/CSV/TSV/TXT或粘贴编号，选择任意工作表、表头和编号列，直接使用所选列全部条目，子集在外部准备，无需预处理结果。直接GeneID不要求历史注释。RefSeq去版本号有记录。"),
+            ("两种操作", "独立集合使用自定名称，不标为上下调。导入预览展示原始行、导入/有效/去重数量、实际编号、自动规范化、空值/无效项及背景缺项；只有明确选择才使用可确定有效条目。直接使用用户编号，不提供编号类型转换或条件筛选。已有分析背景有独立来源入口，仅选择该背景时沿用结果完整性校验。预处理模式默认一次分别分析上下调，以相同背景分别统计；结果Excel含Up/Down两个工作表，分别进入GO/KEGG绘图。“先准备基因列表”仅生成本地提交清单，不提交实验基因。"
              "“在线获取 GO / KEGG”使用已注册的 DAVID Web Service 邮箱，将所选基因编号、物种与分析设置提交到 DAVID。"),
             ("分析条件", "请求 GO BP/CC/MF 和 KEGG。EASE 上限默认 1.0，最少基因数默认 2，"
              "分别控制 DAVID Chart 返回条目的 EASE P 值范围和命中数。"
              "背景可选 DAVID 默认、当前全部可比较结果（DEP 的 All / DAP 的 All_Filtered）或独立导入背景。背景由用户明确选择，不自动取前景或UP/DOWN并集；背景缺项逐项报出、不取交集。旧预处理模式的LOC策略对两者一致。"
-             "Official Gene Symbol 是编号类型，不是背景。"),
+             "提交编号类型仅可选 RefSeq Protein 和 NCBI GeneID；旧 Symbol 配置须重新选择。"),
             ("分析与选图的区别", "EASE 是 DAVID 富集检验的 P 值；Benjamini 是多重检验校正值。"
              "在线分析条件决定返回哪些条目，后续 GO/KEGG 气泡图再按 Benjamini 或指定 ID 选展示条目。"
              "新版在线 Chart 的 FDR 统一为 0–1；旧结果保留原样，不自动换算已有文件。"
@@ -218,7 +218,7 @@ GRAPH_RULES = {
         ("R/graph_matrix.R: gm_select_de / gm_heatmap",),
     ),
     "nine_quadrant": (
-        "读取相互匹配的蛋白组和乙酰化组结果，按共同 Gene name 联表；"
+        "读取用户选择的蛋白组和乙酰化组 Excel，按共同 Gene name 联表；"
         "蛋白同名多行选六样本原始总强度最大者，平局保留首行。"
         "横纵轴使用两组 FC 的 log2 值，按 FC 边界分九区；P 阈值用于筛选可标注基因，"
         "不作为点划入九象限的条件。每区标签数仅改变文字标注。"+P_NOTE,
@@ -329,17 +329,37 @@ def graph_help(spec, values: Mapping[str, object] | None = None, *,
     inputs = {
         "protein": "完整蛋白组 preprocess-* 结果目录，保留参数、样本设计和来源校验文件。",
         "acetyl": "完整乙酰化组 acetyl-* 结果目录。",
-        "protein+acetyl": "同批且相互匹配的蛋白组与乙酰化组结果目录；程序检查蛋白中心化来源是否匹配。",
+        "protein+acetyl": "选择两份结果目录，直接读取所需 Excel；仅检查可读性、必要工作表和列。不要求同批、run_info.tsv、完成标记、MD5或来源绑定。",
         "site": "完整 site-count-* 位点数量统计结果目录。",
         "external": "本模块要求的原始或人工注释文件，具体列结构见下方规则。",
         "external_pair": "两份具有可比较蛋白编号的 Excel 工作簿。",
         "enrichment": "已有 DAVID Chart 表或支持的 GO 表文件夹。",
     }
-    sections = (("功能与输入", spec.description + "\n" + inputs.get(
+    from app.matrix_input import options, KINDS, processing_rule
+    custom_matrix=kind in KINDS and (values or {}).get('matrix_source')=='自定义文件'
+    custom_volcano=kind=='volcano' and Path(source_dir).suffix.lower() in {'.xlsx','.csv','.tsv','.txt'}
+    rules={}
+    if custom_matrix:
+        try:rules=options((values or {}).get('matrix_import'))
+        except Exception:pass
+        inputs[getattr(spec,'source_kind','')]='自定义矩阵文件：XLSX / UTF-8 CSV / TSV；明确选择工作表、表头、编号/标签、六样本、分组及顺序。不要求预处理完成记录、run_info.tsv或历史来源。'
+        try:rule=processing_rule(kind,rules.get('scale',''))
+        except Exception:rule='请先声明适用的数据尺度并完成本图导入预览。'
+        rule+=' 每组3重复；沿用既有缺失值、排序和绘图方法。'
+    if custom_volcano:
+        inputs[getattr(spec,'source_kind','')]='自定义火山图文件：直接读取已有FC / log2FC和P列，不要求预处理结果目录或完成记录。'
+    description='直接读取本图所选文件；配置范围见实际输入摘要。' if custom_matrix or custom_volcano else spec.description
+    sections = (("功能与输入", description + "\n" + inputs.get(
         getattr(spec, "source_kind", ""), "输入格式由该数据类型适配器定义。")),
         ("计算与筛选规则", rule))
     if kind in ("volcano", "heatmap_six", "heatmap_mean"):
-        if getattr(spec, "source_kind", "") == "acetyl":
+        if custom_matrix:
+            thresholds=(f"本图选定：{rules.get('fc_scale','FC')}列={rules.get('fc_column','未选择')}；P列={rules.get('p_column','未选择')}；输入比较方向={rules.get('comparison','未声明')}。\n"
+                        f"转换为实验/对照FC后：FC≥{rules.get('up_fc',1.5)} 或 0<FC≤{rules.get('down_fc',.667)}；P<{rules.get('p_threshold',.05)}；每侧Top {(values or {}).get('top_n',25)}。不重新计算统计。")
+        elif custom_volcano:
+            thresholds=(f"自定义表：工作表={(values or {}).get('input_sheet') or '按现有自动规则'}；FC列={(values or {}).get('fc_column') or '按现有自动规则'}；P列={(values or {}).get('p_column') or '按现有自动规则'}；FC类型={(values or {}).get('fc_scale','自动')}。\n"
+                        f"FC≥{(values or {}).get('custom_up_fc',1.5)} 或 ≤{(values or {}).get('custom_down_fc',.667)}；P<{(values or {}).get('custom_p_threshold',.05)}。")
+        elif getattr(spec, "source_kind", "") == "acetyl":
             thresholds = "来源使用乙酰化固定差异阈值：FC ≥ 1.5 或 0 < FC ≤ 0.667，P < 0.05。"
         else:
             thresholds = "蛋白组差异阈值取自所选结果目录的 analysis.csv，修改当前预处理表单不会改变该结果。"
@@ -360,6 +380,10 @@ def graph_help(spec, values: Mapping[str, object] | None = None, *,
         sections += (("统一参数规范 · 版本 1.0", hints),)
     current = {parameter.key: parameter.default for parameter in parameters}
     current.update(values or {})
+    if custom_matrix:
+        current.pop('matrix_import',None)
+        sections+=(("本图实际来源与映射",f"文件：{source_dir or '未选择'}\n工作表：{rules.get('sheet','未选择')}；表头行：{rules.get('header_row',1)}；尺度：{rules.get('scale','未声明')}。\n"+
+                    '\n'.join(str(s.get('column','?'))+' → '+str(s.get('sample','?'))+' ['+str(s.get('group','?'))+']；顺序 '+str(s.get('order','?')) for s in rules.get('samples',[]))),)
     labels = {parameter.key: parameter.label for parameter in parameters}
     if current:
         sections += (("当前图形参数快照（打开时读取，运行时另行校验）",

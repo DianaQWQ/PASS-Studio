@@ -44,7 +44,7 @@ ACETYL_PLOT_FILES = {
 
 def _new_run_dir():
     from app.output_paths import new_run_dir
-    return new_run_dir('acetyl', dataset='', root=RUNS_DIR)
+    return new_run_dir('acetyl', dataset='', root=RUNS_DIR, defer_timing=True)
 
 
 def _r_environment(executable: Path) -> dict[str, str]:
@@ -135,29 +135,35 @@ def run_acetyl_preprocess(
         str(executable), "--vanilla", str(script),
         str(ace_path), str(protein_path), str(run_dir),
     ]
-    try:
-        process = _start_process(command, executable)
-    except OSError as exc:
-        raise PipelineError(f"无法启动 Rscript：{exc}") from exc
-    emit("R 进程运行中 · PID " + str(getattr(process, "pid", "")), "scripts/" + (script_name if "script_name" in locals() else script.name))
-    with process:
-        while True:
+    from app.david_timing import span, close_phase
+    with span("R子进程", "Rscript 执行", location="scripts/run_acetyl_preprocess.R") as timing:
+        try:
             try:
-                log, _ = communicate_live(process, timeout=0.25)
-                break
-            except subprocess.TimeoutExpired:
-                if cancel_event is not None and cancel_event.is_set():
-                    process.terminate()
+                process = _start_process(command, executable)
+            except OSError as exc:
+                raise PipelineError(f"无法启动 Rscript：{exc}") from exc
+            emit("R 进程运行中 · PID " + str(getattr(process, "pid", "")), "scripts/" + (script_name if "script_name" in locals() else script.name))
+            with process:
+                while True:
                     try:
-                        log, _ = communicate_live(process, timeout=5)
+                        log, _ = communicate_live(process, timeout=0.25)
+                        break
                     except subprocess.TimeoutExpired:
-                        process.kill()
-                        log, _ = communicate_live(process)
-                    raise PipelineError(
-                        "本次分析已取消；没有 complete 标记的输出不可使用。",
-                        log or "",
-                    )
-        return_code = process.returncode
+                        if cancel_event is not None and cancel_event.is_set():
+                            process.terminate()
+                            try:
+                                log, _ = communicate_live(process, timeout=5)
+                            except subprocess.TimeoutExpired:
+                                process.kill()
+                                log, _ = communicate_live(process)
+                            raise PipelineError(
+                                "本次分析已取消；没有 complete 标记的输出不可使用。",
+                                log or "",
+                            )
+                return_code = process.returncode
+        finally:
+            close_phase("failed" if locals().get("return_code", 0) else None)
+        if return_code != 0: timing["status"] = "failed"
 
     log = log or ""
     if return_code != 0:

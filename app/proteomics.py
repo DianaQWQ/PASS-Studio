@@ -275,35 +275,41 @@ def _run_cli(
         env=child_env,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
-    if os.name == "nt" and FROZEN:
-        # PyInstaller's DLL directory must not leak into the external R process.
-        kernel32 = ctypes.windll.kernel32
-        kernel32.SetDllDirectoryW(None)
+    from app.david_timing import span, close_phase
+    with span("R子进程", "Rscript 执行", location="scripts/" + script_name) as timing:
         try:
-            process = subprocess.Popen(command, **popen_options)
-        finally:
-            kernel32.SetDllDirectoryW(str(PROJECT_DIR))
-    else:
-        process = subprocess.Popen(command, **popen_options)
-    emit("R 进程运行中 · PID " + str(getattr(process, "pid", "")), "scripts/" + (script_name if "script_name" in locals() else script.name))
-    with process:
-        while True:
-            try:
-                log, _ = communicate_live(process, timeout=0.25)
-                break
-            except subprocess.TimeoutExpired:
-                if cancel_event is not None and cancel_event.is_set():
-                    process.terminate()
+            if os.name == "nt" and FROZEN:
+                # PyInstaller's DLL directory must not leak into the external R process.
+                kernel32 = ctypes.windll.kernel32
+                kernel32.SetDllDirectoryW(None)
+                try:
+                    process = subprocess.Popen(command, **popen_options)
+                finally:
+                    kernel32.SetDllDirectoryW(str(PROJECT_DIR))
+            else:
+                process = subprocess.Popen(command, **popen_options)
+            emit("R 进程运行中 · PID " + str(getattr(process, "pid", "")), "scripts/" + (script_name if "script_name" in locals() else script.name))
+            with process:
+                while True:
                     try:
-                        log, _ = communicate_live(process, timeout=5)
+                        log, _ = communicate_live(process, timeout=0.25)
+                        break
                     except subprocess.TimeoutExpired:
-                        process.kill()
-                        log, _ = communicate_live(process)
-                    raise PipelineError(
-                        "本次分析已取消；没有 complete 标记的输出不可使用。",
-                        log or "",
-                    )
-        return_code = process.returncode
+                        if cancel_event is not None and cancel_event.is_set():
+                            process.terminate()
+                            try:
+                                log, _ = communicate_live(process, timeout=5)
+                            except subprocess.TimeoutExpired:
+                                process.kill()
+                                log, _ = communicate_live(process)
+                            raise PipelineError(
+                                "本次分析已取消；没有 complete 标记的输出不可使用。",
+                                log or "",
+                            )
+                return_code = process.returncode
+        finally:
+            close_phase("failed" if locals().get("return_code", 0) else None)
+        if return_code != 0: timing["status"] = "failed"
     log = log or ""
     if return_code != 0:
         useful = [line.strip() for line in log.splitlines() if line.strip()]
@@ -379,7 +385,7 @@ def run_proteomics(
         from app.paper_style import r_environment
         child_env = r_environment(os.environ)
         from app.output_paths import new_run_dir
-        child_env["PROMS_PASS_RUN_DIR"]=str(new_run_dir("proteomics",root=RUNS_DIR))
+        child_env["PROMS_PASS_RUN_DIR"]=str(new_run_dir("proteomics",root=RUNS_DIR,defer_timing=True))
         for key in ("LC_ALL", "LC_COLLATE", "LC_CTYPE", "LC_MONETARY", "LC_TIME"):
             if child_env.get(key) == "C.UTF-8":
                 child_env.pop(key)
@@ -396,36 +402,42 @@ def run_proteomics(
             env=child_env,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        if os.name == "nt" and FROZEN:
-            # PyInstaller changes the DLL search path; an external R must not
-            # inherit the path to Python's bundled DLLs.
-            kernel32 = ctypes.windll.kernel32
-            kernel32.SetDllDirectoryW(None)
+        from app.david_timing import span, close_phase
+        with span("R子进程", "Rscript 执行", location="scripts/run_proteomics.R") as timing:
             try:
-                process = subprocess.Popen(command, **popen_options)
-            finally:
-                kernel32.SetDllDirectoryW(str(PROJECT_DIR))
-        else:
-            process = subprocess.Popen(command, **popen_options)
-        emit("R 进程运行中 · PID " + str(getattr(process, "pid", "")), "scripts/" + script.name)
-        with process:
-            while True:
-                try:
-                    log, _ = communicate_live(process, timeout=0.25)
-                    break
-                except subprocess.TimeoutExpired:
-                    if cancel_event is not None and cancel_event.is_set():
-                        process.terminate()
+                if os.name == "nt" and FROZEN:
+                    # PyInstaller changes the DLL search path; an external R must not
+                    # inherit the path to Python's bundled DLLs.
+                    kernel32 = ctypes.windll.kernel32
+                    kernel32.SetDllDirectoryW(None)
+                    try:
+                        process = subprocess.Popen(command, **popen_options)
+                    finally:
+                        kernel32.SetDllDirectoryW(str(PROJECT_DIR))
+                else:
+                    process = subprocess.Popen(command, **popen_options)
+                emit("R 进程运行中 · PID " + str(getattr(process, "pid", "")), "scripts/run_proteomics.R")
+                with process:
+                    while True:
                         try:
-                            log, _ = communicate_live(process, timeout=5)
+                            log, _ = communicate_live(process, timeout=0.25)
+                            break
                         except subprocess.TimeoutExpired:
-                            process.kill()
-                            log, _ = communicate_live(process)
-                        raise PipelineError(
-                            "本次分析已取消；没有 complete 标记的输出不可使用。",
-                            log or "",
-                        )
-            return_code = process.returncode
+                            if cancel_event is not None and cancel_event.is_set():
+                                process.terminate()
+                                try:
+                                    log, _ = communicate_live(process, timeout=5)
+                                except subprocess.TimeoutExpired:
+                                    process.kill()
+                                    log, _ = communicate_live(process)
+                                raise PipelineError(
+                                    "本次分析已取消；没有 complete 标记的输出不可使用。",
+                                    log or "",
+                                )
+                    return_code = process.returncode
+            finally:
+                close_phase("failed" if locals().get("return_code", 0) else None)
+            if return_code != 0: timing["status"] = "failed"
     log = log or ""
     if return_code != 0:
         useful = [line.strip() for line in log.splitlines() if line.strip()]

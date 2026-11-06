@@ -325,7 +325,7 @@ class PresetBatchTests(unittest.TestCase):
                         self._preset(*stages),
                         [presets.BatchItem(label="A", protein_file=str(self.protein))],
                     )
-        self.assertFalse((self.root / "runs").exists())
+        self.assertTrue(all(p.suffix==".log" for p in (self.root/"runs").rglob("*") if p.is_file()))
 
     def test_saved_preset_round_trip_and_duplicate_does_not_overwrite(self) -> None:
         original = self._preset("preprocess", "volcano", name="My reusable recipe")

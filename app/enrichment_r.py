@@ -66,24 +66,27 @@ def render_enrichment_r(
     command = [str(executable), "--vanilla", str(script), "--kind", kind,
                "--data", str(data_file), "--settings", str(settings_file),
                "--output-prefix", str(output_prefix)]
-    try:
-        process = _start_process(command, executable)
-    except OSError as exc:
-        raise PipelineError(f"无法启动 GO/KEGG R 绘图：{exc}") from exc
-    with process:
-        while True:
-            try:
-                log, _ = process.communicate(timeout=.25)
-                break
-            except subprocess.TimeoutExpired:
-                if cancel_event is not None and cancel_event.is_set():
-                    process.terminate()
-                    try:
-                        log, _ = process.communicate(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                        log, _ = process.communicate()
-                    raise PipelineError("GO/KEGG R 绘图已取消。", log or "")
+    from app.david_timing import span
+    with span("R子进程", "GO/KEGG R绘制", location="scripts/run_graph_enrichment.R") as timing:
+        try:
+            process = _start_process(command, executable)
+        except OSError as exc:
+            raise PipelineError(f"无法启动 GO/KEGG R 绘图：{exc}") from exc
+        with process:
+            while True:
+                try:
+                    log, _ = process.communicate(timeout=.25)
+                    break
+                except subprocess.TimeoutExpired:
+                    if cancel_event is not None and cancel_event.is_set():
+                        process.terminate()
+                        try:
+                            log, _ = process.communicate(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            log, _ = process.communicate()
+                        raise PipelineError("GO/KEGG R 绘图已取消。", log or "")
+        if process.returncode != 0: timing["status"] = "failed"
     log = log or ""
     if process.returncode != 0:
         raise PipelineError("GO/KEGG R 绘图失败：" + _r_error(log, process.returncode), log)

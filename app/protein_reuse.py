@@ -116,6 +116,7 @@ def align_for_acetyl(ace_file, protein_file, sample_map_file=""):
         fc=[x for x in header if isinstance(x,str) and x.startswith("FC (")]
         if len(fc)!=1: raise PipelineError("蛋白中心化文件的比较方向不明确。")
         required=list(PROTEIN_META)+["LFQ intensity "+p["column"] for a,p in ordered]+["Normalized "+p["column"] for a,p in ordered]+[fc[0],"P-value"]
+        extra=["NCBI GeneID"] if "NCBI GeneID" in header else []
         if any(x not in header for x in required): raise PipelineError("蛋白中心化结果缺少已识别样本的定量列。")
         from app.output_paths import new_run_dir
         folder=new_run_dir('protein-reuse',root=RUNS_DIR)
@@ -123,8 +124,8 @@ def align_for_acetyl(ace_file, protein_file, sample_map_file=""):
         out=Workbook(write_only=True); sheet=out.create_sheet("Normalized_FC_Pval")
         names=[a["sample"] for a,p in ordered] if custom else CANONICAL
         comparison="FC ("+ace["case"]+"/"+ace["control"]+")" if custom else "FC (SCRaV/Con)"
-        sheet.append(list(PROTEIN_META)+["LFQ intensity "+s for s in names]+["Normalized "+s for s in names]+[comparison,"P-value"])
-        indices=[header.index(x) for x in required]
+        sheet.append(list(PROTEIN_META)+["LFQ intensity "+s for s in names]+["Normalized "+s for s in names]+[comparison,"P-value"]+extra)
+        indices=[header.index(x) for x in required+extra]
         for row in rows: sheet.append([row[i] if i<len(row) else None for i in indices])
         target=folder/"pro_centered.xlsx";out.save(target)
         report={"acetyl":ace,"protein":pro,"matched_by":"explicit_csv" if sample_map_file else "sample_name_and_group","pairs":[{"acetyl":a["sample"],"protein":p["sample"],"role":a["role"]} for a,p in ordered]}

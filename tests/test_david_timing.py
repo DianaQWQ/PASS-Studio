@@ -114,7 +114,7 @@ class TimingTests(unittest.TestCase):
                     clock[0]+=2.75
                     return _Response(_soap_reply('addList',['1']))
             with patch('app.david_timing.time.monotonic',side_effect=lambda:clock[0]),patch('app.david_timing.datetime') as wall:
-                wall.now.return_value.astimezone.return_value.isoformat.side_effect=['2030-01-01','2020-01-01','2010-01-01','2000-01-01']
+                wall.now.return_value.astimezone.return_value.isoformat.side_effect=['2030-01-01','2020-01-01','2010-01-01','2000-01-01']*10
                 self.run_call(Path(directory),Opener())
             text=(Path(directory)/'david-timing.log').read_text(encoding='utf-8')
             self.assertIn('耗时=2.750000s',text)

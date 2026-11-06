@@ -3,6 +3,7 @@ from dataclasses import dataclass
 
 FLOW_LABELS = {"蛋白组": "protein", "乙酰化组": "acetyl", "联合分析": "joint", "自定义组合": "custom"}
 FIELD_LABELS = {
+    'protein_matrix_file':'蛋白组矩阵默认文件（可逐图覆盖）', 'acetyl_matrix_file':'乙酰化组矩阵默认文件（可逐图覆盖）', 'matrix_inputs':'本行矩阵导入设置', 'matrix_files':'本行各图矩阵文件',
     "gene_set_name":"自定义集合名称", "foreground_file":"独立前景文件（或导入/粘贴）", "background_file":"独立背景文件（或导入/粘贴）", "gene_set_inputs":"基因集导入设置",
     "label": "比较名称", "protein_maxquant_dir": "总蛋白组 MaxQuant 输出目录",
     "acetyl_maxquant_dir": "乙酰化 MaxQuant 输出目录",
@@ -23,10 +24,20 @@ class CompiledWorkflow:
     required: tuple
     produced: tuple
     preview: str
+    matrix_stages: tuple = ()
+    custom_background_mode: str | None = None
 
     def missing(self, row):
         missing = []
+        background_mode=self.custom_background_mode
+        custom={}
+        if background_mode is not None:
+            import json
+            try:custom=json.loads(row.get('gene_set_inputs','') or '{}')
+            except (ValueError,TypeError):custom={}
+            background_mode=custom.get('background_mode',background_mode)
         for key in self.required:
+            if key=='background_file' and self.custom_background_mode is not None and background_mode!='file':continue
             value = row.get(key, "")
             if key=='gene_set_name':value=value or row.get('label','')
             if key in {'foreground_file','background_file'}:
@@ -36,9 +47,19 @@ class CompiledWorkflow:
                 value=value or own.get('path') or own.get('text')
             if key == "protein_result_dir":
                 value = value or row.get("protein_centered_file", "")
+            if key.endswith('_matrix_file') and not value:
+                from app.matrix_input import batch_file
+                stages=[k for k in self.matrix_stages if k.startswith(key.split('_')[0]+'_')]
+                try:value='已逐图指定' if stages and all(batch_file(row,k) for k in stages) else ''
+                except Exception:value=''
+                if value:continue
             if key in ("protein_maxquant_dir", "acetyl_maxquant_dir") and sum(k.endswith("maxquant_dir") for k in self.required)==1:
                 value = value or row.get("preparation_source", "") or row.get("maxquant_dir", "")
             if not str(value).strip(): missing.append(key)
+        if self.custom_background_mode is not None:
+            background=custom.get('background',{})
+            if background_mode=='file' and not (row.get('background_file') or background.get('path') or background.get('text')) and 'background_file' not in missing:missing.append('background_file')
+            if background_mode=='source' and not (background.get('source_dir') or background.get('mapping_source')):missing.append('gene_set_inputs')
         return tuple(missing)
 
 def compile_workflow(preset):
@@ -51,7 +72,9 @@ def compile_workflow(preset):
         produced.update(stage_produced_inputs(spec, preset))
         labels.append(spec.label)
         if stage in ("preprocess", "acetyl"): labels.append("预处理上下调柱图")
-    return CompiledWorkflow(tuple(preset.stages), tuple(required), tuple(sorted(produced)), " → ".join(labels))
+    from app.matrix_input import is_matrix,CUSTOM
+    matrix_stages=tuple(k for k in preset.stages if is_matrix(k) and preset.graph_settings.get(k,{}).get('matrix_source')==CUSTOM)
+    return CompiledWorkflow(tuple(preset.stages), tuple(required), tuple(sorted(produced)), " → ".join(labels),matrix_stages,preset.david_settings.get("background_mode","david") if "david_enrichment" in preset.stages and preset.david_settings.get("analysis_mode")=="custom" else None)
 
 def active_row(preset, item):
     """Preserve hidden drafts in the UI/CSV, exclude them from execution."""
@@ -59,6 +82,7 @@ def active_row(preset, item):
     row = asdict(item) if not isinstance(item, dict) else dict(item)
     plan = compile_workflow(preset)
     keys = {"label", *plan.required}
+    if any(k.endswith('_matrix_file') for k in keys):keys.update(('matrix_inputs','matrix_files'))
     if preset.david_settings.get('analysis_mode')=='custom' and 'david_enrichment' in preset.stages:
         keys.update(('gene_set_inputs','background_file','foreground_file','gene_set_name'))
         # A label is the default collection name; no direction is inferred.
@@ -69,6 +93,19 @@ def active_row(preset, item):
     if "preparation_source" in keys:keys.add("maxquant_dir")
     # Prefer explicit sources; the legacy alias must not become a second source.
     values = {k: str(v).strip() for k,v in row.items() if k in keys}
+    from pathlib import Path
+    from app.path_relocation import resolve_reference
+    for key in ('protein_matrix_file','acetyl_matrix_file'):
+        if values.get(key):values[key]=str(Path(resolve_reference(values[key])).expanduser().resolve())
+    if values.get('matrix_files'):
+        import json
+        own=json.loads(values['matrix_files'])
+        if not isinstance(own,dict):raise ValueError('本行矩阵文件设置需要按图形保存的路径')
+        own={k:str(Path(resolve_reference(v)).expanduser().resolve()) for k,v in own.items() if k in plan.matrix_stages and v}
+        values['matrix_files']=json.dumps(own,ensure_ascii=False,sort_keys=True)
+        for dataset in ('protein','acetyl'):
+            stages=[k for k in plan.matrix_stages if k.startswith(dataset+'_')]
+            if stages and all(own.get(k) for k in stages):values.pop(dataset+'_matrix_file',None)
     if values.get('gene_set_inputs'):
         import json
         from app.path_relocation import relocate_values

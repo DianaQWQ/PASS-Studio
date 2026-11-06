@@ -59,6 +59,7 @@ CSV_FIELDS = (
     "enrichment_path", "preparation_source",
     "protein_maxquant_dir", "acetyl_maxquant_dir", "protein_result_dir", "sample_map_file",
     "preparation_overrides", "gene_set_name", "foreground_file", "background_file", "gene_set_inputs",
+    "protein_matrix_file", "acetyl_matrix_file", "matrix_inputs", "matrix_files",
 )
 STAGE_LABELS = {key: spec.label for key, spec in STAGES.items()}
 STAGE_LABELS.update({"preprocess_summary": "蛋白组预处理柱状图",
@@ -67,7 +68,7 @@ STAGE_ORDER = tuple(STAGES)
 GRAPH_SPECS = {spec.key: spec for spec in graph_catalog()}
 DAVID_DATASETS = {"蛋白组": "protein", "乙酰化组": "acetyl"}
 DAVID_DIRECTIONS = {"上下调一起": "both", "上调": "up", "下调": "down"}
-DAVID_IDS = {"RefSeq Protein（自动去版本号）": "REFSEQ_PROTEIN", "Official Gene Symbol": "OFFICIAL_GENE_SYMBOL", "NCBI GeneID": "ENTREZ_GENE_ID"}
+DAVID_IDS = {"RefSeq Protein（自动去版本号）": "REFSEQ_PROTEIN", "NCBI GeneID": "ENTREZ_GENE_ID"}
 FIELD_LABELS = {
     "preparation_source": "原始结果位置",
     "label": "样本名称",
@@ -369,7 +370,7 @@ class PresetPanel(WorkflowEditorMixin, tk.Frame):
             "enzyme_coverage_file": 260, "enzyme_points_file": 260,
             "enrichment_path": 300, "preparation_source": 300,
             "protein_maxquant_dir":300,"acetyl_maxquant_dir":300,"protein_result_dir":300,"sample_map_file":260,
-            "preparation_overrides":260,"gene_set_name":170,"foreground_file":300,"background_file":300,"gene_set_inputs":300,
+            "preparation_overrides":260,"gene_set_name":170,"foreground_file":300,"background_file":300,"gene_set_inputs":300,"protein_matrix_file":300,"acetyl_matrix_file":300,"matrix_inputs":300,"matrix_files":300,
         }
         for column in columns:
             self.table.heading(column, text="状态" if column == "status" else FIELD_LABELS[column])
@@ -518,7 +519,10 @@ class PresetPanel(WorkflowEditorMixin, tk.Frame):
         self._loading_editor=False
         self._update_dependencies()
         self._remember_editor()
-        self.status_var.set(preset.migration_note or f"已载入预设：{preset.name}。可直接运行或另存为新预设。")
+        from app.david_custom import removed_input_message
+        import json
+        warning=removed_input_message(json.loads(preset.david_settings.get('custom_rules','{}'))) if preset.david_settings.get('analysis_mode')=='custom' else ''
+        self.status_var.set(warning or preset.migration_note or f"已载入预设：{preset.name}。可直接运行或另存为新预设。")
 
     def _maxquant_settings(self):
         from app.preparation_ui import settings_dialog
@@ -633,7 +637,7 @@ class PresetPanel(WorkflowEditorMixin, tk.Frame):
                 {"自定义基因集分析":"custom","预处理结果分析":"preprocessed","custom":"custom","preprocessed":"preprocessed"}.get(variable.get().strip(),"preprocessed") if key=="analysis_mode" else
                 DAVID_DATASETS.get(variable.get().strip(), "") if key == "dataset" else
                 DAVID_DIRECTIONS.get(variable.get().strip(), "") if key == "direction" else
-                DAVID_IDS.get(variable.get().strip(), "") if key == "id_type" else
+                DAVID_IDS.get(variable.get().strip(), "OFFICIAL_GENE_SYMBOL" if variable.get().strip()=="Official Gene Symbol" else variable.get().strip()) if key == "id_type" else
                 BACKGROUND_CHOICES.get(variable.get().strip(), "") if key == "background_mode" else
                 LOC_CHOICES.get(variable.get().strip(), "") if key == "loc_policy" else
                 next((key for key, label in CONNECTION_MODES.items() if label == variable.get().strip()), "") if key == "connection_mode" else
@@ -649,6 +653,9 @@ class PresetPanel(WorkflowEditorMixin, tk.Frame):
         )
 
     def _custom_rules(self):
+        if self.david_vars['id_type'].get() not in DAVID_IDS:
+            from app.david_inputs import REMOVED_SYMBOL_NOTICE
+            messagebox.showerror("请重新选择编号类型",REMOVED_SYMBOL_NOTICE,parent=self.app);return
         from app.david_custom_ui import CustomSetEditor
         from app.david_custom import reusable_rules
         import json
@@ -797,12 +804,21 @@ class PresetPanel(WorkflowEditorMixin, tk.Frame):
                 value = draft.get(key, {}).get(parameter.key, fallback)
                 variable = tk.StringVar(master=dialog, value=value)
                 variables[parameter.key] = variable
-                if parameter.key in KEYS: continue
+                if parameter.key in KEYS or parameter.key=='matrix_import': continue
                 index=visible_row; visible_row+=1
                 ttk.Label(fields, text=parameter.label).grid(
                     row=index, column=0, sticky="w", padx=(0, 8), pady=5)
-                ttk.Entry(fields, textvariable=variable).grid(
-                    row=index, column=1, sticky="ew", pady=5)
+                widget=(ttk.Combobox(fields,textvariable=variable,values=parameter.choices,state='readonly') if parameter.choices else ttk.Entry(fields,textvariable=variable))
+                widget.grid(row=index, column=1, sticky="ew", pady=5)
+
+            if 'matrix_import' in variables:
+                def edit_matrix_rule():
+                    from app.matrix_input_ui import MatrixImportDialog
+                    def save(path,rule):
+                        variables['matrix_import'].set(json.dumps(rule,ensure_ascii=False));variables['matrix_source'].set('自定义文件')
+                    return MatrixImportDialog(dialog,'',variables['matrix_import'].get(),key.split('_',1)[1],save)
+                ttk.Button(fields,text='用示例文件配置可复用选表／选列／分组规则…',command=edit_matrix_rule).grid(row=visible_row,column=0,columnspan=2,sticky='ew')
+                visible_row+=1
 
             if any(key in KEYS for key in variables): style_button(fields,variables,row=visible_row)
 
@@ -853,10 +869,19 @@ class PresetPanel(WorkflowEditorMixin, tk.Frame):
         self.status_var.set(f"预设已保存：{path}")
         self._remember_editor()
 
+    def _custom_row_warning(self,preset,row):
+        if 'david_enrichment' not in preset.stages or preset.david_settings.get('analysis_mode')!='custom':return ''
+        from app.david_custom import batch_inputs,removed_input_message
+        try:return removed_input_message(batch_inputs(preset.david_settings,row))
+        except Exception as exc:return str(exc)
+
     def _row_values(self, row: dict[str, str], status: str = "待运行") -> tuple[str, ...]:
         if status=="待运行":
-            missing=compile_workflow(self._snapshot("当前配置")).missing(row)
-            if missing:status="缺少："+"、".join(FIELD_LABELS.get(k,k) for k in missing)
+            preset=self._snapshot("当前配置")
+            warning=self._custom_row_warning(preset,row)
+            missing=compile_workflow(preset).missing(row)
+            if warning:status=warning
+            elif missing:status="缺少："+"、".join(FIELD_LABELS.get(k,k) for k in missing)
         return (status,) + tuple(row.get(key, "") for key in CSV_FIELDS)
 
     def _append_row(self, row: dict[str, str]) -> None:
@@ -1000,6 +1025,8 @@ class PresetPanel(WorkflowEditorMixin, tk.Frame):
         warnings = []
         for index, iid in enumerate(self.table.get_children(), start=1):
             row = self.rows[iid]
+            warning=self._custom_row_warning(preset,row)
+            if warning:warnings.append(f"第 {index} 组「{row['label']}」："+warning)
             missing = compile_workflow(preset).missing(row)
             if missing:
                 warnings.append(f"第 {index} 组「{row['label']}」缺少：" +

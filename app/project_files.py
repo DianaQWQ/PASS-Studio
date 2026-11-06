@@ -51,17 +51,22 @@ def _strings(value):
     if isinstance(value,str): yield value
     elif isinstance(value,dict):
         for key,item in value.items():
-            if key=='gene_set_inputs' and isinstance(item,str):
+            if key in {'gene_set_inputs','matrix_files'} and isinstance(item,str):
                 try:yield from _strings(json.loads(item))
                 except ValueError:pass
             elif "email" not in key.lower(): yield from _strings(item)
     elif isinstance(value,(list,tuple)):
         for item in value: yield from _strings(item)
 
+from app.output_paths import output_session
+
+@output_session
 def export_project(path: Path,state: dict,*,include_inputs=True,cancel_event=None) -> dict:
     from app.path_relocation import resolve_reference
     path=Path(path)
     if path.exists(): raise PipelineError("项目包已存在，请使用新名称")
+    from app.output_paths import record_run_dir
+    record_run_dir("项目导出记录")
     state=scrub(state)
     files={}; roots={}; queue=[]; scanned=set(); warnings=[]; total_bytes=0
     def check_cancel():
@@ -230,7 +235,9 @@ def import_project(archive: Path,parent: Path,cancel_event=None) -> tuple[Path,d
                     if norm.casefold()==old.casefold(): return current
                     if norm.casefold().startswith(old.casefold()+"/"): return str(Path(current)/norm[len(old)+1:])
                 return value
-            if isinstance(value,dict): return {k:relocate(v) for k,v in value.items()}
+            if isinstance(value,dict):
+                return {k:json.dumps(relocate(json.loads(v)),ensure_ascii=False,sort_keys=True)
+                        if k=='matrix_files' and isinstance(v,str) and v else relocate(v) for k,v in value.items()}
             if isinstance(value,list): return [relocate(v) for v in value]
             return value
         state=relocate(state)

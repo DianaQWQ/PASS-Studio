@@ -33,8 +33,8 @@ class MaxQuantDescriptionTests(unittest.TestCase):
         ace = f.rows(result.run_dir / 'ace.xlsx', 2)[0]
         self.assertEqual(pro[:4], ('P2', complete, 'gene2', 3))
         self.assertEqual(ace[:6], ('P2', 22, 'K', complete, 'gene2', 'AK(1)R'))
-        self.assertEqual(pro[4:], (4, 5, 6, 1, 2, 3))
-        self.assertEqual(ace[6:], (40, 50, 60, 10, 20, 30))
+        self.assertEqual(pro[4:-1], (4, 5, 6, 1, 2, 3))
+        self.assertEqual(ace[6:-1], (40, 50, 60, 10, 20, 30))
         self.assertEqual(before, {path: hashlib.sha256(path.read_bytes()).hexdigest()
                                   for path in sources})
 

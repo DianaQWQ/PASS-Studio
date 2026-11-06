@@ -64,7 +64,7 @@ class PreprocessSummaryTests(unittest.TestCase):
                     self.assertEqual(result.metrics["down_rows"], str(down))
                     self.assertIn(('蛋白组' if dataset=='protein' else '乙酰化'), result.run_dir.name)
                     self.assertTrue(result.run_dir.name.endswith('预处理上下调柱图'))
-                    self.assertEqual({path.name for path in result.run_dir.iterdir()},
+                    self.assertEqual({path.name for path in result.run_dir.iterdir() if path.name != "module-timing.log"},
                                      {"graph.png", "graph.pdf", "graph.svg",
                                       "plot_data.csv", "run_info.tsv"})
                     with result.files["柱状图数据"].open(encoding="utf-8-sig", newline="") as handle:
@@ -98,7 +98,7 @@ class PreprocessSummaryTests(unittest.TestCase):
                 (source.run_dir / "pro_DE.xlsx").write_bytes(b"changed")
                 with self.assertRaises(PipelineError):
                     render_preprocess_summary(source, "protein")
-                self.assertFalse((root / "runs").exists())
+                self.assertTrue(all(p.suffix==".log" for p in (root/"runs").rglob("*") if p.is_file()))
 
 
 if __name__ == "__main__":

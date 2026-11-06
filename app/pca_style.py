@@ -260,6 +260,9 @@ def _place_labels(
     return [positions[score] for score in scores]
 
 
+from app.david_timing import timed_step
+
+@timed_step('PCA绘图及图片导出')
 def render_pca_style(
     scores_csv: str | Path,
     output_dir: str | Path,

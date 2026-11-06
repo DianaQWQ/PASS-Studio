@@ -298,6 +298,7 @@ def run_dataset_graphs(
     chart_settings: Mapping[str, Mapping[str, str]] | None = None,
     cancel_event: threading.Event | None = None,
     progress: Callable[[int, int, GraphBatchItem], None] | None = None,
+    chart_sources: Mapping[str, str] | None = None,
 ) -> GraphBatchResult:
     """Run charts independently; errors continue, cancellation stops the queue.
 
@@ -311,7 +312,10 @@ after each attempted chart as ``progress(done, total, item)``.
         raise PipelineError("请至少选择一种图形，且不能重复选择。")
     for key in keys:
         _capability(dataset_key, key)
-    _validate_source_directory(source_dir)
+    sources = {key: (chart_sources or {}).get(key, source_dir) for key in keys}
+    for value in sources.values():
+        _validate_source_directory(value)
+    sources={key:str(value) for key,value in sources.items()}
     if chart_settings is not None:
         if not isinstance(chart_settings, Mapping) or any(
             not isinstance(key, str) for key in chart_settings
@@ -331,12 +335,12 @@ after each attempted chart as ``progress(done, total, item)``.
     parameter_record = {}
     for key in keys:
         try:
-            parameter_record[key] = {"settings": _settings(dataset_key, key, requested_settings.get(key))}
+            parameter_record[key] = {"source_dir": sources[key], "settings": _settings(dataset_key, key, requested_settings.get(key))}
         except Exception as exc:
             parameter_record[key] = {"settings": dict(requested_settings.get(key) or {}), "error": str(exc)}
     context = {
         "schema_version": 1, "dataset_key": dataset_key,
-        "source_dir": str(Path(source_dir).expanduser().resolve()),
+        "source_dir": str(Path(sources[keys[0]]).expanduser().resolve()),
         "chart_keys": list(keys), "charts": parameter_record,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
@@ -350,9 +354,10 @@ after each attempted chart as ``progress(done, total, item)``.
             item = GraphBatchItem(chart_key, "cancelled", error="本次绘图已取消。")
         else:
             try:
-                result = run_dataset_graph(dataset_key, chart_key, source_dir,
+                result = run_dataset_graph(dataset_key, chart_key, sources[chart_key],
                                            requested_settings.get(chart_key), cancel_event)
-                item = GraphBatchItem(chart_key, "complete", result)
+                state = 'empty' if result.metrics.get('outcome')=='empty' else result.metrics.get('status', 'complete')
+                item = GraphBatchItem(chart_key, state if state in {'empty','partial','failed','cancelled'} else 'complete', result)
             except Exception as exc:
                 status = "cancelled" if cancel_event is not None and cancel_event.is_set() else "failed"
                 item = GraphBatchItem(chart_key, status, error=str(exc))
@@ -372,7 +377,7 @@ after each attempted chart as ``progress(done, total, item)``.
     statuses = {item.status for item in items}
     status = ("cancelled" if "cancelled" in statuses or
               (cancel_event is not None and cancel_event.is_set()) else
-              "partial" if statuses == {"complete", "failed"} else
+              "partial" if 'partial' in statuses or ('failed' in statuses and statuses & {'complete','empty'}) else
               "failed" if "failed" in statuses else "complete")
     log = "\n".join(logs)
     summary_file = run_dir / "batch_summary.json"
@@ -410,7 +415,7 @@ def _register_defaults() -> None:
         }
         register_dataset_adapter(DatasetSpec(
             dataset_key, label, f"{dataset_key}_dir", _COMMON_CHART_KEYS,
-            f"已完成的{label}预处理结果，可独立选择通用图形。",
+            f"{label}本软件分析结果或独立自定义矩阵；沿用两组各3重复，可独立选择通用图形。",
         ), graph_keys)
 
 

@@ -8,6 +8,7 @@ from app.xlsx_reader import load_workbook
 from app.proteomics import PipelineError
 
 ID_TYPES = ("REFSEQ_PROTEIN", "ENTREZ_GENE_ID", "OFFICIAL_GENE_SYMBOL")
+REMOVED_SYMBOL_NOTICE = "Official Gene Symbol／OFFICIAL_GENE_SYMBOL 提交类型已移除；请重新选择 RefSeq Protein 或 NCBI GeneID。原配置未修改。"
 BACKGROUND_CHOICES = {"DAVID 默认背景": "david", "当前数据全部可比较结果": "source", "导入自定义背景文件": "file"}
 FOREGROUND_CHOICES = {"上调 / 下调差异结果": "differential", "导入自定义列表（如 PNAD）": "file"}
 LOC_CHOICES = {"保留 LOC": "keep", "前景和背景均去除 LOC": "exclude"}
@@ -56,8 +57,6 @@ def select_table(source_dir, dataset, direction, id_type, *, background=False, l
             from app.analysis_data import table_for
             workbook, sheet = table_for(result, dataset, "all")
     annotated = result.metrics.get("stage") == "gene-annotation"
-    if id_type == "ENTREZ_GENE_ID" and not annotated:
-        raise PipelineError("NCBI GeneID 模式仅支持已有的已核验历史注释结果；当前预处理结果请改用 RefSeq Protein 或 Official Gene Symbol。")
     book = load_workbook(workbook, read_only=True, data_only=True)
     audit=[]; ids=[]; seen=set(); observed_species=set()
     try:
@@ -69,7 +68,7 @@ def select_table(source_dir, dataset, direction, id_type, *, background=False, l
         else:
             column = "NCBI GeneID" if id_type == "ENTREZ_GENE_ID" else "Gene name annotated" if annotated else "Gene name"
         if headers.count(column)!=1 or headers.count("Gene name")!=1:
-            raise PipelineError(f"{sheet} 工作表缺少唯一的 {column} 或 Gene name 列。")
+            raise PipelineError(f"{workbook} 的 {sheet} 工作表缺少唯一的 {column} 或 Gene name 列。")
         ci=headers.index(column); gi=headers.index("Gene name")
         si=headers.index("Annotation status") if annotated and "Annotation status" in headers else None
         di=headers.index("Protein description") if "Protein description" in headers else None

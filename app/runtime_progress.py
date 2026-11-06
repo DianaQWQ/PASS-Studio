@@ -32,6 +32,8 @@ class RuntimeMonitor:
             except queue.Full: pass
 
 def emit(message, code='', current=None, total=None):
+    from app.david_timing import phase
+    phase(message, code)
     active = _ACTIVE.get()
     if active is None: return
     monitor, state = active

@@ -86,6 +86,9 @@ def describe_metrics(metrics):
     elif kind in {'go_bubble','kegg_bubble'} and not direction:direction=str(metrics.get('direction',''))
     parts = [DATASETS.get(dataset, dataset), direction, name]
     title = ' · '.join(part for part in parts if part)
+    if metrics.get('source_mode')=='自定义文件':
+        title += ' · 自定义文件'
+        description += ' 来源：自定义文件；'+str(metrics.get('input_scale',''))+'。'
     comparison = ''
     if metrics.get('case_group') and metrics.get('control_group'):
         comparison = str(metrics['case_group']) + ' / ' + str(metrics['control_group'])
@@ -198,6 +201,9 @@ def _digest(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
+from app.david_timing import timed_step
+
+@timed_step('图集文件导出')
 def materialize_figures(figures, destination, *, previous=()):
     """Readable display exports in the same task. Technical assets remain authoritative."""
     from app.results_library import _component
@@ -251,6 +257,7 @@ def materialize_figures(figures, destination, *, previous=()):
     return output
 
 
+@timed_step('图集网页导出')
 def write_figure_report(task, destination):
     destination = _path(destination)
     figures = figure_catalog(task)

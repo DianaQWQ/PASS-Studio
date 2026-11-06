@@ -104,10 +104,10 @@ class MaxQuantPeptideTests(unittest.TestCase):
         self.assertEqual(pro['Sheet1'][0][:4],
                          ('Protein accession', 'Protein description',
                           'Gene name', 'Unique peptides'))
-        self.assertEqual(pro['Sheet1'][1],
+        self.assertEqual(pro['Sheet1'][1][:-1],
                          ('P2', 'beta [species]', 'gene2', 3,
                           4, 5, 6, 1, 2, 3))
-        self.assertEqual(ace['Sheet1'][2],
+        self.assertEqual(ace['Sheet1'][2][:-1],
                          ('P2', 22, 'K', 'beta [species]', 'gene2',
                           'AK(1)R', 40, 50, 60, 10, 20, 30))
         details = self.details(result)

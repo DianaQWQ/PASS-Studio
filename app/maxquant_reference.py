@@ -22,6 +22,7 @@ def _check(event):
 
 
 def search_reference(txt_dir):
+    from app.resume_store import input_digest
     txt=Path(txt_dir)
     project=txt.parent.parent.parent if txt.parent.name=="combined" and txt.parent.parent.name=="results" else txt.parent.parent if txt.parent.name=="combined" else txt
     info={"fasta_file":"","reference_file":"","assembly":"","annotation_release":"","fasta_sha256":"","reference_match":""}
@@ -43,8 +44,7 @@ def search_reference(txt_dir):
         candidates=[p for p in (project/"reference").glob("*") if p.is_file() and p.suffix.lower() in (".fasta",".faa",".fa")]
         if len(candidates)==1:info["fasta_file"]=str(candidates[0])
     if info["fasta_file"]:
-        with Path(info["fasta_file"]).open("rb") as stream:
-            info["fasta_sha256"]=hashlib.file_digest(stream,"sha256").hexdigest()
+        info["fasta_sha256"]=input_digest(info["fasta_file"])
     bundled=CONFIG_DIR/"maxquant-reference"
     metadata=bundled/"reference.json"
     if metadata.is_file():
@@ -58,8 +58,7 @@ def search_reference(txt_dir):
                 info[key]=record[key]
         candidate=bundled/record["filename"]
         if candidate.is_file() and (info["assembly"],info["annotation_release"])==(record["assembly"],record["annotation_release"]):
-            with candidate.open("rb") as stream:
-                if hashlib.file_digest(stream,"sha256").hexdigest()!=record["sha256"]:raise PipelineError("内置同版 NCBI 注释校验失败，请重新安装完整软件包。")
+            if input_digest(candidate)!=record["sha256"]:raise PipelineError("内置同版 NCBI 注释校验失败，请重新安装完整软件包。")
             info["reference_file"]=str(candidate)
             info["reference_match"]="verified_fasta_sha256" if verified else "source_manifest"
             if verified:
@@ -92,7 +91,7 @@ def fasta_annotations(path,event=None):
     return records
 
 
-def ncbi_annotations(path,event=None,expected_assembly=""):
+def ncbi_annotations(path,event=None,expected_assembly="", *, include_geneid=False):
     """Yield accession, official symbol, description from feature table/GFF3."""
     if not path:return
     path=Path(path)
@@ -101,7 +100,7 @@ def ncbi_annotations(path,event=None,expected_assembly=""):
     if lower.endswith((".xlsx",".xls",".csv")):
         raise PipelineError("请使用本次 FASTA 对应的 NCBI feature table 或 GFF3；不能复用旧 pro/ace 表。")
     if lower.endswith((".gff",".gff3",".gff.gz",".gff3.gz")):
-        yield from _gff(path,event,expected_assembly);return
+        yield from _gff(path,event,expected_assembly,include_geneid);return
     with _open(path) as stream:
         header=next(csv.reader(stream,delimiter="\t"),[])
         header=[h.lstrip("# ") for h in header]
@@ -117,11 +116,12 @@ def ncbi_annotations(path,event=None,expected_assembly=""):
             accession=(row.get("product_accession") or "").strip()
             if not accession:continue
             emitted+=1
-            yield accession,(row.get("symbol") or "").strip(),(row.get("name") or "").strip()
+            record=(accession,(row.get("symbol") or "").strip(),(row.get("name") or "").strip())
+            yield (*record,(row.get("GeneID") or "").strip()) if include_geneid else record
         if not emitted:raise PipelineError("NCBI feature table 没有带蛋白编号的 CDS。")
 
 
-def _gff(path,event,assembly):
+def _gff(path,event,assembly,include_geneid=False):
     nodes={};proteins=[]
     with _open(path) as stream:
         for number,line in enumerate(stream,1):
@@ -137,19 +137,34 @@ def _gff(path,event,assembly):
             attributes={k:unquote(v) for part in fields[8].split(";") if "=" in part for k,_,v in (part.partition("="),)}
             gene=attributes.get("gene") or attributes.get("gene_name") or (attributes.get("Name","") if fields[2] in ("gene","pseudogene") else "")
             parents=tuple(attributes.get("Parent","").split(","))
-            if attributes.get("ID"):nodes[attributes["ID"]]=(gene,parents)
+            geneids=tuple(re.findall(r"(?:^|,)GeneID:([^,]+)",attributes.get("Dbxref","")))
+            if attributes.get("ID"):nodes[attributes["ID"]]=(gene,parents,geneids)
             if fields[2]=="CDS":
                 accession=attributes.get("protein_id","")
                 if not accession and re.fullmatch(r"(?:[A-Z]{2}_\d+(?:\.\d+)?)",attributes.get("Name","")):accession=attributes["Name"]
-                if accession:proteins.append((accession,gene,parents,attributes.get("product","")))
+                if accession:proteins.append((accession,gene,parents,attributes.get("product",""),geneids))
     if not proteins:raise PipelineError("GFF 没有可识别的 protein_id。")
-    for accession,gene,parents,description in proteins:
-        if gene:yield accession,gene,description;continue
+    for accession,gene,parents,description,geneids in proteins:
+        # GeneID is read only from explicit Dbxref links, never from LOC/Name.
+        pending=list(parents);seen=set();ids=set(geneids)
+        while pending:
+            parent=pending.pop()
+            if parent in seen:continue
+            seen.add(parent);_,up,values=nodes.get(parent,("",(),()))
+            ids.update(values);pending.extend(up)
+        if gene:
+            for value in sorted(ids) or [""]:
+                yield (accession,gene,description,value) if include_geneid else (accession,gene,description)
+                if not include_geneid:break
+            continue
         pending=list(parents);seen=set();symbols=set()
         while pending:
             parent=pending.pop()
             if parent in seen:continue
-            seen.add(parent);symbol,up=nodes.get(parent,("",()))
+            seen.add(parent);symbol,up,_=nodes.get(parent,("",(),()))
             if symbol:symbols.add(symbol)
             else:pending.extend(up)
-        for symbol in sorted(symbols) or [""]:yield accession,symbol,description
+        for symbol in sorted(symbols) or [""]:
+            for value in sorted(ids) or [""]:
+                yield (accession,symbol,description,value) if include_geneid else (accession,symbol,description)
+                if not include_geneid:break

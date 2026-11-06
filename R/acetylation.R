@@ -87,12 +87,13 @@ read_acetyl_input <- function(path) {
   }
   header <- names(readxl::read_excel(path, sheet = 1, skip = 1,
                                      n_max = 0, .name_repair = "minimal"))
-  if (!identical(header, acetyl_headers)) {
+  has_geneid <- "NCBI GeneID" %in% header
+  if (!identical(header, c(acetyl_headers, if (has_geneid) "NCBI GeneID"))) {
     stop("ACE headers/order differ from the expected 12-column SCRaV/Con layout")
   }
   df <- as.data.frame(readxl::read_excel(
     path, sheet = 1, skip = 1,
-    col_types = c(rep("text", 6L), rep("list", 6L)),
+    col_types = c(rep("text", 6L), rep("list", 6L), if (has_geneid) "text"),
     .name_repair = "minimal"), check.names = FALSE)
   if (!nrow(df)) stop("ACE input has no site rows")
   if (acetyl_is_total_row(df)) df <- df[-nrow(df), , drop = FALSE]
@@ -124,12 +125,15 @@ read_correction_protein <- function(path) {
   }
   header <- names(readxl::read_excel(path, sheet = "Normalized_FC_Pval",
                                      n_max = 0, .name_repair = "minimal"))
-  if (!identical(header, protein_headers)) {
+  if (!identical(header[header != "NCBI GeneID"], protein_headers) || anyDuplicated(header)) {
     stop("Protein headers/order differ from the expected pro_centered.xlsx SCRaV/Con layout")
   }
   df <- as.data.frame(readxl::read_excel(
     path, sheet = "Normalized_FC_Pval",
-    col_types = c(rep("text", 4L), rep("list", 12L), rep("skip", 2L)),
+    col_types = vapply(header, function(x) {
+      if (x %in% c(protein_headers[1:4], "NCBI GeneID")) "text"
+      else if (x %in% protein_headers[5:16]) "list" else "skip"
+    }, character(1)),
     .name_repair = "minimal"), check.names = FALSE)
   if (!nrow(df)) stop("Protein input has no rows")
   accession <- trimws(df[["Protein accession"]])
@@ -246,6 +250,15 @@ acetyl_data_frame <- function(ace, protein) {
   full[["FC (Corrected)"]] <- fc
   full[["P-value (Corrected)"]] <- pvalue
   full[["Correction protein accession"]] <- correction_accession
+  if ("NCBI GeneID" %in% names(site)) {
+    # Only acetylation source rows participate; correction protein IDs never do.
+    ids_by_group <- split(site[["NCBI GeneID"]], factor(site_group, levels = seq_len(n)))
+    full[["NCBI GeneID"]] <- vapply(ids_by_group, function(values) {
+      ids <- unique(trimws(values))
+      if (length(ids) == 1L && !is.na(ids) && grepl("^[1-9][0-9]*$", ids)) ids
+      else NA_character_
+    }, character(1), USE.NAMES = FALSE)
+  }
 
   case_n <- rowSums(!is.na(corrected[, 1:3, drop = FALSE]) &
                       corrected[, 1:3, drop = FALSE] != 0)

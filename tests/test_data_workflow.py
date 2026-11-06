@@ -182,7 +182,7 @@ class BatchWorkflowTests(unittest.TestCase):
         for keys in ((), ("pca", "pca"), ("missing",)):
             with self.assertRaises(PipelineError):
                 workflow.run_dataset_graphs("protein", keys, self.source, {})
-        self.assertFalse(self.runs.exists())
+        self.assertTrue(all(p.suffix==".log" for p in self.runs.rglob("*") if p.is_file()))
         with patch.object(workflow, "run_dataset_graph", return_value=self.result("pca")):
             first = workflow.run_dataset_graphs("protein", ("pca",), self.source, {})
             second = workflow.run_dataset_graphs("protein", ("pca",), self.source, {})
@@ -197,7 +197,7 @@ class BatchWorkflowTests(unittest.TestCase):
         for settings in ([], "wrong", {"pca": None}, {"pca": []}, {"pca": {1: "bad key"}}, {1: {}}):
             with self.subTest(settings=settings), self.assertRaises(PipelineError):
                 workflow.run_dataset_graphs("protein", ("pca",), self.source, settings)
-        self.assertFalse(self.runs.exists())
+        self.assertTrue(all(p.suffix==".log" for p in self.runs.rglob("*") if p.is_file()))
 
 
 if __name__ == "__main__":

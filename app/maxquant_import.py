@@ -67,6 +67,9 @@ def _header(path):
     return fields
 
 
+from app.david_timing import timed_step
+
+@timed_step('识别MaxQuant目录')
 def inspect_maxquant(source):
     selected = Path(source).expanduser().resolve()
     if selected.is_file():
@@ -152,11 +155,12 @@ def _number(text, label, row, *, missing_zero=False, integer=False):
 
 class Annotations:
     def __init__(self):
-        self.exact = defaultdict(set); self.versionless = defaultdict(set); self.descriptions = {}
-    def add(self, accession, gene, description=""):
+        self.exact = defaultdict(set); self.versionless = defaultdict(set); self.descriptions = {}; self.gene_ids = defaultdict(set)
+    def add(self, accession, gene, description="", gene_id=""):
         accession = str(accession or "").strip(); gene = str(gene or "").strip()
         if not accession:
             return
+        self.gene_ids[accession].add(str(gene_id or "").strip())
         if gene:
             self.exact[accession].add(gene)
             self.versionless[re.sub(r"\.\d+$", "", accession)].add(gene)
@@ -168,11 +172,22 @@ class Annotations:
             return next(iter(names)), "ncbi_reference_exact"
         return "", "reference_ambiguous" if names else "unmapped"
 
+    def lookup_geneid(self, accession):
+        values = self.gene_ids.get(accession)
+        candidates = ";".join(sorted(v for v in values or () if v))
+        if values is None: return "", "unmapped", candidates
+        if len(values) > 1: return "", "reference_conflict" if "" not in values else "reference_incomplete", candidates
+        value = next(iter(values))
+        if not value: return "", "reference_missing_geneid", candidates
+        if not re.fullmatch(r"[1-9]\d*", value): return "", "reference_invalid_geneid", candidates
+        return value, "ncbi_reference_exact", candidates
 
+
+@timed_step('读取同物种注释')
 def read_annotations(path, event=None, expected_assembly=""):
     annotations = Annotations()
-    for accession,gene,description in ncbi_annotations(path,event,expected_assembly):
-        annotations.add(accession,gene,description)
+    for accession,gene,description,gene_id in ncbi_annotations(path,event,expected_assembly,include_geneid=True):
+        annotations.add(accession,gene,description,gene_id)
     return annotations
 
 
@@ -217,6 +232,7 @@ def _flags(row, values, protein):
     return reasons
 
 
+@timed_step('整理Excel导出')
 def _workbook(path, header, rows, title="", peptide_details=None):
     # Stream the large second part while keeping the scientific input sheet first.
     book = Workbook(write_only=True)
@@ -240,13 +256,20 @@ def _workbook(path, header, rows, title="", peptide_details=None):
             peptide_details.append_to(book)
         if Path(path).exists():
             raise PipelineError("输出工作簿已存在，未覆盖："+str(path))
-        book.save(partial)
+        from app.david_timing import span
+        from app.runtime_progress import emit
+        emit('工作簿压缩保存', 'app.maxquant_import._workbook')
+        with span('Excel导出', 'MaxQuant工作簿压缩保存', location='app.maxquant_import._workbook/save'):
+            book.save(partial)
         cancelled(peptide_details.event if peptide_details else None)
         partial.replace(path)
     finally:
         for output_sheet in book.worksheets:
             if not output_sheet.closed:
                 output_sheet.close()
+            writer = output_sheet._writer
+            if writer is not None and Path(writer.out).exists():
+                writer.cleanup()
         book.close()
         if partial.exists():
             partial.unlink()
@@ -281,7 +304,11 @@ def run_maxquant_import(source_dir, sample_mapping=None, options=None, cancel_ev
             raise PipelineError("注释参照不存在。")
     from app.runtime_progress import emit
     emit('校验 MaxQuant 输入与参考文件', 'app/maxquant_import.py → digest')
-    hashes = {key: digest(path) for key, path in paths.items()}
+    from app.resume_store import input_digest
+    from app.david_timing import span
+    input_bytes = sum(path.stat().st_size for path in set(paths.values()))
+    with span('步骤', f'MaxQuant读取输入SHA256：{len(set(paths.values()))}文件，{input_bytes}字节', location='app.maxquant_import.run_maxquant_import'):
+        hashes = {key: input_digest(path) for key, path in paths.items()}
     RUNS_DIR.mkdir(parents=True, exist_ok=True)
     from app.output_paths import new_run_dir
     folder = new_run_dir('maxquant', dataset=values['mode'], root=RUNS_DIR)
@@ -314,7 +341,7 @@ def run_maxquant_import(source_dir, sample_mapping=None, options=None, cancel_ev
             values, peptide_annotation, cancel_event)
         warnings.extend(peptide_details.warnings)
         audit_path = folder/"整理明细.csv"
-        audit_fields = ("table","source_row","maxquant_id","status","reasons","output_excel_row","representative_accession","gene","gene_source","all_proteins","positions","localization_probability")
+        audit_fields = ("table","source_row","maxquant_id","status","reasons","output_excel_row","representative_accession","gene","gene_source","all_proteins","positions","localization_probability","NCBI GeneID","gene_id_status","gene_id_candidates","gene_id_source")
         with audit_path.open("x", encoding="utf-8-sig", newline="") as audit_stream:
             audit = csv.DictWriter(audit_stream, fieldnames=audit_fields); audit.writeheader()
             for key in targets:
@@ -359,6 +386,7 @@ def run_maxquant_import(source_dir, sample_mapping=None, options=None, cancel_ev
                         if not reasons and (not accession or accession not in proteins):
                             reasons.append("missing_or_inconsistent_representative")
                         gene, gene_status = _gene(row, accession, annotations) if accession else ("", "unmapped")
+                        gene_id, gene_id_status, gene_id_candidates = annotations.lookup_geneid(accession)
                         if gene_status == "accession_placeholder" and accession in fasta and fasta[accession][0]:
                             gene=fasta[accession][0];gene_status="search_fasta_explicit_gene"
                         if not reasons and fasta and accession not in fasta and not (is_decoy(row) or row.get("Potential contaminant",row.get("Contaminant"))=="+" or accession.startswith(("REV__","CON__"))):
@@ -400,13 +428,14 @@ def run_maxquant_import(source_dir, sample_mapping=None, options=None, cancel_ev
                                            or _description(row, accession)
                                            or annotations.descriptions.get(accession, ""))
                             meta = [accession, description, gene, peptide] if protein else [accession, position, "K", description, gene, row.get("Modified sequence") or row.get("Acetyl (K) Probabilities", "")]
-                            output.append(meta+intensities); counts[key+"_output"] += 1
+                            output.append(meta+intensities+[gene_id]); counts[key+"_output"] += 1
+                            counts[key+"_geneid_"+gene_id_status] += 1
                             excel_row = len(output)+(1 if protein else 2)
-                        audit.writerow(dict(zip(audit_fields,(key,row_number,row.get("id",""),"excluded" if reasons else "kept",";".join(reasons),excel_row,accession,gene,gene_status,";".join(proteins),row.get("Positions within proteins",""),probability_text))))
+                        audit.writerow(dict(zip(audit_fields,(key,row_number,row.get("id",""),"excluded" if reasons else "kept",";".join(reasons),excel_row,accession,gene,gene_status,";".join(proteins),row.get("Positions within proteins",""),probability_text,gene_id,gene_id_status,gene_id_candidates,values["reference_file"]))))
                 if not output:
                     raise PipelineError(("蛋白组" if protein else "乙酰化位点")+"筛选后没有可输出记录，请检查参数和输入。")
                 path = folder/("pro.xlsx" if protein else "ace.xlsx")
-                headers = list(PROTEIN_META if protein else ACE_META)+[("LFQ intensity " if protein else "Intensity ")+s for s in canonical]
+                headers = list(PROTEIN_META if protein else ACE_META)+[("LFQ intensity " if protein else "Intensity ")+s for s in canonical]+["NCBI GeneID"]
                 _workbook(path, headers, output, "MaxQuant Acetyl (K) 位点总强度；原样整理，未进行蛋白丰度矫正" if not protein else "", peptide_details)
                 files["蛋白组输入 pro.xlsx" if protein else "乙酰化输入 ace.xlsx"] = path
         counts.update({"peptide_"+key: value for key, value in peptide_details.summary["counts"].items()})

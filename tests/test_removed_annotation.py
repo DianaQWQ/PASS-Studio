@@ -73,7 +73,7 @@ class AnnotationRetirementTests(unittest.TestCase):
         with patch.object(presets,'RUNS_DIR',self.root/'runs'):
             with self.assertRaisesRegex(PipelineError,'至少选择一个模块'):
                 presets.run_batch(old,[presets.BatchItem('one')])
-        self.assertFalse((self.root/'runs').exists())
+        self.assertTrue(all(p.suffix==".log" for p in (self.root/'runs').rglob("*") if p.is_file()))
         self.assertEqual(file.read_bytes(),before)
 
     def test_unrelated_empty_preset_remains_invalid(self):

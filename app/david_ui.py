@@ -25,7 +25,7 @@ Runner = Callable[..., RunResult]
 REGISTER_URL = "https://davidbioinformatics.nih.gov/webservice/register.htm"
 DATASETS = {"蛋白组": "protein", "乙酰化组": "acetyl"}
 DIRECTIONS = {"上下调一起": "both", "上调": "up", "下调": "down"}
-ID_CHOICES = {"RefSeq Protein（自动去版本号）": "REFSEQ_PROTEIN", "Official Gene Symbol": "OFFICIAL_GENE_SYMBOL", "NCBI GeneID": "ENTREZ_GENE_ID"}
+ID_CHOICES = {"RefSeq Protein（自动去版本号）": "REFSEQ_PROTEIN", "NCBI GeneID": "ENTREZ_GENE_ID"}
 COMMON_SPECIES = (
     "Siniperca chuatsi", "Danio rerio", "Homo sapiens", "Mus musculus", "Rattus norvegicus",
 )
@@ -100,7 +100,7 @@ class DavidPanel(tk.Frame):
         self.custom_box.grid(row=2,column=0,sticky="ew",pady=8);self.custom_box.grid_remove()
         self.custom_info=tk.StringVar(master=self,value="先在下方选择物种和编号类型，再导入文件或粘贴列表。")
         ttk.Label(self.custom_box,textvariable=self.custom_info,wraplength=410).pack(anchor="w")
-        self.custom_button=ttk.Button(self.custom_box,text="导入 / 粘贴 / 条件筛选与预览…",command=self._edit_custom)
+        self.custom_button=ttk.Button(self.custom_box,text="导入 / 粘贴 / 预览…",command=self._edit_custom)
         self.custom_button.pack(anchor="w",pady=7)
         source_box = ttk.LabelFrame(form, text="1  选择预处理结果", padding=12)
         self.source_box=source_box
@@ -139,7 +139,7 @@ class DavidPanel(tk.Frame):
         self.current_button.grid(row=0, column=2, padx=(6, 0))
         ttk.Label(
             source_box,
-            text="默认一次分别分析上调和下调，输出Up/Down双表；NCBI GeneID兼容已有核验结果。",
+            text="默认一次分别分析上调和下调，输出Up/Down双表；NCBI GeneID读取结果中的同名列。",
             foreground="#63758d", wraplength=410,
         ).grid(row=3, column=0, sticky="w", pady=(9, 0))
 
@@ -200,7 +200,7 @@ class DavidPanel(tk.Frame):
             david_box, textvariable=self.id_type_var, values=tuple(ID_CHOICES), state="readonly",
         )
         self.id_type_combo.grid(row=9, column=1, sticky="ew", pady=(10, 0))
-        ttk.Label(david_box, text="独立模式的合法GeneID可直接提交；预处理模式的GeneID沿用历史核验规则。",
+        ttk.Label(david_box, text="NCBI GeneID直接读取预处理结果的NCBI GeneID列；缺列时须重新提供含该列的结果。",
                   foreground="#63758d", wraplength=410).grid(row=10, column=0, columnspan=2, sticky="w", pady=(5, 0))
 
         self.extra_inputs = []
@@ -285,11 +285,15 @@ class DavidPanel(tk.Frame):
         else:
             self.source_box.grid();self.custom_box.grid_remove()
             for w in (*self.legacy_list_widgets,self.loc_label,self.loc_combo,self.legacy_help):w.grid()
+        if custom:
+            from app.david_custom import removed_input_message
+            warning=removed_input_message(self.custom_config)
+            if warning:self.custom_info.set(warning)
         if custom:self.resume_button.pack_forget()
         else:self.resume_button.pack(side='left',before=self.cancel_button,padx=(8,0))
         self.resume_button.configure(state='disabled' if custom else 'normal')
         if self.result is None and not self.app.running:
-            self.status_var.set('自定义基因集：导入或粘贴编号并预览；无需预处理结果。' if custom else '选择预处理结果，准备基因列表或在线提交 DAVID。')
+            self.status_var.set(warning if custom and warning else '自定义基因集：导入或粘贴编号并预览；无需预处理结果。' if custom else '选择预处理结果，准备基因列表或在线提交 DAVID。')
 
     def _custom_value(self):
         import copy
@@ -303,6 +307,9 @@ class DavidPanel(tk.Frame):
 
     def _edit_custom(self):
         if self.app.running:return
+        if self.id_type_var.get() not in ID_CHOICES:
+            from app.david_inputs import REMOVED_SYMBOL_NOTICE
+            messagebox.showerror("请重新选择编号类型",REMOVED_SYMBOL_NOTICE,parent=self.app);return
         from app.david_custom_ui import CustomSetEditor
         def accept(config):
             self.custom_config=config
@@ -311,7 +318,7 @@ class DavidPanel(tk.Frame):
             from app.david_custom import preview_inputs
             preview=preview_inputs(config,ID_CHOICES[self.id_type_var.get()],self.species_var.get())
             fg=preview['foreground']
-            self.custom_info.set(f"集合：{config['set_name']}；原始 {fg['raw_count']}，筛选后 {fg['selected_count']}，去重后编号 {fg['unique_count']}。本地预览未提交。")
+            self.custom_info.set(f"集合：{config['set_name']}；导入 {fg['raw_count']}，有效 {fg['counts'].get('included',0)+fg['counts'].get('duplicate',0)}，去重后编号 {fg['unique_count']}。本地预览未提交。")
         return CustomSetEditor(self.app,self._custom_value(),ID_CHOICES[self.id_type_var.get()],self.species_var.get(),accept)
 
     def _test_connection(self) -> None:
@@ -368,6 +375,9 @@ class DavidPanel(tk.Frame):
         try:
             from app.resume_store import read_checkpoint
             config = read_checkpoint(selected, "david-pair")["config"]
+            if config.get("id_type")=="OFFICIAL_GENE_SYMBOL":
+                from app.david_inputs import REMOVED_SYMBOL_NOTICE
+                raise PipelineError(REMOVED_SYMBOL_NOTICE)
             if config.get("prepare_only"): raise ValueError("列表准备记录尚未联网，请正常开始在线分析。")
             for variable, mapping, key in ((self.dataset_var, DATASETS, "dataset"), (self.id_type_var, ID_CHOICES, "id_type"),
                 (self.background_mode_var, BACKGROUND_CHOICES, "background_mode"), (self.loc_policy_var, LOC_CHOICES, "loc_policy")):
@@ -385,6 +395,9 @@ class DavidPanel(tk.Frame):
     def _start(self, prepare_only: bool, resume_from=None) -> None:
         if self.app.running:
             return
+        if self.id_type_var.get() not in ID_CHOICES:
+            from app.david_inputs import REMOVED_SYMBOL_NOTICE
+            messagebox.showerror("请重新选择编号类型",REMOVED_SYMBOL_NOTICE,parent=self.app);return
         source = self.source_var.get().strip()
         species = self.species_var.get().strip()
         email = self.email_var.get().strip()

@@ -30,10 +30,11 @@ main <- function() {
   options <- parse_module_args(commandArgs(trailingOnly = TRUE),
                                required = c("kind", "dataset", "source-dir", "settings"),
                                allowed = c("kind", "dataset", "source-dir",
-                                           "settings", "runs-dir"), usage = usage)
+                                           "settings", "runs-dir", "input-mode"), usage = usage)
   kind <- options[["kind"]]
   dataset <- options[["dataset"]]
-  source_run <- gm_read_source(dataset, options[["source-dir"]], kind)
+  custom <- "input-mode" %in% names(options) && identical(options[["input-mode"]], "custom")
+  source_run <- if (custom) gm_read_custom(options[["source-dir"]]) else gm_read_source(dataset, options[["source-dir"]], kind)
   settings_path <- normalizePath(options[["settings"]],
                                  winslash = "/", mustWork = TRUE)
   settings <- gm_read_settings(settings_path, kind, dataset)
@@ -75,7 +76,7 @@ main <- function() {
     source_dir = source_run$dir,
     source_workbook = source_run$workbook,
     source_sheet = source_run$sheet,
-    source_manifest_md5 = unname(tools::md5sum(source_manifest)),
+    source_manifest_md5 = if (custom) "" else unname(tools::md5sum(source_manifest)),
     source_workbook_md5 = unname(tools::md5sum(source_run$workbook)),
     source_rows = nrow(source_run$data),
     source_sample_columns = paste(source_run$intensity, collapse = "|"),

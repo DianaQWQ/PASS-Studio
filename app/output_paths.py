@@ -20,6 +20,7 @@ MODULE_NAMES={
     'composition':'联合组学组成柱图','de_bar':'联合差异基因柱图','de_venn':'联合差异基因韦恩图',
     'pca':'PCA主成分图','rsd':'RSD分布图','pearson':'Pearson相关热图',
     'heatmap_up':'上调热图','heatmap_down':'下调热图',
+    'heatmap_six':'差异热图_六样本','heatmap_mean':'差异热图_组均值',
     'go':'GO气泡图','go_bubble':'GO气泡图','kegg':'KEGG气泡图','kegg_bubble':'KEGG气泡图',
     'david':'GO和KEGG富集','maxquant':'数据整理','summary':'预处理上下调柱图',
     'site_count':'乙酰化位点数量统计','site_volcano':'乙酰化位点数火山图',
@@ -70,7 +71,7 @@ def child_output(folder):
     try:yield
     finally:_DESTINATION.reset(token)
 
-def new_run_dir(module, *, dataset='', root=None, label=None):
+def new_run_dir(module, *, dataset='', root=None, label=None, defer_timing=False):
     """Allocate the final path before any result file is written."""
     from app.proteomics import RUNS_DIR
     base=Path(_LAYOUT_ROOT.get() or root or str(RUNS_DIR)).resolve()
@@ -105,6 +106,12 @@ def new_run_dir(module, *, dataset='', root=None, label=None):
                             created_at=datetime.now().isoformat(timespec='seconds')))
         temp=registry.with_name(registry.name+'.'+uuid4().hex+'.tmp')
         temp.write_text(json.dumps(records,ensure_ascii=False,indent=2),encoding='utf-8');temp.replace(registry)
+        from app.david_timing import locate, timing_target
+        locate(name, dataset)
+        if defer_timing:
+            from app.david_timing import _SESSION
+            if _SESSION.get() is not None:_SESSION.get().pending = path
+        else:timing_target(path)
         return path
 
 def record_run_dir(label,root=None):
@@ -114,19 +121,30 @@ def record_run_dir(label,root=None):
     base.mkdir(parents=True,exist_ok=True)
     for index in range(1,100000):
         path=base/(_component(label)+(f'_{index}' if index>1 else ''))
-        try:path.mkdir();return path
+        try:
+            path.mkdir()
+            from app.david_timing import timing_target
+            timing_target(path)
+            return path
         except FileExistsError:continue
 
 def output_session(function):
     @functools.wraps(function)
     def wrapped(*args,**kwargs):
-        if _LAYOUT_ROOT.get() is not None:return function(*args,**kwargs)
+        from app.david_timing import timed_run, ensure_failure_target
+        execute = timed_run(function, generic=True)
+        def run():
+            try:return execute(*args, **kwargs)
+            except BaseException:
+                ensure_failure_target()
+                raise
+        if _LAYOUT_ROOT.get() is not None:return run()
         from app.proteomics import RUNS_DIR
         import inspect
         root=inspect.signature(function).bind_partial(*args,**kwargs).arguments.get('root')
         root=root or function.__globals__.get('RUNS_DIR',RUNS_DIR)
         root=Path(str(root))/f'{datetime.now():%Y%m%d_%H%M%S}_运行_{uuid4().hex[:8]}'
-        with scoped_run_root(root):return function(*args,**kwargs)
+        with scoped_run_root(root):return run()
     return wrapped
 
 def cli_run_dir(script,options,stage,dataset=''):
@@ -136,7 +154,7 @@ def cli_run_dir(script,options,stage,dataset=''):
          'custom_volcano':'custom-volcano','graph_matrix':values.get('--kind',''),
          'enzyme_graph':values.get('--kind',''),'external_venn':'external_venn',
          'site_count':'site_count','site_volcano':'site_volcano'}.get(stage,stage or script)
-    return new_run_dir(key,dataset=dataset)
+    return new_run_dir(key,dataset=dataset,defer_timing=True)
 
 def current_run_root(fallback):
     selected=_ACTIVE_ROOT.get()
@@ -211,7 +229,10 @@ def route_worker(kind):
                 from app.runtime_progress import operation, emit
                 with operation(getattr(app,'runtime_monitor',None),title,getattr(app,'cancel_event',None)):
                     emit('创建本次输出任务', 'app/output_paths.py → operation_scope')
-                    with operation_scope(app,project,dataset,title):return function(owner,*args,**kwargs)
+                    from app.david_timing import timed_run
+                    def execute(cancel_event=None):
+                        with operation_scope(app,project,dataset,title):return function(owner,*args,**kwargs)
+                    return timed_run(execute, generic=True)(cancel_event=getattr(app,'cancel_event',None))
             except Exception as error:
                 # Never fall back to the installation directory when the selected root fails.
                 if kind=='main':owner.events.put((args[0],'error',error))

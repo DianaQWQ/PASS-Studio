@@ -56,6 +56,9 @@ GENE_LIST_COLUMNS = (
 )
 
 
+from app.david_timing import timed_step
+
+@timed_step('九象限Excel导出')
 def _write_gene_list(plot_data: Path, destination: Path) -> None:
     """Export every plotted row; only group its existing quadrant, without recalculation."""
     if destination.exists():
@@ -149,7 +152,7 @@ def _settings(values: dict[str, str]) -> dict[str, str]:
 
 def _new_run_dir(kind):
     from app.output_paths import new_run_dir
-    return new_run_dir(kind, dataset='', root=RUNS_DIR)
+    return new_run_dir(kind, dataset='', root=RUNS_DIR, defer_timing=True)
 
 
 def _verify_inputs(protein_dir: str | Path, acetyl_dir: str | Path,
@@ -207,31 +210,34 @@ def run_joint_graph(
             str(protein.run_dir), str(acetyl.run_dir),
             str(settings_file), str(run_dir),
         ]
-        try:
-            process = _start_process(command, executable)
-        except OSError as exc:
-            raise PipelineError(f"无法启动 Rscript：{exc}") from exc
-        with process:
-            while True:
-                try:
-                    log, _ = process.communicate(timeout=0.25)
-                    break
-                except subprocess.TimeoutExpired:
-                    if cancel_event is not None and cancel_event.is_set():
-                        process.terminate()
-                        try:
-                            log, _ = process.communicate(timeout=5)
-                        except subprocess.TimeoutExpired:
-                            process.kill()
-                            log, _ = process.communicate()
-                        (run_dir / "graph.log").write_text(
-                            log or "", encoding="utf-8"
-                        )
-                        raise PipelineError(
-                            "本次绘图已取消；没有 complete 标记的输出不可使用。",
-                            log or "",
-                        )
-            return_code = process.returncode
+        from app.david_timing import span
+        with span("R子进程", "联合图R绘制", location="scripts/run_graph_joint.R") as timing:
+            try:
+                process = _start_process(command, executable)
+            except OSError as exc:
+                raise PipelineError(f"无法启动 Rscript：{exc}") from exc
+            with process:
+                while True:
+                    try:
+                        log, _ = process.communicate(timeout=0.25)
+                        break
+                    except subprocess.TimeoutExpired:
+                        if cancel_event is not None and cancel_event.is_set():
+                            process.terminate()
+                            try:
+                                log, _ = process.communicate(timeout=5)
+                            except subprocess.TimeoutExpired:
+                                process.kill()
+                                log, _ = process.communicate()
+                            (run_dir / "graph.log").write_text(
+                                log or "", encoding="utf-8"
+                            )
+                            raise PipelineError(
+                                "本次绘图已取消；没有 complete 标记的输出不可使用。",
+                                log or "",
+                            )
+                return_code = process.returncode
+            if return_code != 0: timing["status"] = "failed"
     log = log or ""
     (run_dir / "graph.log").write_text(log, encoding="utf-8")
     if return_code != 0:
