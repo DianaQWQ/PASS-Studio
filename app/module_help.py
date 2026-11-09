@@ -333,7 +333,7 @@ def graph_help(spec, values: Mapping[str, object] | None = None, *,
         "site": "完整 site-count-* 位点数量统计结果目录。",
         "external": "本模块要求的原始或人工注释文件，具体列结构见下方规则。",
         "external_pair": "两份具有可比较蛋白编号的 Excel 工作簿。",
-        "enrichment": "已有 DAVID Chart 表或支持的 GO 表文件夹。",
+        "enrichment": "本软件分析结果可带入本次 Chart 和已记录的来源信息。自定义富集表可直接使用 XLSX、CSV、TSV，GO 也支持分类文件夹。双表选择 Up 或 Down。自定义来源可填写本次输出文件夹名称。",
     }
     from app.matrix_input import options, KINDS, processing_rule
     custom_matrix=kind in KINDS and (values or {}).get('matrix_source')=='自定义文件'

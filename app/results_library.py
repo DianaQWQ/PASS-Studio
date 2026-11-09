@@ -314,15 +314,28 @@ class ResultsLibrary:
 
     def _prepare(self, project: str, dataset: str, title: str, status: str,
                  task_key: str | None, *, legacy: bool = False,
-                 created_at: str | None = None) -> tuple[dict, Path, Path]:
+                 created_at: str | None = None, folder_name: str = "") -> tuple[dict, Path, Path]:
         now = datetime.now(timezone.utc).astimezone()
         task_id = uuid.uuid4().hex
         dataset_key = _dataset_key(dataset)
         parent = self.project_folder(project) / _component(_DATASET_LABELS.get(dataset_key, dataset_key), "未分类数据")
         parent.mkdir(parents=True, exist_ok=True)
-        final = parent / f'{now:%Y%m%d_%H%M%S}_{_component(title, "分析结果", 48)}_{task_id[:8]}'
-        temporary = parent / (".pending-" + task_id)
-        temporary.mkdir()
+        if folder_name:
+            # Named direct tasks reserve the final directory atomically.
+            name = _component(folder_name, "分析结果", 48)
+            suffix = 1
+            while True:
+                final = parent / (name if suffix == 1 else f"{name}_{suffix}")
+                try:
+                    final.mkdir()
+                    break
+                except FileExistsError:
+                    suffix += 1
+            temporary = final
+        else:
+            final = parent / f'{now:%Y%m%d_%H%M%S}_{_component(title, "分析结果", 48)}_{task_id[:8]}'
+            temporary = parent / (".pending-" + task_id)
+            temporary.mkdir()
         task = {
             "schema_version": 1, "id": task_id, "task_key": task_key,
             "project": str(project), "dataset": dataset_key, "title": str(title),
@@ -332,6 +345,8 @@ class ResultsLibrary:
             "images": [], "source_dirs": [], "legacy": legacy, "warnings": [],
             "records": [], "name_mapping": {"project": str(project), "dataset": str(dataset), "title": str(title)},
         }
+        if folder_name:
+            task["name_mapping"]["requested_folder_name"] = folder_name
         if not legacy:
             for name in ("图片/PNG", "图片/PDF", "图片/SVG", "数据与参数"):
                 (temporary / name).mkdir(parents=True)
@@ -609,8 +624,8 @@ class ResultsLibrary:
                     task["images"].append(str(path))
 
 
-    def execution_scope(self, *, project: str, dataset: str, title: str):
-        return _DirectExecution(self, project, dataset, title)
+    def execution_scope(self, *, project: str, dataset: str, title: str, folder_name: str = ""):
+        return _DirectExecution(self, project, dataset, title, folder_name)
 
     def _direct_task_folder(self, results, task_key=None):
         if task_key and Path(task_key).is_absolute():
@@ -734,14 +749,16 @@ def _redact_contact(text):
 
 
 class _DirectExecution:
-    def __init__(self,library,project,dataset,title):
+    def __init__(self,library,project,dataset,title,folder_name):
         self.library=library;self.project=project;self.dataset=dataset;self.title=title;self.errors=[]
+        self.folder_name=folder_name
     def __enter__(self):
         from app.output_paths import bind_task
         with self.library._lock:
-            task,temporary,folder=self.library._prepare(self.project,self.dataset,self.title,"running",None,legacy=True)
+            task,temporary,folder=self.library._prepare(self.project,self.dataset,self.title,"running",None,
+                                                        legacy=True,folder_name=self.folder_name)
             task.update(storage_mode="direct",legacy=False,execution_state="running",task_key="direct:"+task["id"])
-            temporary.rename(folder)
+            if temporary != folder:temporary.rename(folder)
             self.folder=folder;self.run_root=folder/"完整结果";self.run_root.mkdir()
             self.task=task
             _write_json(folder/"执行信息.json",task)

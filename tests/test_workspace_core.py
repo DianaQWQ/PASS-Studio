@@ -188,6 +188,19 @@ class WorkspaceUITests(unittest.TestCase):
         os.environ.pop("PROMS_PASS_PATH_MAP",None)
         self.app=main.ProMSApp();self.app.withdraw();self.addCleanup(self.app.destroy)
 
+    def test_specialist_only_project_restores_picked_ids_with_no_dataset_selections(self):
+        self.app._show_page("gallery")
+        graph = self.app.graph_panel
+        graph.select_module("kegg_bubble", source_values={"enrichment_path": "chart.tsv"},
+                            parameter_values={"selection_mode": "指定通路 ID", "term_ids": "dre00010, dre00020"})
+        state = self.app.capture_workspace()
+        state["graphs"]["selections"] = {}
+        self.app.apply_workspace(state)
+        graph = self.app.graph_panel
+        self.assertEqual(graph.active_key, "kegg_bubble")
+        self.assertEqual(graph.parameter_vars["term_ids"].get(), "dre00010, dre00020")
+        self.assertEqual(graph.source_vars["enrichment_path"].get(), "chart.tsv")
+
     def test_session_restores_inputs_per_chart_settings_batch_rows_and_no_email(self):
         self.app.analysis_vars["case_group"].set("Drug")
         self.app.input_var.set("source.xlsx")

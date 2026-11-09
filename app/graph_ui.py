@@ -61,6 +61,10 @@ SOURCE_LABELS = {
     "external_file_2": "第二份输入文件",
     "enrichment_path": "DAVID Chart 导出表、在线结果 CSV 或同一组 GO 表格文件夹",
 }
+ENRICHMENT_GRAPHS = {"go_bubble", "kegg_bubble"}
+RESULT_CHART = "本软件分析结果"
+CUSTOM_CHART = "自定义富集表"
+CHART_METADATA = ("species", "id_type", "background", "dataset")
 
 
 def _default_adapters() -> tuple[Catalog, Runner]:
@@ -230,6 +234,12 @@ class LegacyGraphPanel(tk.Frame):
             "enrichment_path": tk.StringVar(master=app),
         }
         self.parameter_vars: dict[str, tk.StringVar] = {}
+        self.enrichment_sources: dict[str, dict[str, str]] = {}
+        self._syncing_enrichment = False
+        self._paired_enrichment = False
+        self._term_picker_area: ttk.LabelFrame | None = None
+        self.term_picker_status = tk.StringVar(self)
+        self.source_vars["enrichment_path"].trace_add("write", self._refresh_term_picker)
         self.saved_settings: dict[str, dict[str, str]] = {}
         self.modules: dict[str, ModuleSpec] = {}
         self.active_key = ""
@@ -299,24 +309,50 @@ class LegacyGraphPanel(tk.Frame):
             row = ttk.Frame(source_box)
             row.grid(row=index+1, column=0, sticky="ew", pady=(0, 8))
             row.grid_columnconfigure(0, weight=1)
-            ttk.Label(row, text=SOURCE_LABELS[key]).grid(
-                row=0, column=0, columnspan=3, sticky="w", pady=(0, 4)
-            )
-            ttk.Entry(row, textvariable=self.source_vars[key]).grid(
-                row=1, column=0, sticky="ew"
-            )
-            ttk.Button(
-                row, text="选择…", command=lambda field=key: self._choose_source(field)
-            ).grid(row=1, column=1, padx=(6, 0))
+            if key != "enrichment_path":
+                ttk.Label(row, text=SOURCE_LABELS[key]).grid(
+                    row=0, column=0, columnspan=3, sticky="w", pady=(0, 4)
+                )
+            entry = ttk.Entry(row, textvariable=self.source_vars[key])
+            entry.grid(row=1, column=0, sticky="ew")
+            choose = ttk.Button(row, text="选择…", command=lambda field=key: self._choose_source(field))
+            choose.grid(row=1, column=1, padx=(6, 0))
             if key == "enrichment_path":
-                ttk.Button(
+                self.enrichment_entry, self.enrichment_choose = entry, choose
+                self.enrichment_folder = ttk.Button(
                     row, text="选择文件夹…",
                     command=lambda field=key: self._choose_source(field, directory=True),
-                ).grid(row=1, column=2, padx=(6, 0))
+                )
+                self.enrichment_folder.grid(row=1, column=2, padx=(6, 0))
                 self.david_result_button = ttk.Button(
                     row, text="使用本次分析结果", command=lambda: self._use_current("enrichment_path"),
                 )
                 self.david_result_button.grid(row=2, column=0, columnspan=3, sticky="w", pady=(6, 0))
+                self.enrichment_mode = tk.StringVar(self, value=CUSTOM_CHART)
+                self.enrichment_mode_combo = ttk.Combobox(row, textvariable=self.enrichment_mode,
+                    values=(RESULT_CHART, CUSTOM_CHART), state="readonly", width=18)
+                self.enrichment_mode_combo.grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 5))
+                self.enrichment_mode.trace_add("write", self._show_enrichment_source)
+                self.source_vars[key].trace_add("write", self._enrichment_path_changed)
+                self.enrichment_metadata = tk.StringVar(self)
+                self.enrichment_metadata_label = ttk.Label(row, textvariable=self.enrichment_metadata,
+                    wraplength=315, justify="left")
+                self.enrichment_metadata_label.grid(row=3, column=0, columnspan=3, sticky="w", pady=(5, 0))
+                self.enrichment_direction_row = ttk.Frame(row)
+                self.enrichment_direction_row.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(5, 0))
+                ttk.Label(self.enrichment_direction_row, text="工作表方向").pack(side="left", padx=(0, 8))
+                self.enrichment_direction_combo = ttk.Combobox(self.enrichment_direction_row,
+                    values=("Up", "Down"), state="readonly", width=10)
+                self.enrichment_direction_combo.pack(side="left")
+                self.enrichment_folder_row = ttk.Frame(row)
+                self.enrichment_folder_row.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(7, 0))
+                ttk.Label(self.enrichment_folder_row, text="本次输出文件夹名称（可选）").pack(anchor="w")
+                self.enrichment_output_name = tk.StringVar(self)
+                ttk.Entry(self.enrichment_folder_row, textvariable=self.enrichment_output_name).pack(fill="x")
+                self.enrichment_output_name.trace_add("write", self._enrichment_output_changed)
+                self.enrichment_file_hint = tk.StringVar(self)
+                ttk.Label(row, textvariable=self.enrichment_file_hint, wraplength=315,
+                          foreground="#63758d").grid(row=6, column=0, columnspan=3, sticky="w", pady=(4, 0))
             elif key not in ("external_file", "external_file_2"):
                 ttk.Button(
                     row, text="使用本次结果",
@@ -405,19 +441,23 @@ class LegacyGraphPanel(tk.Frame):
         if spec is None:
             self.status_var.set(f"图形模块尚未接入：{key}")
             return False
+        self.module_var.set(spec.label)
+        self._select_module()
         if source_values:
             for field, value in source_values.items():
                 if field not in self.source_vars:
                     raise KeyError(f"未知图形输入字段：{field}")
+                if field == "enrichment_path" and key in ENRICHMENT_GRAPHS:
+                    self.enrichment_mode.set(CUSTOM_CHART)
                 self.source_vars[field].set(value)
-        self.module_var.set(spec.label)
-        self._select_module()
         if parameter_values:
             for name, value in parameter_values.items():
                 if name not in self.parameter_vars:
                     raise KeyError(f"未知图形参数：{name}")
                 self.parameter_vars[name].set(value)
             self._remember_settings()
+            if key in ENRICHMENT_GRAPHS:
+                self._show_enrichment_metadata()
         return True
 
     def _remember_settings(self) -> None:
@@ -438,6 +478,8 @@ class LegacyGraphPanel(tk.Frame):
         self.source_kind_var.set('输入来源：'+{'protein+acetyl':'用户选择的两份结果目录（直接读取所需 Excel）','enrichment':'已有富集结果表 / 文件夹','external_pair':'两份自定义文件','external':'自定义文件'}.get(spec.source_kind,'本软件分析结果'))
         self._show_source_fields(SOURCE_FIELDS[spec.source_kind])
         self._render_parameters(spec)
+        if spec.key in ENRICHMENT_GRAPHS:
+            self.enrichment_mode.set(self._enrichment_draft().get("mode", CUSTOM_CHART))
         self.run_button.configure(state="normal" if not self.app.running else "disabled")
 
     def help_document(self):
@@ -446,8 +488,11 @@ class LegacyGraphPanel(tk.Frame):
             return topic_help("gallery")
         source_field = {"protein": "protein_dir", "acetyl": "acetyl_dir"}.get(spec.source_kind)
         source = self.source_vars[source_field].get() if source_field else ""
-        return graph_help(spec, {key: variable.get() for key, variable in self.parameter_vars.items()},
-                          source_dir=source)
+        values = {key: variable.get() for key, variable in self.parameter_vars.items()}
+        if spec.key in ENRICHMENT_GRAPHS:
+            source = self.source_vars["enrichment_path"].get()
+            values = self._enrichment_settings(values)
+        return graph_help(spec, values, source_dir=source)
 
     def _show_source_fields(self, fields: tuple[str, ...]) -> None:
         for key, row in self.source_rows.items():
@@ -457,6 +502,7 @@ class LegacyGraphPanel(tk.Frame):
                 row.grid_remove()
 
     def _render_parameters(self, spec: ModuleSpec | None) -> None:
+        self._term_picker_area = None
         for child in self.settings_box.winfo_children():
             child.destroy()
         self.parameter_vars = {}
@@ -472,6 +518,8 @@ class LegacyGraphPanel(tk.Frame):
             )
             self.parameter_vars[parameter.key] = variable
             if parameter.key in KEYS or parameter.key in ("matrix_source","matrix_import"): continue
+            if spec.key in ENRICHMENT_GRAPHS and parameter.key in (*CHART_METADATA, "direction"):
+                continue
             index=visible_row; visible_row+=1
             ttk.Label(self.settings_box, text=parameter.label).grid(
                 row=index, column=0, sticky="w", padx=(0, 8), pady=5
@@ -485,11 +533,159 @@ class LegacyGraphPanel(tk.Frame):
             else:
                 widget = ttk.Entry(self.settings_box, textvariable=variable)
             widget.grid(row=index, column=1, sticky="ew", pady=5)
+            if parameter.key == "term_ids" and spec.key in ENRICHMENT_GRAPHS:
+                self._term_picker_area = ttk.LabelFrame(self.settings_box, text="从富集表勾选通路", padding=6)
+                self._term_picker_area.grid(row=visible_row, column=0, columnspan=2, sticky="ew", pady=(0, 6))
+                ttk.Button(self._term_picker_area, text="查看并勾选…", command=self._pick_enrichment_terms).pack(anchor="w")
+                ttk.Label(self._term_picker_area, textvariable=self.term_picker_status,
+                          wraplength=315, justify="left").pack(anchor="w", pady=(4, 0))
+                visible_row += 1
+        if self._term_picker_area is not None:
+            for key in ("selection_mode", "direction", "term_ids"):
+                self.parameter_vars[key].trace_add("write", self._refresh_term_picker)
+            self._refresh_term_picker()
+        if spec.key in ENRICHMENT_GRAPHS:
+            self.enrichment_direction_combo.configure(textvariable=self.parameter_vars["direction"])
+            self.parameter_vars["direction"].trace_add("write", self._enrichment_direction_changed)
         if spec.parameters: style_button(self.settings_box,self.parameter_vars,row=visible_row)
         if not spec.parameters:
             ttk.Label(
                 self.settings_box, text="此图形使用内置参数。", foreground="#63758d",
             ).grid(row=0, column=0, sticky="w")
+
+    def _enrichment_draft(self):
+        return self.enrichment_sources.setdefault(self.active_key, {})
+
+    def _enrichment_prefix(self):
+        return "result" if self.enrichment_mode.get() == RESULT_CHART else "custom"
+
+    def _show_enrichment_source(self, *_args):
+        if self.active_key not in ENRICHMENT_GRAPHS:
+            return
+        draft = self._enrichment_draft()
+        prefix = self._enrichment_prefix()
+        draft["mode"] = self.enrichment_mode.get()
+        custom = prefix == "custom"
+        self._syncing_enrichment = True
+        try:
+            self.source_vars["enrichment_path"].set(draft.get(prefix + "_path", ""))
+            self.parameter_vars["direction"].set(draft.get(prefix + "_direction", ""))
+            self.enrichment_output_name.set(draft.get("output_name", ""))
+        finally:
+            self._syncing_enrichment = False
+        self.source_kind_var.set("输入来源")
+        self.enrichment_entry.configure(state="normal" if custom else "readonly")
+        for widget, visible in ((self.enrichment_choose, custom),
+                                (self.enrichment_folder, custom and self.active_key == "go_bubble"),
+                                (self.enrichment_folder_row, custom),
+                                (self.david_result_button, not custom),
+                                (self.enrichment_metadata_label, not custom)):
+            widget.grid() if visible else widget.grid_remove()
+        self._refresh_enrichment_file()
+        self._show_enrichment_metadata()
+
+    def _enrichment_path_changed(self, *_args):
+        if self.active_key in ENRICHMENT_GRAPHS and not self._syncing_enrichment:
+            self._enrichment_draft()[self._enrichment_prefix() + "_path"] = self.source_vars["enrichment_path"].get()
+            self._refresh_enrichment_file()
+
+    def _enrichment_output_changed(self, *_args):
+        if self.active_key in ENRICHMENT_GRAPHS and not self._syncing_enrichment:
+            self._enrichment_draft()["output_name"] = self.enrichment_output_name.get()
+
+    def _enrichment_direction_changed(self, *_args):
+        if not self._syncing_enrichment and self.active_key in ENRICHMENT_GRAPHS:
+            self._enrichment_draft()[self._enrichment_prefix() + "_direction"] = self.parameter_vars["direction"].get()
+            self._show_enrichment_metadata()
+
+    def _refresh_enrichment_file(self):
+        from app.enrichment import chart_has_paired_sheets
+
+        path = self.source_vars["enrichment_path"].get().strip()
+        self._paired_enrichment = False
+        hint = ""
+        if self._enrichment_prefix() == "custom":
+            formats = "XLSX、CSV、TSV 或 GO 分类文件夹" if self.active_key == "go_bubble" else "XLSX、CSV 或 TSV"
+            hint = formats + "。输出名称留空时自动命名，重名创建新目录。"
+        try:
+            if path and Path(path).exists():
+                self._paired_enrichment = chart_has_paired_sheets(path)
+        except (OSError, ValueError, PipelineError) as exc:
+            hint = str(exc)
+        if self._paired_enrichment:
+            self.enrichment_direction_row.grid()
+            direction = self.parameter_vars["direction"]
+            if direction.get().casefold() in {"up", "down"}:
+                direction.set(direction.get().title())
+            else:
+                direction.set("")
+        else:
+            self.enrichment_direction_row.grid_remove()
+        self.enrichment_file_hint.set(hint)
+
+    def _show_enrichment_metadata(self):
+        if not self._enrichment_draft().get("result_path"):
+            self.enrichment_metadata.set("使用本次分析结果，带入已记录的来源信息。")
+            return
+        values = [self.parameter_vars[key].get() or "未知" for key in (*CHART_METADATA, "direction")]
+        species, id_type, background, dataset, direction = values
+        self.enrichment_metadata.set(f"物种：{species} · 编号：{id_type}\n背景：{background} · 数据：{dataset}\n方向／集合：{direction}")
+
+    def _enrichment_settings(self, settings):
+        if self._enrichment_prefix() != "custom":
+            return settings
+        return {**settings, **dict.fromkeys(CHART_METADATA, ""),
+                "direction": settings["direction"] if self._paired_enrichment else ""}
+
+    def _refresh_term_picker(self, *_args) -> None:
+        if self._term_picker_area is None:
+            return
+        from app.enrichment import SELECTION_MODES
+
+        if self.parameter_vars["selection_mode"].get() != SELECTION_MODES[2]:
+            self._term_picker_area.grid_remove()
+            return
+        self._term_picker_area.grid()
+        if self.source_vars["enrichment_path"].get().strip():
+            self.term_picker_status.set("打开时读取当前富集表和方向，可手填或从表中勾选。")
+        else:
+            self.term_picker_status.set("请先选择富集结果文件或 GO 文件夹。")
+
+    def _pick_enrichment_terms(self) -> None:
+        if self.app.running:
+            return
+        from app.enrichment import read_david, term_id_keys
+        from app.enrichment_picker import EnrichmentTermPicker, missing_terms_message
+
+        source = self.source_vars["enrichment_path"].get().strip()
+        if not source:
+            self.term_picker_status.set("请先选择富集结果文件或 GO 文件夹。")
+            return
+        kind = self.active_key.split("_")[0]
+        self._refresh_enrichment_file()
+        direction = self.parameter_vars["direction"].get().strip()
+        if self._enrichment_prefix() == "custom" and not self._paired_enrichment:
+            direction = ""
+        term_ids = self.parameter_vars["term_ids"]
+        try:
+            records, _ = read_david(source, kind, direction=direction, dataset="", species="", background="")
+        except Exception as exc:
+            self.term_picker_status.set(f"无法读取当前富集表：{Path(source).name} · {exc}")
+            return
+        missing = term_id_keys(term_ids.get()) - {row["term_id"].casefold() for row in records}
+        warning = missing_terms_message(missing) if missing else ""
+        if not records:
+            message = f"当前方向没有可勾选的 {kind.upper()} 条目。"
+            self.term_picker_status.set(f"{message} {warning}".strip())
+            return
+        self.term_picker_status.set(warning or f"已读取当前表的 {len(records)} 条 {kind.upper()} 通路。")
+
+        def apply(ids):
+            term_ids.set(ids)
+            self._remember_settings()
+            self.term_picker_status.set(f"已应用 {len(term_id_keys(ids))} 个通路 ID。")
+
+        EnrichmentTermPicker(self, records, term_ids.get(), f"{source}\n{kind.upper()} · {direction or '未指定方向'}", apply)
 
     def _choose_source(self, field: str, *, directory: bool = False, file: bool = False) -> None:
         current = self.source_vars[field].get().strip()
@@ -500,7 +696,7 @@ class LegacyGraphPanel(tk.Frame):
             chosen = filedialog.askopenfilename(
                 parent=self.app, initialdir=str(initial),
                 filetypes=[
-                    ("数据文件", "*.xlsx *.xls *.csv *.tsv"),
+                    ("数据文件", "*.xlsx *.csv *.tsv" if field == "enrichment_path" else "*.xlsx *.xls *.csv *.tsv"),
                     ("所有文件", "*.*"),
                 ],
             )
@@ -556,24 +752,37 @@ class LegacyGraphPanel(tk.Frame):
             messagebox.showinfo("没有可绘制条目", f"本次 {label} 没有返回条目，请检查分析条件。", parent=self.app)
             return
         metrics = result.metrics
-        selected_direction = self.parameter_vars["direction"].get() if metrics.get("direction") == "both" else ""
-        if selected_direction:
+        selected_direction = ""
+        if metrics.get("direction") == "both":
             kind = "go" if is_go else "kegg"
-            if selected_direction not in {"Up", "Down"}:
-                messagebox.showinfo("选择出图方向", "本次为上下调双表，请选择Up或Down分别绘图。", parent=self.app)
+            available = [fold.title() for fold in ("up", "down") if metrics.get(fold + "_status") == "complete"
+                         and int(metrics.get(fold + "_" + kind + "_terms", "0")) > 0]
+            if not available:
+                messagebox.showinfo("没有可绘制条目", "本次上下调均未成功返回该分类条目。", parent=self.app)
                 return
-            fold = selected_direction.lower()
-            if metrics.get(fold + "_status") != "complete" or int(metrics.get(fold + "_" + kind + "_terms", "0")) == 0:
-                messagebox.showinfo("该方向没有结果", "所选方向尚未成功返回该分类条目，请检查DAVID任务记录。", parent=self.app)
-                return
-        self.select_module(spec.key, source_values={"enrichment_path": str(path)}, parameter_values={
-            "species": metrics.get("species", ""),
-            "dataset": "自定义基因集" if metrics.get("dataset")=="custom" else "乙酰化组" if metrics.get("dataset") == "acetyl" else "蛋白组",
-            "direction": metrics.get("set_name") or selected_direction or ("All" if metrics.get("foreground_file") else "Down" if metrics.get("direction") == "down" else "Up"),
-            "background": metrics.get("background_label", "自定义背景" if metrics.get("background") == "custom" else "DAVID 默认背景"),
-            "id_type": metrics.get("id_type", "OFFICIAL_GENE_SYMBOL"),
-        })
+            saved = self._enrichment_draft().get("result_direction")
+            selected_direction = saved if saved in available else available[0]
+        self.set_enrichment_result(path, metrics, selected_direction)
         self.status_var.set(f"已载入本次 {label}，可调整参数后生成图形。")
+
+    def set_enrichment_result(self, path, metrics, selected_direction=""):
+        """Bind the actual DAVID result to this graph's result-mode draft."""
+        direction = metrics.get("set_name") or selected_direction.title()
+        if not direction:
+            direction = ("All" if metrics.get("foreground_file") else
+                         {"up": "Up", "down": "Down"}.get(metrics.get("direction"), ""))
+        values = {
+            "species": metrics.get("species", ""),
+            "dataset": {"custom": "自定义基因集", "acetyl": "乙酰化组", "protein": "蛋白组"}.get(metrics.get("dataset"), ""),
+            "background": metrics.get("background_label") or
+                          {"custom": "自定义背景", "david": "DAVID 默认背景"}.get(metrics.get("background"), ""),
+            "id_type": metrics.get("id_type", ""),
+        }
+        for key, value in values.items():
+            self.parameter_vars[key].set(value)
+        self._enrichment_draft().update(result_path=str(path), result_direction=direction)
+        self.enrichment_mode.set(RESULT_CHART)
+        self._remember_settings()
 
     def _start(self) -> None:
         if self.app.running:
@@ -592,6 +801,16 @@ class LegacyGraphPanel(tk.Frame):
             return
         self._remember_settings()
         settings = self.saved_settings[spec.key].copy() if spec.parameters else {}
+        folder_name = ""
+        if spec.key in ENRICHMENT_GRAPHS:
+            self._refresh_enrichment_file()
+            settings["direction"] = self.parameter_vars["direction"].get()
+            if self._paired_enrichment and settings["direction"] not in {"Up", "Down"}:
+                messagebox.showinfo("选择工作表方向", "请选择 Up 或 Down 分别出图。", parent=self.app)
+                return
+            settings = self._enrichment_settings(settings)
+            if self._enrichment_prefix() == "custom":
+                folder_name = self.enrichment_output_name.get().strip()
         from app.graphs import GraphSource
 
         source = GraphSource(**source_values)
@@ -617,6 +836,7 @@ class LegacyGraphPanel(tk.Frame):
         threading.Thread(
             target=self._worker,
             args=(spec.key, source, settings, self.app.cancel_event),
+            kwargs={"folder_name": folder_name} if folder_name else {},
             daemon=True,
         ).start()
         self._schedule_poll()
@@ -624,7 +844,7 @@ class LegacyGraphPanel(tk.Frame):
     @route_worker("graph")
     def _worker(
         self, key: str, source: object, settings: dict[str, str],
-        cancel_event: threading.Event,
+        cancel_event: threading.Event, *, folder_name: str = "",
     ) -> None:
         try:
             from app.output_paths import _ACTIVE_TASK
@@ -654,7 +874,10 @@ class LegacyGraphPanel(tk.Frame):
             return
         if kind=='task':
             self._task_folder=Path(payload)
-            self.result_owner_var.set('本次结果任务：'+self._task_folder.name+' · 项目：'+str(self._run_project or '当前项目'))
+            if self.running_key in ENRICHMENT_GRAPHS:
+                self.result_owner_var.set('本次输出目录：'+str(self._task_folder))
+            else:
+                self.result_owner_var.set('本次结果任务：'+self._task_folder.name+' · 项目：'+str(self._run_project or '当前项目'))
             self._schedule_poll();return
         finished_key = self.running_key
         self.running_key = ""
@@ -1071,6 +1294,10 @@ class GraphPanel(tk.Frame):
                         return True
             self.notebook.select(self.legacy)
         return self.legacy.select_module(key, source_values=source_values, parameter_values=parameter_values)
+
+    def select_enrichment_result(self, key, source, metrics, direction=""):
+        if self.select_module(key):
+            self.legacy.set_enrichment_result(source, metrics, direction)
 
     def _module_changed(self, event: object = None) -> None:
         if not self._legacy_mode:

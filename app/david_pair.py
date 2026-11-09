@@ -181,21 +181,29 @@ def run_david_pair(source_dir, dataset, species, email, *, ease_threshold=1.0, m
                     f"，编号 {row['submitted_ids']}，GO {row['go_terms']}，KEGG {row['kegg_terms']}" +
                     ('；' + row['error'] if row['error'] else '') for row in summary)
     log += '\n上下调分别富集，结果以Up/Down两张工作表保存。'
+    metrics['summary']=log
+    d._manifest(folder / 'run_info.tsv', metrics)
     (folder / 'analysis.log').write_text(log, encoding='utf-8')
     return RunResult(folder, metrics, files, log)
 
 
 @output_session
-def run_paired_graph(module_key, result, settings, cancel_event=None):
+def run_paired_graph(module_key, result, settings, cancel_event=None, resume_from=None):
     from app.graphs import run_graph, GraphSource
     from app.david_analysis import _manifest, _cancelled
     from app.runtime_progress import emit
     folder = _new_folder('david-paired-' + module_key, result.metrics['dataset'])
+    from app.resume_store import Checkpoint, input_snapshot, read_checkpoint
+    config=dict(module=module_key,settings=settings,dataset=result.metrics['dataset'],species=result.metrics['species'])
+    index=Checkpoint(folder,'paired-plot',config,{},resume_from)
+    previous=index.data.get('partial',{}).copy()
     files, outcomes = {}, []
     selected = 0
     kind = 'go' if module_key == 'go_bubble' else 'kegg'
     for direction in ('up', 'down'):
-        _cancelled(cancel_event)
+        if cancel_event is not None and cancel_event.is_set():
+            outcomes.append(dict(direction=direction,module=module_key,status='cancelled',reason='绘图已取消',benjamini_threshold=settings.get('benjamini_threshold','1')))
+            continue
         values = {**settings, 'species': result.metrics['species'],
                   'dataset': '蛋白组' if result.metrics['dataset'] == 'protein' else '乙酰化组',
                   'direction': direction.title(), 'background': result.metrics.get('background_label','未知（旧表）'),
@@ -206,15 +214,22 @@ def run_paired_graph(module_key, result, settings, cancel_event=None):
             if result.metrics.get(direction + '_status') != 'complete':
                 state, message = 'blocked', '该方向 DAVID 未完成，无法绘图。'
             else:
-                with child_output(folder / ('上调' if direction=='up' else '下调')):
-                    plotted = run_graph(module_key, GraphSource(enrichment_path=str(result.files['GO Chart' if kind == 'go' else 'KEGG Chart'])), values, cancel_event)
+                checkpoint_folder=folder/'运行记录'/('上调' if direction=='up' else '下调')
+                checkpoint_folder.mkdir(parents=True,exist_ok=True)
+                original=(Path(result.metrics[direction+'_result_dir'])/'DAVID_results.xlsx' if result.metrics.get(direction+'_result_dir') else Path(result.files['GO Chart' if kind=='go' else 'KEGG Chart']))
+                checkpoint=Checkpoint(checkpoint_folder,'paired-plot-direction',values,input_snapshot({'enrichment_path':str(original)}),previous.get(direction))
+                index.data.setdefault('partial',{})[direction]=str(checkpoint.path);index.save()
+                plotted=checkpoint.get('plot')
+                if plotted is None:
+                    with child_output(folder / ('上调' if direction=='up' else '下调')):
+                        plotted = run_graph(module_key, GraphSource(enrichment_path=str(result.files['GO Chart' if kind == 'go' else 'KEGG Chart'])), values, cancel_event)
+                    checkpoint.put('plot',plotted)
                 files.update({direction.title() + ' · ' + label: path for label, path in plotted.files.items()})
                 state = 'empty' if plotted.metrics.get('outcome')=='empty' else 'complete'
                 message = plotted.metrics.get('reason') or ('导入 '+plotted.metrics.get('total_terms','?')+' 条，筛选 '+plotted.metrics.get('selected_terms','?')+' 条；本地绘图 Benjamini≤'+values.get('benjamini_threshold','1'))
                 if state=='complete': selected += 1
         except Exception as exc:
-            if cancel_event is not None and cancel_event.is_set(): raise
-            state, message = 'failed', str(exc)
+            state, message = ('cancelled' if cancel_event is not None and cancel_event.is_set() else 'failed'), str(exc)
             (folder/(direction+'-error.log')).write_text(str(exc)+'\n'+getattr(exc,'log',''),encoding='utf-8')
         outcomes.append({'direction':direction, 'module':module_key, 'status':state,
                          'reason':message, 'benjamini_threshold':values.get('benjamini_threshold','1')})
@@ -223,11 +238,12 @@ def run_paired_graph(module_key, result, settings, cancel_event=None):
     details = folder/'direction-outcomes.json'
     details.write_text(json.dumps(outcomes,ensure_ascii=False,indent=2),encoding='utf-8')
     files['上下调状态与筛选条件']=details
+    files['续跑记录']=index.path
     failed = any(x['status'] in ('failed','blocked') for x in outcomes)
     succeeded = any(x['status'] in ('complete','empty') for x in outcomes)
-    metrics = {'status': 'partial' if failed and succeeded else 'failed' if failed else 'complete',
+    metrics = {'status': 'cancelled' if cancel_event is not None and cancel_event.is_set() else 'partial' if failed and succeeded else 'failed' if failed else 'complete',
                'stage': 'david-paired-plot', 'direction': 'both',
-               'outcome': 'empty' if not selected and not failed else 'plots',
+               'outcome': 'cancelled' if cancel_event is not None and cancel_event.is_set() else 'empty' if not selected and not failed else 'plots',
                'dataset': result.metrics['dataset'], 'module': module_key, 'plots': str(selected),
                'benjamini_threshold':settings.get('benjamini_threshold','1'),
                'source_run_dir': str(result.run_dir),

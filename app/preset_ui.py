@@ -404,7 +404,9 @@ class PresetPanel(WorkflowEditorMixin, tk.Frame):
         self.resume_button = ttk.Button(run_box, text="继续未完成批次…", command=self._resume)
         self.resume_button.grid(row=4, column=0, columnspan=2, sticky="w", pady=(8, 0))
         ttk.Button(run_box,text="修改参数并补图…",command=self._load_for_replot).grid(row=5,column=0,sticky="w",pady=4)
-        ttk.Button(run_box,text="查看详细日志",command=lambda:self.app._open_raw_path(self.batch_result.run_dir/"batch.log") if self.batch_result else None).grid(row=5,column=1,sticky="w",pady=4)
+        self._detail_log_path=None
+        self.detail_log_button=ttk.Button(run_box,text="查看详细日志",command=self._open_detail_log,state="disabled")
+        self.detail_log_button.grid(row=5,column=1,sticky="w",pady=4)
         self.detail_var=tk.StringVar(master=self.app)
         ttk.Label(run_box,textvariable=self.detail_var,wraplength=880,justify="left").grid(row=6,column=0,columnspan=4,sticky="w",pady=4)
         ttk.Checkbutton(run_box, text="结束后自动打开网页总览", variable=self.auto_open_overview_var).grid(
@@ -1034,24 +1036,42 @@ class PresetPanel(WorkflowEditorMixin, tk.Frame):
                                          for key in missing))
         return warnings
 
-    def _resume(self) -> None:
+    def _resume(self, selected=None) -> None:
         if self.app.running: return
-        selected = filedialog.askopenfilename(parent=self.app, title="选择批处理续跑记录", filetypes=(("续跑记录", "resume.json"),))
+        if selected is None:
+            from app.resume_store import unfinished_batches
+            candidates=unfinished_batches(self.app.results_library,self.app.project_name_var.get().strip() or '默认项目')
+            if not candidates:
+                messagebox.showinfo("继续未完成步骤","当前项目没有可读取的未完成批次记录。旧记录缺失时不能自动重建输入。",parent=self.app);return
+            selected=candidates[0]['path']
+            if len(candidates)>1:
+                dialog=tk.Toplevel(self.app);dialog.title("选择未完成批次");dialog.geometry("900x380")
+                table=ttk.Treeview(dialog,columns=('name','time','steps'),show='headings',selectmode='browse')
+                for key,label in (('name','批次名称'),('time','时间'),('steps','未完成步骤')):table.heading(key,text=label)
+                table.pack(fill='both',expand=True)
+                for i,candidate in enumerate(candidates):table.insert('','end',iid=str(i),values=(candidate['title'],candidate['time'],candidate['pending']))
+                table.selection_set('0');table.focus('0');choice=[]
+                def accept():
+                    if table.selection():choice.append(candidates[int(table.selection()[0])]['path']);dialog.destroy()
+                ttk.Button(dialog,text="继续所选批次",command=accept).pack(pady=8)
+                dialog.transient(self.app);dialog.grab_set();self.app.wait_window(dialog)
+                selected=choice[0] if choice else None
         if not selected: return
         try:
             from app.resume_store import read_checkpoint
             saved = read_checkpoint(selected, "batch")
-            if saved.get("replot_from"):
-                self._load_for_replot(selected);self._start();return
             config = saved["config"]
             preset = WorkflowPreset(**{**config["preset"], "stages": tuple(config["preset"]["stages"])})
             self.presets[preset.name] = preset
             self.preset_var.set(preset.name)
             self._select_preset()
+            self._replot_from = saved.get("replot_from")
+            self._replot_layout = preset.source_layout
             for iid in self.table.get_children(): self.table.delete(iid)
             self.rows.clear()
             for row in config["items"]:
                 self._append_row(row)
+            self._update_dependencies()
         except Exception as exc:
             messagebox.showerror("无法续跑", str(exc), parent=self.app); return
         self._start(selected, preset)
@@ -1059,7 +1079,7 @@ class PresetPanel(WorkflowEditorMixin, tk.Frame):
     def _start(self, resume_from=None, resume_preset=None) -> None:
         if self.app.running:
             return
-        stages = self._selected_stages()
+        stages = resume_preset.stages if resume_preset is not None else self._selected_stages()
         if not stages:
             messagebox.showerror("缺少模块", "请勾选至少一个运行模块。", parent=self.app)
             return
@@ -1068,8 +1088,8 @@ class PresetPanel(WorkflowEditorMixin, tk.Frame):
             messagebox.showerror("缺少数据", "请添加至少一组数据。", parent=self.app)
             return
         current = self.presets.get(self.preset_var.get())
-        preset = self._snapshot(current.name if current else "临时预设")
-        if current is not None and preset != current:
+        preset = resume_preset if resume_preset is not None else self._snapshot(current.name if current else "临时预设")
+        if resume_preset is None and current is not None and preset != current:
             preset = self._snapshot(("临时修改 · " + current.name)[:80])
         if resume_preset is not None: preset = resume_preset
         david_email = self.david_email_var.get().strip() if "david_enrichment" in stages else ""
@@ -1096,6 +1116,9 @@ class PresetPanel(WorkflowEditorMixin, tk.Frame):
         self.open_summary_button.configure(state="disabled")
         self.open_overview_button.configure(state="disabled")
         self.batch_result = None
+        self._detail_log_path=None
+        self.detail_log_button.configure(state="disabled")
+        self.detail_var.set("本次任务正在启动：检查输入快照和续跑条件。")
         self.progress.configure(maximum=max(1, len(items) * len(stages)), value=0)
         self.status_var.set(f"正在运行：共 {len(items)} 组，{len(stages)} 个模块。")
         self._set_log("")
@@ -1123,8 +1146,13 @@ class PresetPanel(WorkflowEditorMixin, tk.Frame):
                 **({"replot_from": replot_from} if replot_from else {}),
             )
         except Exception as exc:
-            note_output_error(exc)
-            self.events.put(("error", exc))
+            from app.output_paths import _ACTIVE_TASK
+            task=_ACTIVE_TASK.get()
+            if task is not None:exc.batch_log_path=task.run_root/"错误日志.txt"
+            import traceback
+            frames=traceback.extract_tb(exc.__traceback__)
+            exc.batch_step="批次启动／续跑校验"+(" · "+frames[-1].name if frames else "")
+            raise  # Route the error only after the existing task scope writes its log.
         else:
             self.events.put(("complete", result))
 
@@ -1166,6 +1194,8 @@ class PresetPanel(WorkflowEditorMixin, tk.Frame):
     def _finish(self, payload: object) -> None:
         assert isinstance(payload, BatchResult)
         self.batch_result = payload
+        self._detail_log_path=payload.run_dir/"batch.log"
+        self.detail_log_button.configure(state="normal" if self._detail_log_path.is_file() else "disabled")
         row_ids = self.table.get_children()
         for item in payload.items:
             if 1 <= item.index <= len(row_ids):
@@ -1197,6 +1227,7 @@ class PresetPanel(WorkflowEditorMixin, tk.Frame):
             values=json.loads(details.read_text(encoding="utf-8"));readable=details_text(values)
             self.detail_var.set(details_summary(values))
             self._append_log(readable)
+            if not self.app.close_after_cancel:messagebox.showinfo(title,details_summary(values),parent=self.app)
         if overview_ready:
             self._append_log(f"结果网页总览：{overview}")
         else:
@@ -1246,12 +1277,32 @@ class PresetPanel(WorkflowEditorMixin, tk.Frame):
 
     def _finish_error(self, error: object) -> None:
         self.batch_entry = None
+        self.batch_result = None
+        for button in (self.open_folder_button,self.open_raw_button,self.open_summary_button):button.configure(state="disabled")
         self.open_overview_button.configure(state="disabled")
         self._end_running()
-        self.status_var.set(f"批次启动失败：{error}")
-        self._append_log(getattr(error, "log", "") or str(error))
+        from app.presets import _safe_message
+        cancelled=self.app.cancel_event.is_set()
+        state="已取消" if cancelled else "启动失败"
+        reason=_safe_message(error,self.david_email_var.get().strip())
+        self._detail_log_path=getattr(error,'batch_log_path',None)
+        available=self._detail_log_path is not None and Path(self._detail_log_path).is_file()
+        self.detail_log_button.configure(state="normal" if available else "disabled")
+        summary=f"本次任务：{state}\n步骤：{getattr(error,'batch_step','创建任务／启动校验')}\n原因：{reason}"
+        summary+='\n详细日志：'+str(self._detail_log_path) if available else '\n本次未生成可用日志，详细日志入口已禁用。'
+        self.status_var.set(state+'：'+reason)
+        self.detail_var.set(summary)
+        self._append_log(summary+'\n'+_safe_message(getattr(error,'log',''),self.david_email_var.get().strip()))
         if self.app.close_after_cancel:
             self.app.destroy()
+        else:messagebox.showinfo(state,summary,parent=self.app)
+
+    def _open_detail_log(self):
+        path=self._detail_log_path
+        if path is not None and Path(path).is_file():self.app._open_raw_path(Path(path))
+        else:
+            self.detail_log_button.configure(state="disabled")
+            self.detail_var.set(self.detail_var.get()+"\n本次详细日志不存在或已移动，入口已禁用。")
 
     def _end_running(self) -> None:
         self.app.running = False

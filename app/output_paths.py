@@ -199,10 +199,11 @@ def note_output_error(error):
     task=_ACTIVE_TASK.get()
     if task is not None:task.errors.append(error)
 
-def operation_scope(app,project,dataset,title):
+def operation_scope(app,project,dataset,title, *, folder_name=""):
     library=getattr(app,'results_library',None)
     if library is None:return contextlib.nullcontext()
-    return library.execution_scope(project=project or '默认项目',dataset=dataset,title=title)
+    return library.execution_scope(project=project or '默认项目',dataset=dataset,title=title,
+                                   **({"folder_name": folder_name} if folder_name else {}))
 
 def route_worker(kind):
     """Bind an entire GUI operation including every nested module to one task."""
@@ -231,7 +232,8 @@ def route_worker(kind):
                     emit('创建本次输出任务', 'app/output_paths.py → operation_scope')
                     from app.david_timing import timed_run
                     def execute(cancel_event=None):
-                        with operation_scope(app,project,dataset,title):return function(owner,*args,**kwargs)
+                        folder_name = kwargs.get("folder_name", "") if kind == "graph" else ""
+                        with operation_scope(app,project,dataset,title,folder_name=folder_name):return function(owner,*args,**kwargs)
                     return timed_run(execute, generic=True)(cancel_event=getattr(app,'cancel_event',None))
             except Exception as error:
                 # Never fall back to the installation directory when the selected root fails.

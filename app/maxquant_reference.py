@@ -91,6 +91,27 @@ def fasta_annotations(path,event=None):
     return records
 
 
+def _feature_rows(path, expected_assembly, required, event=None):
+    with _open(path) as stream:
+        header = [field.lstrip("# ") for field in next(csv.reader(stream, delimiter="\t"), [])]
+        if not required <= set(header):
+            raise PipelineError("NCBI feature table 缺少必要列：" + ", ".join(sorted(required - set(header))))
+        for row in csv.DictReader(stream, fieldnames=header, delimiter="\t"):
+            _check(event)
+            if expected_assembly and row.get("assembly") and row["assembly"] != expected_assembly:
+                raise PipelineError("注释表 assembly 与本次搜索来源不符：" + row["assembly"])
+            yield row
+
+
+def ncbi_gene_symbols(path, expected_assembly=""):
+    """Yield explicit GeneID/symbol pairs, including genes without protein products."""
+    for row in _feature_rows(path, expected_assembly, {"GeneID", "symbol"}):
+        geneid = (row["GeneID"] or "").strip()
+        symbol = (row["symbol"] or "").strip()
+        if geneid and symbol:
+            yield geneid, symbol
+
+
 def ncbi_annotations(path,event=None,expected_assembly="", *, include_geneid=False):
     """Yield accession, official symbol, description from feature table/GFF3."""
     if not path:return
@@ -101,24 +122,16 @@ def ncbi_annotations(path,event=None,expected_assembly="", *, include_geneid=Fal
         raise PipelineError("请使用本次 FASTA 对应的 NCBI feature table 或 GFF3；不能复用旧 pro/ace 表。")
     if lower.endswith((".gff",".gff3",".gff.gz",".gff3.gz")):
         yield from _gff(path,event,expected_assembly,include_geneid);return
-    with _open(path) as stream:
-        header=next(csv.reader(stream,delimiter="\t"),[])
-        header=[h.lstrip("# ") for h in header]
-        required={"feature","product_accession","symbol"}
-        if not required<=set(header):raise PipelineError("注释须为含 feature/product_accession/symbol 的 NCBI feature table 或 GFF3。")
-        reader=csv.DictReader(stream,fieldnames=header,delimiter="\t")
-        emitted=0
-        for row in reader:
-            _check(event)
-            if expected_assembly and row.get("assembly") and row["assembly"]!=expected_assembly:
-                raise PipelineError("注释表 assembly 与本次搜索来源不符："+row["assembly"])
-            if row.get("feature")!="CDS":continue
-            accession=(row.get("product_accession") or "").strip()
-            if not accession:continue
-            emitted+=1
-            record=(accession,(row.get("symbol") or "").strip(),(row.get("name") or "").strip())
-            yield (*record,(row.get("GeneID") or "").strip()) if include_geneid else record
-        if not emitted:raise PipelineError("NCBI feature table 没有带蛋白编号的 CDS。")
+    required={"feature","product_accession","symbol"}
+    emitted=0
+    for row in _feature_rows(path,expected_assembly,required,event):
+        if row.get("feature")!="CDS":continue
+        accession=(row.get("product_accession") or "").strip()
+        if not accession:continue
+        emitted+=1
+        record=(accession,(row.get("symbol") or "").strip(),(row.get("name") or "").strip())
+        yield (*record,(row.get("GeneID") or "").strip()) if include_geneid else record
+    if not emitted:raise PipelineError("NCBI feature table 没有带蛋白编号的 CDS。")
 
 
 def _gff(path,event,assembly,include_geneid=False):

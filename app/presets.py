@@ -316,7 +316,7 @@ def _run_catalog_graph(context: _StageContext, key: str) -> RunResult:
     if key in {"go_bubble", "kegg_bubble"} and "david_enrichment" in context.preset.stages:
         if david_result is not None and david_result.metrics.get("direction") == "both":
             from app.david_pair import run_paired_graph
-            return run_paired_graph(key, david_result, settings, context.cancel_event)
+            return run_paired_graph(key, david_result, settings, context.cancel_event, resume_from=context.resume_from)
         path_key = "go_enrichment_path" if key == "go_bubble" else "kegg_enrichment_path"
         enrichment_path = context.inputs.get(path_key, "")
         if david_result is not None:
@@ -882,7 +882,7 @@ def run_batch(
                             emit(f"第 {index} 行 {label} · {spec.label}", "app/presets.py → "+stage)
                             if not replot_from:_validate_stage_inputs(context, spec)
                             step_key = f"{index}:{stage}"
-                            context.resume_from = checkpoint.data.get("partial", {}).get(step_key) if stage == "david_enrichment" else None
+                            context.resume_from = checkpoint.data.get("partial", {}).get(step_key)
                             stage_result = checkpoint.get(step_key)
                             if stage_result is None:
                                 _validate_stage_inputs(context, spec)
@@ -890,7 +890,7 @@ def run_batch(
                                     raise PipelineError("补图所需的已成功上游结果缺失；本次补图不会重新整理、计算或提交 DAVID。")
                                 stage_result = spec.executor(context)
                                 if stage_result.metrics.get("status","complete")=="complete": checkpoint.put(step_key, stage_result)
-                                elif stage=="david_enrichment" and (stage_result.run_dir/"resume.json").is_file():checkpoint.partial(step_key,stage_result)
+                                elif (stage_result.run_dir/"resume.json").is_file():checkpoint.partial(step_key,stage_result)
                             else:
                                 log_lines.append(f"已校验并复用：{label} · {spec.label}")
                             produced = {
@@ -924,6 +924,10 @@ def run_batch(
                         steps.append({"stage":stage,"status":outcome,"reason":stage_result.metrics.get("reason",stage_result.metrics.get("summary","")),"run_dir":str(stage_result.run_dir)})
                         direction_file=stage_result.files.get("上下调状态与筛选条件")
                         if direction_file: steps.extend({**row,"stage":stage} for row in json.loads(Path(direction_file).read_text(encoding="utf-8")))
+                        if stage=='david_enrichment' and stage_result.metrics.get('direction')=='both':
+                            for direction in ('up','down'):
+                                metrics=stage_result.metrics
+                                steps.append(dict(stage=stage,direction=direction,status=metrics.get(direction+'_status','blocked'),reason=metrics.get(direction+'_error',''),ease_threshold=metrics.get('ease_threshold',''),min_count=metrics.get('min_count','')))
                         if outcome in ("partial","failed"):
                             failures.append((stage,stage_result.metrics.get("summary","模块部分完成")))
                             status="failed"

@@ -38,8 +38,19 @@ class ResultPreview(tk.Toplevel):
             detail=scrolledtext.ScrolledText(self,height=7,wrap="word")
             detail.grid(row=2,column=0,sticky="ew",padx=10,pady=5)
             detail.insert("1.0",feedback);detail.configure(state="disabled")
-        checkpoints=[Path(f.get("path",f.get("source",""))) for r in entry.get("records",[]) for f in r.get("files",[]) if Path(f.get("path",f.get("source",""))).name=="resume.json"]
+        from app.resume_store import checkpoint_file
+        checkpoints=[p for r in entry.get("records",[]) for f in r.get("files",[]) if (p:=checkpoint_file(f)) is not None]
+        from app.resume_store import read_checkpoint
+        batch_checkpoints=[]
+        for path in checkpoints:
+            try:read_checkpoint(native_path(path),'batch');batch_checkpoints.append(native_path(path))
+            except Exception:continue
+        checkpoints=batch_checkpoints
         if checkpoints:
+            def resume():
+                app._show_page("presets");self.destroy();app.preset_panel._resume(checkpoints[0])
+            if entry.get('status') not in ('complete','completed'):
+                ttk.Button(toolbar,text="继续未完成步骤",command=resume).pack(side="right",padx=6)
             def replot():
                 app._show_page("presets");app.preset_panel._load_for_replot(checkpoints[0]);self.destroy()
             ttk.Button(toolbar,text="修改参数并补图",command=replot).pack(side="right",padx=6)

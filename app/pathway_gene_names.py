@@ -57,19 +57,30 @@ def member_mapping(source_dir, dataset, species, id_type):
         # Old results may no longer have their input. Keep members visibly unmapped.
         pass
 
-    if id_type == 'REFSEQ_PROTEIN':
-        from app.maxquant_reference import ncbi_annotations
+    if id_type in {'REFSEQ_PROTEIN', 'ENTREZ_GENE_ID'}:
+        from app.maxquant_reference import ncbi_annotations, ncbi_gene_symbols
         metadata = Path(CONFIG_DIR) / 'maxquant-reference' / 'reference.json'
-        if metadata.is_file():
-            record = json.loads(metadata.read_text(encoding='utf-8-sig'))
+        try:
             taxid = _species_choice(species)[1]
+            if not taxid or not metadata.is_file():
+                return mapping, ambiguous
+            record = json.loads(metadata.read_text(encoding='utf-8-sig'))
             reference = metadata.parent / record['filename']
             if str(record.get('taxonomy_id', '')) == str(taxid) and reference.is_file():
                 with reference.open('rb') as stream:
                     valid = hashlib.file_digest(stream, 'sha256').hexdigest() == record['sha256']
                 if valid:
-                    for accession, name, _ in ncbi_annotations(reference, expected_assembly=record['assembly']):
-                        add(accession, name)
+                    # Validate the entire reference before merging any display names.
+                    if id_type == 'ENTREZ_GENE_ID':
+                        pairs = set(ncbi_gene_symbols(reference, expected_assembly=record['assembly']))
+                    else:
+                        pairs = {(accession, name) for accession, name, _ in
+                                 ncbi_annotations(reference, expected_assembly=record['assembly'])}
+                    for identifier, name in pairs:
+                        add(identifier, name)
+        except (PipelineError, OSError, EOFError, ValueError, KeyError, TypeError, AttributeError):
+            # Optional reference annotations must not prevent exporting DAVID results.
+            pass
     return mapping, ambiguous
 
 

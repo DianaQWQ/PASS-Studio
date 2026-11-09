@@ -36,7 +36,7 @@ class ResumeUITests(unittest.TestCase):
         preset=presets.WorkflowPreset('恢复测试',('volcano',),'',{}, {'title':'old'})
         item=presets.BatchItem('A',preprocess_dir=str(self.root))
         config={'preset':dataclasses.asdict(preset),'items':[dataclasses.asdict(item)]}
-        with patch('app.preset_ui.filedialog.askopenfilename',return_value='resume.json'),patch('app.resume_store.read_checkpoint',return_value={'config':config}),patch.object(panel,'_start') as start:
+        with patch('app.resume_store.unfinished_batches',return_value=[{'path':'resume.json'}]),patch('app.resume_store.read_checkpoint',return_value={'config':config}),patch.object(panel,'_start') as start:
             panel.resume_button.invoke()
             start.assert_called_once_with('resume.json',preset)
         self.assertEqual(panel.count_var.get(),'共 1 组')

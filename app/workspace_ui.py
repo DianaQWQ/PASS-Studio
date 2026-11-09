@@ -127,6 +127,7 @@ class WorkspaceMixin:
                 "chart_sources":[dict(dataset=d,chart=c,mode=m,path=p) for (d,c,m),p in panel._chart_sources.items()],
                 "volcano_modes":panel._volcano_modes,
                 "legacy_key":panel.legacy.active_key,"legacy_settings":panel.legacy.saved_settings,
+                "enrichment_sources":panel.legacy.enrichment_sources,
                 "special_tab":panel.notebook.select()==str(panel.legacy)}
         panel=self.preset_panel
         if panel is not None:
@@ -197,12 +198,20 @@ class WorkspaceMixin:
                 panel._volcano_modes=dict(graph.get('volcano_modes',{}))
                 panel._dataset_selections={key:tuple(value) for key,value in graph.get("selections",{}).items()}
                 for key,value in graph.get("sources",{}).items():
-                    if key in panel.source_vars:panel.source_vars[key].set(str(value))
+                    if key in panel.source_vars and key != "enrichment_path":panel.source_vars[key].set(str(value))
                 if graph.get("dataset") in {x.key for x in panel.datasets.values()}:
-                    panel.select_dataset(graph["dataset"],chart_keys=panel._dataset_selections.get(graph["dataset"]))
+                    panel.select_dataset(graph["dataset"],chart_keys=panel._dataset_selections.get(graph["dataset"], ()))
                 if graph.get("editing_chart") in panel.charts:panel._edit_chart(graph["editing_chart"],select=False)
                 panel.legacy.active_key = ""
                 panel.legacy.saved_settings=dict(graph.get("legacy_settings",{}))
+                panel.legacy.enrichment_sources = dict(graph.get("enrichment_sources", {}))
+                old_chart = graph.get("sources", {}).get("enrichment_path", "")
+                if old_chart and "enrichment_sources" not in graph:
+                    for key in ("go_bubble", "kegg_bubble"):
+                        panel.legacy.enrichment_sources[key] = {
+                            "custom_path": str(old_chart),
+                            "custom_direction": panel.legacy.saved_settings.get(key, {}).get("direction", ""),
+                        }
                 if graph.get("legacy_key"):
                     panel.legacy.select_module(graph["legacy_key"],
                         parameter_values=panel.legacy.saved_settings.get(graph["legacy_key"],{}))

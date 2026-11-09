@@ -57,14 +57,35 @@ def _files(source: str | Path) -> list[Path]:
     return candidates
 
 
+def _chart_workbook(path):
+    try:
+        return load_workbook(path, read_only=True, data_only=True)
+    except Exception as exc:
+        raise PipelineError(f"无法读取 Excel：{path.name}：{exc}") from exc
+
+
+def _has_paired_sheets(book):
+    return {"up", "down"} <= {name.casefold() for name in book.sheetnames}
+
+
+def chart_has_paired_sheets(source: str | Path) -> bool:
+    """Inspect workbook sheet names without loading any chart rows."""
+    for path in _files(source):
+        if path.suffix.lower() == ".xlsx":
+            book = _chart_workbook(path)
+            try:
+                if _has_paired_sheets(book):
+                    return True
+            finally:
+                book.close()
+    return False
+
+
 def _tables(path: Path, direction: str | None = None):
     if path.suffix.lower() == ".xlsx":
+        book = _chart_workbook(path)
         try:
-            book = load_workbook(path, read_only=True, data_only=True)
-        except Exception as exc:
-            raise PipelineError(f"无法读取 Excel：{path.name}：{exc}") from exc
-        try:
-            paired = {sheet.title.casefold() for sheet in book.worksheets}.issuperset({"up", "down"})
+            paired = _has_paired_sheets(book)
             wanted = (direction or "").casefold()
             if paired and wanted not in {"up", "down"}:
                 raise PipelineError("上下调双表请分别选择 Up 或 Down 出图；不能合并两次富集统计。")
@@ -117,7 +138,10 @@ def _number(value: str, label: str, source: str) -> float:
 
 def _category(raw: str, kind: str, path: Path, sheet: str) -> str | None:
     upper = raw.upper().strip()
+    is_kegg = "KEGG" in upper or upper == "PATHWAY"
     if kind == "go":
+        if is_kegg:
+            return None
         for category in GO_CATEGORIES:
             if upper == category or f"_{category}_" in f"_{upper}_":
                 return category
@@ -126,7 +150,7 @@ def _category(raw: str, kind: str, path: Path, sheet: str) -> str | None:
             if re.search(rf"\b{category}\b", fallback):
                 return category
         return None
-    return "KEGG" if "KEGG" in upper or upper == "PATHWAY" else None
+    return "KEGG" if is_kegg else None
 
 
 def _term(full: str, short: str, kind: str) -> tuple[str, str]:
@@ -200,6 +224,10 @@ def read_david(source: str | Path, kind: str, *, dataset: str, direction: str,
     return records, files
 
 
+def term_id_keys(value: str) -> set[str]:
+    return {item.casefold() for item in re.split(r"[,;\s]+", value) if item}
+
+
 @timed_step('GO/KEGG本地绘图筛选')
 def _select(records: list[dict[str, str]], settings: dict[str, str]) -> list[dict[str, str]]:
     mode = settings.get("selection_mode", SELECTION_MODES[0])
@@ -218,7 +246,7 @@ def _select(records: list[dict[str, str]], settings: dict[str, str]) -> list[dic
     elif mode == SELECTION_MODES[1]:
         selected = _top_by_category(records, top_n)
     else:
-        ids = {item.strip().casefold() for item in re.split(r"[,;\s]+", settings.get("term_ids", "")) if item.strip()}
+        ids = term_id_keys(settings.get("term_ids", ""))
         if not ids:
             raise PipelineError("指定通路 ID 模式需要填写 GO:编号或 KEGG 通路 ID。")
         available = {r["term_id"].casefold() for r in records}
@@ -258,13 +286,11 @@ def run_enrichment_graph(kind: str, source: str | Path, settings: dict[str, str]
                          cancel_event: threading.Event | None = None) -> RunResult:
     """Import one DAVID export or a folder of GO category exports, then plot."""
     species = settings.get("species", "").strip()
-    if not species:
-        raise PipelineError("请选择或填写本次 DAVID 分析物种。")
-    dataset = settings.get("dataset", "蛋白组").strip()
+    dataset = settings.get("dataset", "").strip()
     direction = settings.get("direction", "Up").strip()
-    background = settings.get("background", "DAVID 默认背景").strip()
-    id_type = settings.get("id_type", "OFFICIAL_GENE_SYMBOL")
-    if id_type not in {"OFFICIAL_GENE_SYMBOL", "ENTREZ_GENE_ID", "REFSEQ_PROTEIN"}:
+    background = settings.get("background", "").strip()
+    id_type = settings.get("id_type", "")
+    if id_type not in {"", "OFFICIAL_GENE_SYMBOL", "ENTREZ_GENE_ID", "REFSEQ_PROTEIN"}:
         raise PipelineError("原分析编号类型无效。")
     settings = {**settings, **plot_settings(kind, settings)}
     records, files = read_david(source, kind, dataset=dataset, direction=direction,

@@ -4,17 +4,19 @@ from pathlib import Path
 
 STATES={"complete":"完成","completed":"完成","empty":"无符合条件条目","partial":"部分完成","failed":"失败","blocked":"被上游阻止","cancelled":"已取消","skipped":"未开始"}
 
+def step_reason(step):
+    parameters=[label+'='+str(step[key]) for key,label in (('ease_threshold','DAVID EASE'),('min_count','最少命中'),('benjamini_threshold','本地绘图Benjamini最大值')) if step.get(key) not in (None,'')]
+    return str(step.get('reason',''))+('；实际参数：'+'，'.join(parameters) if parameters else '')
+
 def details_summary(details):
     from app.presets import STAGES
     lines=["本次分析："+STATES.get(details.get("status"),str(details.get("status","")))]
     for row in details.get("rows",[]):
         for step in row.get("steps",[]):
-            if step["status"] not in ("failed","empty","blocked","partial"):continue
+            if step["status"] not in ("failed","empty","blocked","partial","cancelled"):continue
             stage=step.get("stage","");name=STAGES[stage].label if stage in STAGES else stage
             direction={"up":"上调","down":"下调"}.get(step.get("direction"),"")
-            lines.append(f"第{row['index']}行「{row['label']}」 {name} {direction}：{STATES.get(step['status'],step['status'])}；{step.get('reason','')}")
-            if len(lines)>=4:break
-        if len(lines)>=4:break
+            lines.append(f"第{row['index']}行「{row['label']}」 {name} {direction}：{STATES.get(step['status'],step['status'])}；{step_reason(step)}")
     lines.append("完整步骤、筛选条件和已保留结果见详细日志、最近任务详情或结果网页。")
     return "\n".join(lines)
 
@@ -26,7 +28,7 @@ def details_text(details):
         for step in row.get("steps",[]):
             stage=step.get("stage",""); label=STAGES[stage].label if stage in STAGES else stage
             direction={"up":"上调","down":"下调"}.get(step.get("direction"),"")
-            reason=step.get("reason","")
+            reason=step_reason(step)
             lines.append(f"  {label} {direction}：{STATES.get(step['status'],step['status'])}"+("；"+reason if reason else ""))
         if row.get("error"):lines.append("原因："+row["error"])
     preset=details.get("preset",{})

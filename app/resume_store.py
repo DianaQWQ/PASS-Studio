@@ -237,6 +237,48 @@ def read_checkpoint(path, kind):
         raise PipelineError('无法读取续跑记录（旧版本结果不支持续跑）：' + str(exc)) from exc
 
 
+def checkpoint_file(entry):
+    from app.results_library import native_path
+    for key in ('path','source'):
+        path=native_path(entry.get(key) or '')
+        if path.name=='resume.json' and path.is_file():return path
+    return None
+
+
+def unfinished_batches(library, project):
+    """Use the existing project index; never search experiment directories."""
+    from app.results_library import _identity
+    candidates=[];seen=set();tasks=library.list_tasks(project=project);superseded=set()
+    for task in tasks:
+        for record in task.get('records',[]):
+            for entry in record.get('files',[]):
+                path=checkpoint_file(entry)
+                if path is None:continue
+                try:
+                    saved=read_checkpoint(path,'batch')
+                    if saved.get('resumed_from'):superseded.add(_identity(saved['resumed_from']))
+                except PipelineError:continue
+    for task in tasks:
+        if task.get('status') in ('complete','completed'):continue
+        for record in task.get('records',[]):
+            for entry in record.get('files',[]):
+                path=checkpoint_file(entry)
+                if path is None or _identity(path) in seen or _identity(path) in superseded:continue
+                try:
+                    saved=read_checkpoint(path,'batch')
+                except PipelineError:continue
+                seen.add(_identity(path));pending=[]
+                details=path.parent/'batch-details.json'
+                if details.is_file():
+                    try:
+                        data=json.loads(details.read_text(encoding='utf-8'))
+                        for row in data.get('rows',[]):
+                            pending.extend(f"{row.get('label','')} · {step.get('stage','')} · {step.get('direction','')}" for step in row.get('steps',[]) if step.get('status') not in ('complete','empty'))
+                    except (OSError,ValueError):pass
+                candidates.append(dict(path=path,title=task.get('title','批次'),time=task.get('created_at',''),pending='；'.join(pending) or '检查原记录中的未完成步骤'))
+    return candidates
+
+
 def result_record(result):
     files = {key: str(Path(value).resolve()) for key, value in result.files.items()}
     # Include unlisted technical inputs needed by downstream modules.

@@ -133,7 +133,7 @@ def verify_workflow(request_file: str) -> None:
     output=Path(request["output"]).resolve();output.mkdir(parents=True,exist_ok=True)
     try:
         with scoped_run_root(output):
-            result=run_batch(preset,[BatchItem(**row) for row in request["items"]],david_email=email,replot_from=request.get("replot_from"))
+            result=run_batch(preset,[BatchItem(**row) for row in request["items"]],david_email=email,replot_from=request.get("replot_from"),resume_from=request.get("resume_from"))
     finally:david_analysis.DavidSOAPClient=original_client
     report={"verification_service":"offline-local-fixture" if fixture else "real-online-public-demo" if request.get("online_public_demo") else "local-only", "status":result.status,"run_dir":str(result.run_dir),"items":[asdict(row) for row in result.items]}
     with (output/"verification.json").open("x",encoding="utf-8") as f:json.dump(report,f,ensure_ascii=False,indent=2,default=str)

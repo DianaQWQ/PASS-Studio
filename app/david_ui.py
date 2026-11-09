@@ -620,18 +620,7 @@ class DavidPanel(tk.Frame):
         panel = self.app.graph_panel
         if panel is not None:
             metrics = self.result.metrics if self.result is not None else {}
-            dataset = "自定义基因集" if metrics.get("dataset")=="custom" else "乙酰化组" if metrics.get("dataset") == "acetyl" else "蛋白组"
-            direction = metrics.get("set_name") or (selected_direction.title() if selected_direction else "All" if metrics.get("foreground_file") else "Down" if metrics.get("direction") == "down" else "Up")
-            panel.select_module(
-                module_key, source_values={"enrichment_path": str(source)},
-                parameter_values={
-                    "species": metrics.get("species", ""),
-                    "dataset": dataset,
-                    "direction": direction,
-                    "background": metrics.get("background_label", "自定义背景" if metrics.get("background") == "custom" else "DAVID 默认背景"),
-                    "id_type": metrics.get("id_type", "OFFICIAL_GENE_SYMBOL"),
-                },
-            )
+            panel.select_enrichment_result(module_key, source, metrics, selected_direction)
 
     def _set_log(self, content: str) -> None:
         self.log_text.configure(state="normal")
