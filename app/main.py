@@ -28,6 +28,8 @@ from app.david_ui import DavidPanel
 from app.preparation_ui import PreparationPanel as MaxQuantPanel
 from app.preset_ui import PresetPanel
 from app.zoom_preview import ZoomImagePreview
+from app.ui_theme import (apply_theme, RoundedCard, FONT, BG, SURFACE, RAISED,
+                          NAV, SELECTED, BORDER, TEXT, MUTED, ACCENT, ERROR, SUCCESS)
 from app.results_library import ResultsLibrary, native_path
 from app.results_history_ui import ResultsHistoryPanel
 from app.recent_results_ui import RecentResultsPanel
@@ -42,12 +44,10 @@ from app.proteomics import (
     run_preprocess,
 )
 
-NAV_BG = "#16243a"
-NAV_ACTIVE = "#284a72"
-PAGE_BG = "#f3f6fa"
-TEXT = "#172b49"
-MUTED = "#63758d"
-BLUE = "#2362a5"
+NAV_BG = NAV
+NAV_ACTIVE = SELECTED
+PAGE_BG = BG
+BLUE = ACCENT
 
 ANALYSIS_FIELDS = [
     ("case_group", "实验组"),
@@ -178,24 +178,12 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
 
         self._configure_style()
         self._build_shell()
-        self._show_page("preprocess")
+        self._show_page("overview")
         self.poll_after_id = self.after(150, self._poll_events)
         self.initialize_workspace()
 
     def _configure_style(self) -> None:
-        style = ttk.Style(self)
-        if "clam" in style.theme_names():
-            style.theme_use("clam")
-        style.configure("TFrame", background=PAGE_BG)
-        style.configure("TLabel", background=PAGE_BG, foreground=TEXT, font=("Segoe UI", 10))
-        style.configure("TLabelFrame", background=PAGE_BG, foreground=TEXT)
-        style.configure("TLabelFrame.Label", background=PAGE_BG, foreground=TEXT,
-                        font=("Segoe UI", 10, "bold"))
-        style.configure("TButton", font=("Segoe UI", 10), padding=(11, 6))
-        style.configure("Run.TButton", font=("Segoe UI", 11, "bold"), padding=(14, 9))
-        style.configure("TNotebook", background=PAGE_BG)
-        style.configure("TNotebook.Tab", font=("Segoe UI", 10), padding=(14, 7))
-        style.configure("TEntry", padding=(6, 5))
+        apply_theme(self)
 
     def _build_shell(self) -> None:
         shell = tk.Frame(self, bg=PAGE_BG)
@@ -205,47 +193,56 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
         self.bind('<Configure>', lambda event: self.runtime_sidebar.responsive(event.width)
                   if event.widget is self else None, add='+')
 
-        nav = tk.Frame(shell, bg=NAV_BG, width=218)
+        nav = tk.Frame(shell, bg=NAV_BG, width=222)
         nav.pack(side="left", fill="y")
         nav.pack_propagate(False)
-        tk.Label(nav, text="ProMS PASS", fg="white", bg=NAV_BG,
-                 font=("Segoe UI", 19, "bold"), anchor="w").pack(
-                     fill="x", padx=22, pady=(16, 3))
-        tk.Label(nav, text="科研数据 · 分析 · 出图", fg="#a9bfdc", bg=NAV_BG,
-                 font=("Segoe UI", 9), anchor="w").pack(
-                     fill="x", padx=23, pady=(0, 12))
+        brand = tk.Frame(nav, bg=NAV_BG)
+        brand.pack(fill="x", padx=22, pady=(28, 26))
+        mark = tk.Canvas(brand, width=32, height=35, bg=NAV_BG, highlightthickness=0)
+        mark.pack(side="left", padx=(0, 10))
+        for x, y, height in ((2, 15, 15), (12, 6, 24), (22, 10, 20)):
+            mark.create_line(x+3, y, x+3, y+height, width=5, capstyle="round", fill=ACCENT)
+        tk.Label(brand, text="ProMS PASS", fg=TEXT, bg=NAV_BG,
+                 font=(FONT, 14, "bold"), anchor="w").pack(fill="x")
+        tk.Label(brand, text="蛋白质组分析工作台", fg=MUTED, bg=NAV_BG,
+                 font=(FONT, 8), anchor="w").pack(fill="x", pady=(3, 0))
 
         self.nav_buttons: dict[str, tk.Button] = {}
 
         def add_navigation(page: str, label: str, *, child: bool = False) -> None:
             button = tk.Button(
                 nav, text=label, anchor="w", relief="flat",
-                bg=NAV_BG, fg="#dce8f7", activebackground=NAV_ACTIVE,
-                activeforeground="white", bd=0,
-                padx=34 if child else 23, pady=5,
-                font=("Segoe UI", 10 if child else 11),
+                bg=NAV_BG, fg=MUTED, activebackground=RAISED,
+                activeforeground=TEXT, bd=0, cursor="hand2",
+                padx=26 if child else 18, pady=10,
+                font=(FONT, 10),
                 command=lambda target=page: self._show_page(target),
             )
-            button.pack(fill="x", padx=8, pady=2)
+            button.pack(fill="x", padx=12, pady=2)
+            button.bind("<Enter>", lambda _e, b=button: b.configure(bg=RAISED))
+            button.bind("<Leave>", lambda _e, b=button, p=page: b.configure(
+                bg=NAV_ACTIVE if ("preparation" if self.current_page in {"preprocess", "acetyl"}
+                                  else self.current_page) == p else NAV_BG))
             self.nav_buttons[page] = button
 
         def add_group(label: str) -> None:
             tk.Label(
-                nav, text=label, anchor="w", bg=NAV_BG, fg="#9bb0cb",
-                font=("Segoe UI", 10, "bold"), padx=23, pady=4,
-            ).pack(fill="x", padx=8, pady=(7, 0))
+                nav, text=label, anchor="w", bg=NAV_BG, fg="#777780",
+                font=(FONT, 8), padx=18, pady=4,
+            ).pack(fill="x", padx=12, pady=(14, 3))
 
-        add_navigation("overview", "概览")
+        add_navigation("overview", "◫    工作台概览")
         add_group("数据处理")
-        add_navigation("maxquant", "原始结果整理")
-        add_navigation("preparation", "数据预处理")
-        add_navigation("david", "DAVID 富集分析")
+        add_navigation("maxquant", "▤    原始结果整理")
+        add_navigation("preparation", "◈    数据预处理")
+        add_navigation("david", "◎    DAVID 富集分析")
         add_group("绘图与流程")
-        add_navigation("gallery", "绘图工作台")
-        add_navigation("presets", "预设批处理")
+        add_navigation("gallery", "▧    绘图工作台")
+        add_navigation("presets", "▦    预设批处理")
 
+        tk.Frame(nav, bg=BORDER, height=1).pack(fill="x", padx=24, pady=(24, 14))
         project = tk.Frame(nav, bg=NAV_BG)
-        project.pack(fill="x", padx=20, pady=(8, 0))
+        project.pack(fill="x", padx=22, pady=(0, 0))
         tk.Label(project, text="当前项目", anchor="w", bg=NAV_BG,
                  fg="#9bb0cb", font=("Segoe UI", 10)).pack(fill="x")
         self.project_name_entry = ttk.Entry(project, textvariable=self.project_name_var)
@@ -253,16 +250,16 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
         self.project_name_entry.bind("<Return>", lambda _event: self._save_project())
         self.save_project_button = ttk.Button(project, text="保存项目名称", command=self._save_project)
         self.save_project_button.pack(fill="x")
-        self.project_file_button = ttk.Button(project, text="项目文件 / 导入导出…", command=self.project_menu)
+        self.project_file_button = ttk.Button(project, text="项目文件与迁移…", command=self.project_menu)
         self.project_file_button.pack(fill="x", pady=(5, 0))
         tk.Label(project, textvariable=self.workspace_notice_var, anchor="w",
                  justify="left", wraplength=176, height=2, bg=NAV_BG, fg="#a9bfdc",
                  font=("Segoe UI", 9)).pack(fill="x", pady=(5, 0))
 
-        tk.Label(nav, text="原始输入只读\n每次运行独立保存",
-                 fg="#9bb0cb", bg=NAV_BG, justify="left",
-                 font=("Segoe UI", 9)).pack(
-                     side="bottom", fill="x", padx=23, pady=10)
+        tk.Label(nav, text="ProMS PASS  /  本地工作区",
+                 fg="#777780", bg=NAV_BG, justify="left",
+                 font=(FONT, 8)).pack(
+                     side="bottom", fill="x", padx=24, pady=20)
         tk.Button(
             nav, text="打开当前项目结果", anchor="w", relief="flat",
             bg=NAV_BG, fg="#dce8f7", activebackground=NAV_ACTIVE,
@@ -276,34 +273,34 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
         self.content.grid_columnconfigure(0, weight=1)
         self.content.grid_rowconfigure(1, weight=1)
 
-        header = tk.Frame(self.content, bg="white", height=126)
+        header = tk.Frame(self.content, bg=BG, height=140)
         header.grid(row=0, column=0, sticky="ew")
         header.grid_propagate(False)
         self.module_help_button = help_button(header, self._module_help_document)
-        self.module_help_button.place(relx=1.0, x=-32, y=18, anchor="ne")
+        self.module_help_button.place(relx=1.0, x=-32, y=28, anchor="ne")
         self.title_label = tk.Label(
-            header, text="", bg="white", fg=TEXT,
-            font=("Segoe UI", 19, "bold"), anchor="w")
-        self.title_label.pack(fill="x", padx=32, pady=(14, 0))
+            header, text="", bg=BG, fg=TEXT,
+            font=(FONT, 22, "bold"), anchor="w")
+        self.title_label.pack(fill="x", padx=32, pady=(23, 0))
         self.subtitle_label = tk.Label(
-            header, text="", bg="white", fg=MUTED,
-            font=("Segoe UI", 10), anchor="w")
+            header, text="", bg=BG, fg=MUTED,
+            font=(FONT, 9), anchor="w")
         self.subtitle_label.pack(fill="x", padx=33, pady=(1, 5))
 
-        location = tk.Frame(header, bg="white")
-        location.pack(fill="x", padx=32, pady=(0, 10))
+        location = tk.Frame(header, bg=BG)
+        location.pack(fill="x", padx=32, pady=(6, 10))
         location.columnconfigure(1, weight=1)
-        tk.Label(location, text="结果保存位置", bg="white", fg=MUTED,
-                 font=("Segoe UI", 10)).grid(row=0, column=0, sticky="w", padx=(0, 10))
+        tk.Label(location, text="保存至", bg=BG, fg=MUTED,
+                 font=(FONT, 9)).grid(row=0, column=0, sticky="w", padx=(0, 10))
         self.results_root_entry = ttk.Entry(
             location, textvariable=self.results_root_var, state="readonly")
         self.results_root_entry.grid(row=0, column=1, sticky="ew")
         self.results_location_button = ttk.Button(
-            location, text="选择文件夹…", command=self.choose_results_root)
+            location, text="更改位置", command=self.choose_results_root)
         self.results_location_button.grid(row=0, column=2, sticky="e", padx=(8, 0))
 
         self.page_body = tk.Frame(self.content, bg=PAGE_BG)
-        self.page_body.grid(row=1, column=0, sticky="nsew", padx=24, pady=18)
+        self.page_body.grid(row=1, column=0, sticky="nsew", padx=30, pady=(10, 24))
 
     def _module_help_document(self):
         page = self.current_page
@@ -350,7 +347,8 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
                 item.destroy()
         navigation_page = "preparation" if page in {"preprocess", "acetyl"} else page
         for name, button in self.nav_buttons.items():
-            button.configure(bg=NAV_ACTIVE if name == navigation_page else NAV_BG)
+            button.configure(bg=NAV_ACTIVE if name == navigation_page else NAV_BG,
+                             fg=TEXT if name == navigation_page else MUTED)
         if page == "maxquant":
             self.title_label.configure(text="原始结果整理")
             self.subtitle_label.configure(text="选择数据来源与类型 → 确认样本 → 整理输入表 → 进入后续分析")
@@ -398,18 +396,34 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
             self._build_placeholder("图形绘制")
 
     def _build_overview(self) -> None:
-        box = tk.Frame(self.page_body, bg="white", padx=20, pady=16)
-        box.pack(fill="x", pady=(0, 12))
-        tk.Label(box, text="选择数据，自由组合图形", bg="white", fg=TEXT,
-                 font=("Segoe UI", 15, "bold")).pack(anchor="w")
-        tk.Label(box, text="原始结果整理 → 数据预处理 → DAVID 分析 / 绘图；也可用预设批量运行。",
-                 bg="white", fg=MUTED, font=("Segoe UI", 10)).pack(anchor="w", pady=(5, 10))
-        actions = ttk.Frame(box)
-        actions.pack(fill="x")
-        for label, page in (("原始结果整理", "maxquant"), ("数据预处理", "preparation"),
-                            ("绘图工作台", "gallery"), ("DAVID 分析", "david")):
-            ttk.Button(actions, text=label, command=lambda target=page: self._show_page(target)).pack(
-                side="left", padx=(0, 7))
+        intro = tk.Frame(self.page_body, bg=BG)
+        intro.pack(fill="x", pady=(0, 20))
+        tk.Label(intro, text="开始本次分析", bg=BG, fg=TEXT,
+                 font=(FONT, 14, "bold")).pack(side="left")
+        ttk.Button(intro, text="使用预设批量运行  →",
+                   command=lambda: self._show_page("presets")).pack(side="right")
+        cards = tk.Frame(self.page_body, bg=BG)
+        cards.pack(fill="x", pady=(0, 24))
+        entries = (
+            ("01", "导入与整理", "读取 MaxQuant 结果，\n确认样本与分组。", "选择原始结果", "maxquant"),
+            ("02", "数据预处理", "处理蛋白组与乙酰化组，\n准备后续分析数据。", "配置分析", "preparation"),
+            ("03", "绘图与导出", "选择图形、调整样式，\n预览并导出分析结果。", "打开绘图工作台", "gallery"),
+        )
+        for column, (number, title, description, action, page) in enumerate(entries):
+            cards.columnconfigure(column, weight=1, uniform="overview-cards")
+            card = RoundedCard(cards, height=188, padding=20)
+            card.grid(row=0, column=column, sticky="ew", padx=(0, 14 if column < 2 else 0))
+            body = card.body
+            heading = tk.Frame(body, bg=SURFACE)
+            heading.pack(fill="x")
+            tk.Label(heading, text=title, bg=SURFACE, fg=TEXT,
+                     font=(FONT, 12, "bold")).pack(side="left")
+            tk.Label(heading, text=number, bg=SURFACE, fg="#75757f",
+                     font=(FONT, 10)).pack(side="right")
+            tk.Label(body, text=description, bg=SURFACE, fg=MUTED,
+                     font=(FONT, 9), justify="left", anchor="w").pack(fill="x", pady=(12, 14))
+            ttk.Button(body, text=action + "  →", style="Run.TButton" if column == 0 else "TButton",
+                       command=lambda target=page: self._show_page(target)).pack(anchor="w")
         self.recent_results_panel = RecentResultsPanel(self.page_body, self)
         self.recent_results_panel.pack(fill="both", expand=True)
 
@@ -468,15 +482,14 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
         self.page_body.grid_rowconfigure(1, weight=1)
         selection = ttk.Frame(self.page_body)
         selection.grid(row=0, column=0, sticky="ew", pady=(0, 12))
-        ttk.Label(selection, text="当前分析流程（影响批处理）").pack(side="left", padx=(0, 10))
+        ttk.Label(selection, text="分析流程").pack(side="left", padx=(0, 10))
         self.preparation_combo = ttk.Combobox(
             selection, textvariable=self.analysis_flow_var,
             values=("蛋白组", "乙酰化组", "联合分析", "自定义组合"), state="readonly", width=18,
         )
         self.preparation_combo.pack(side="left")
         self.preparation_combo.bind("<<ComboboxSelected>>", self._change_analysis_flow)
-        ttk.Button(selection, text="配置完整流程与批次…", command=lambda:self._show_page("presets")).pack(side="left",padx=12)
-        ttk.Label(selection, text="图形数据集切换只影响显示。", foreground=MUTED).pack(side="left")
+        ttk.Button(selection, text="流程与批次…", command=lambda:self._show_page("presets")).pack(side="left",padx=12)
         work = tk.Frame(self.page_body, bg=PAGE_BG)
         work.grid(row=1, column=0, sticky="nsew")
         work.grid_columnconfigure(0, minsize=465)
@@ -951,7 +964,7 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
                 else:
                     error = payload
                     log = error.log if isinstance(error, PipelineError) else ""
-                    self.status_label.configure(text=f"运行失败：{error}", fg="#b4233a")
+                    self.status_label.configure(text=f"运行失败：{error}", fg=ERROR)
                     self._set_log(log or str(error))
                 if self.close_after_cancel:
                     self.destroy()
@@ -973,9 +986,9 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
                 else "预处理完成后在此显示上下调柱状图"
             )
         self.status_label.configure(
-            text=f"完成：{result.run_dir.name}", fg="#176344")
+            text=f"完成：{result.run_dir.name}", fg=SUCCESS)
         if self.summary_errors[stage]:
-            self.status_label.configure(text="预处理完成，柱状图生成失败。", fg="#b4233a")
+            self.status_label.configure(text="预处理完成，柱状图生成失败。", fg=ERROR)
         self.open_dir_button.configure(state="normal")
         for button in self.output_buttons.values():
             button.configure(state="normal")
@@ -1102,7 +1115,7 @@ class ProMSApp(WorkspaceMixin, tk.Tk):
             text = f"计算结果已保留，历史记录更新失败：{exc}"
             self.workspace_notice_var.set(text)
             if hasattr(self, "status_label") and self.status_label.winfo_exists():
-                self.status_label.configure(text=text, fg="#b4233a")
+                self.status_label.configure(text=text, fg=ERROR)
             return None
         self.workspace_notice_var.set(f"已保存到项目：{project_name}")
         self.autosave_project()

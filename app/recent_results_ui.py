@@ -10,6 +10,7 @@ from app.results_history_ui import DATASET_LABELS, STATUS_LABELS
 from app.results_library import native_path
 from app.zoom_preview import ZoomImagePreview
 from app.result_figures import figure_catalog, preferred_path, figure_caption
+from app.ui_theme import FONT, SURFACE, MUTED, BORDER, ACCENT
 
 
 class ResultPreview(tk.Toplevel):
@@ -136,7 +137,7 @@ class RecentResultsPanel(ttk.Frame):
     LIMIT = 10
 
     def __init__(self, parent, app) -> None:
-        super().__init__(parent, padding=12)
+        super().__init__(parent, padding=20)
         self.app = app
         self.entries: dict[str, dict] = {}
         self.selected_entry: dict | None = None
@@ -146,7 +147,7 @@ class RecentResultsPanel(ttk.Frame):
         self.rowconfigure(2, weight=1)
         heading = ttk.Frame(self)
         heading.grid(row=0, column=0, sticky="ew")
-        ttk.Label(heading, text="最近结果", font=("Segoe UI", 13, "bold")).pack(side="left")
+        ttk.Label(heading, text="最近结果", font=(FONT, 12, "bold")).pack(side="left")
         self.advanced_button = ttk.Button(heading, text="高级 ▾", command=self._advanced_menu)
         self.advanced_button.pack(side="right")
         ttk.Button(heading, text="刷新", command=self.refresh).pack(side="right", padx=6)
@@ -168,6 +169,12 @@ class RecentResultsPanel(ttk.Frame):
         self.task_tree.configure(yscrollcommand=scroll.set)
         self.task_tree.bind("<<TreeviewSelect>>", self._select_task)
         self.task_tree.bind("<Double-1>", self._preview)
+        self.empty_state = ttk.Frame(listing, padding=24)
+        ttk.Label(self.empty_state, text="还没有分析结果", font=(FONT, 12, "bold")).pack(pady=(12, 7))
+        ttk.Label(self.empty_state, text="从上方选择一个步骤开始，完成的任务会保存在这里。",
+                  foreground=MUTED).pack(pady=(0, 18))
+        ttk.Button(self.empty_state, text="开始整理数据  →", style="Run.TButton",
+                   command=lambda: self.app._show_page("maxquant")).pack()
         actions = ttk.Frame(self)
         actions.grid(row=3, column=0, sticky="ew", pady=(10, 0))
         self.preview_button = ttk.Button(actions, text="预览图片", command=self._preview, state="disabled")
@@ -189,6 +196,11 @@ class RecentResultsPanel(ttk.Frame):
                        if tasks else f"{project} 暂无结果；运行模块后会自动显示在这里。")
         self.task_tree.delete(*self.task_tree.get_children())
         self.entries = {str(entry["id"]): entry for entry in tasks[:self.LIMIT]}
+        if self.entries:
+            self.empty_state.grid_remove()
+        else:
+            self.empty_state.grid(row=0, column=0, sticky="nsew")
+            self.empty_state.tkraise()
         self.message_var.set(message)
         for identifier, entry in self.entries.items():
             status = STATUS_LABELS.get(entry.get("status", ""), entry.get("status", ""))

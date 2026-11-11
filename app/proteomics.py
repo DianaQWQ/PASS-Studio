@@ -78,9 +78,10 @@ def read_settings(path: Path) -> dict[str, str]:
 
 def find_rscript() -> Path:
     env_path = os.environ.get("PROMS_PASS_RSCRIPT")
-    candidates = [BUNDLED_R_HOME / "bin" / "x64" / "Rscript.exe"]
+    candidates = []
     if env_path:
         candidates.append(Path(env_path))
+    candidates.append(BUNDLED_R_HOME / "bin" / "x64" / "Rscript.exe")
     found = shutil.which("Rscript")
     if found:
         candidates.append(Path(found))

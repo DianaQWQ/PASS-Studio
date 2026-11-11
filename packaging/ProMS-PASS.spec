@@ -3,28 +3,43 @@
 
 import os
 from pathlib import Path
+from PyInstaller.utils.hooks import collect_submodules, collect_data_files, copy_metadata
+import importlib.metadata
 
 project = Path.cwd().resolve()
 r_home = Path(os.environ["PROMS_PASS_R_HOME"]).resolve()
+r_library = Path(os.environ['PROMS_PASS_R_LIBRARY']).resolve()
+runtime = Path(os.environ['PROMS_PASS_RUNTIME']).resolve()
+frontend = Path(os.environ['PROMS_PASS_FRONTEND']).resolve()
 if not (project / "app" / "main.py").is_file():
     raise RuntimeError("Run PyInstaller from the ProMS PASS project directory")
 if not (r_home / "bin" / "x64" / "Rscript.exe").is_file():
     raise RuntimeError(f"Rscript.exe not found in {r_home}")
 
 data_files = [
-    (str(project / "config"), "config"),
+    *[(str(project/'config'/name),'config') for name in ('analysis-defaults.csv','batch-template.csv','plot-starter.csv','sample-design.csv','volcano-custom-template.csv')],
     (str(project / "R"), "R"),
     (str(project / "scripts"), "scripts"),
-    (str(project / ".Rlib"), ".Rlib"),
+    (str(r_library), ".Rlib"),
     (str(r_home), "runtime/R"),
+    (str(runtime/'WebView2'), 'runtime/WebView2'),
+    (str(runtime/'dotnet'), 'runtime/dotnet'),
+    (str(runtime/'desktop.runtimeconfig.json'), 'runtime'),
+    (str(runtime/'runtime-manifest.json'), '.'),
+    (str(frontend), 'frontend/dist'),
 ]
+data_files += collect_data_files('webview')
+for distribution in importlib.metadata.distributions():
+    data_files += copy_metadata(distribution.metadata['Name'])
 
 a = Analysis(
     [str(project / "packaging" / "launcher.py")],
     pathex=[str(project)],
     binaries=[],
     datas=data_files,
-    hiddenimports=[
+    hiddenimports=collect_submodules('app') + [
+        'webview.platforms.winforms', 'webview.platforms.edgechromium', 'webview.platforms.win32',
+        'pythonnet', 'clr', 'clr_loader',
         "app.graphs", "app.graph_ui", "app.graph_matrix", "app.graph_joint", "app.graph_custom_volcano",
         "app.graph_site", "app.graph_external_venn", "app.graph_enzyme",
         "app.enrichment", "app.enrichment_r", "app.david_analysis", "app.david_inputs", "app.david_ui",
@@ -59,6 +74,7 @@ exe = EXE(
     [],
     exclude_binaries=True,
     name="ProMS PASS",
+    version=os.environ.get('PROMS_PASS_VERSION_FILE'),
     debug=False,
     strip=False,
     upx=False,

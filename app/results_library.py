@@ -55,9 +55,24 @@ class _NativePath(type(Path())):
     """
     def __fspath__(self) -> str:
         value = str(self)
-        if os.name == "nt" and self.is_absolute() and not value.startswith("\\\\?\\"):
+        if os.name == "nt" and os.path.isabs(value) and not value.startswith("\\\\?\\"):
             return "\\\\?\\UNC\\" + value[2:] if value.startswith("\\\\") else "\\\\?\\" + value
         return value
+
+    # Python 3.13's Path scanning methods stringify their root before calling
+    # scandir. Keep the extended prefix at that I/O boundary as well.
+    def iterdir(self):
+        with os.scandir(os.fspath(self)) as entries:
+            for entry in entries:
+                yield self / entry.name
+
+    def glob(self, pattern, **kwargs):
+        for path in Path(os.fspath(self)).glob(pattern, **kwargs):
+            yield _path(path)
+
+    def rglob(self, pattern, **kwargs):
+        for path in Path(os.fspath(self)).rglob(pattern, **kwargs):
+            yield _path(path)
 
 
 def _path(value: str | Path) -> Path:

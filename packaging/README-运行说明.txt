@@ -1,15 +1,17 @@
-ProMS PASS 便携版
+ProMS PASS Windows x64 便携版
 
-保留完整 ProMS PASS 文件夹及 _internal，运行程序包根目录的“启动软件.cmd”或 ProMS PASS.exe。
-日常使用和输入入口：README.md。
-数据结构、筛选条件、DAVID和论文样式：docs/METHODS.md。
-开发交接、测试和打包：docs/DEVELOPMENT.md；修改前先读 AGENTS.md。
-版本变化：CHANGELOG.md。
+1. 将 ZIP 完整解压到本机当前用户有权限的目录，可包含中文和空格。
+2. 双击 ProMS PASS.exe。默认打开最新 React 界面。
+3. 左侧“批处理”进入新版独立批处理页；也可使用“启动批处理.cmd”。
+4. “更多分析工具.cmd”保留完整原工作台，使用同一随包 Python/R。
 
-结果保存在软件顶部所选目录；在“概览→最近结果”或高级搜索找回任务。
-本版同时识别MaxQuant的Reverse/Decoy标记，按设置过滤诱饵记录。
-每张图以中文图名分文件夹，PNG/PDF/SVG放在一起；任务输出目录内的结果说明.html提供图名、用途与文件入口。
-“预设批处理→运行与结果”可查看网页总览，也可勾选结束后自动打开。报告与图表、完整结果保存在同一任务目录内。
-图形参数中的“论文样式与导出…”提供字体、独立字号和单栏/双栏预设。
-如启动失败，查看 EXE 同级 logs/startup-*.txt。
-上述文档是唯一维护入口，不以旧版操作说明或历史测试数字代替当前版本记录。
+必须保留 EXE 与整个 _internal 文件夹。无需自行安装 Python、R、Node.js、.NET 或 WebView2；首次启动不下载依赖，不需要管理员权限。
+支持 Windows 10 22H2 / Windows 11 的 x64 本地磁盘路径；不支持网络共享/UNC 路径。其他版本的兼容性见 RELEASE.json 验证记录。
+配置、缓存、邮箱偏好、用户预设和默认结果保存至 %LOCALAPPDATA%\ProMS PASS Portable；可在界面修改结果位置。原工作台使用其本机偏好路径。不会写入安装目录中的程序资源。
+本包不含个人邮箱、认证信息、用户预设、实验数据或历史结果。示例模板不是实验数据。
+DAVID 在线功能仍需网络和用户自己的注册信息；本机分析和绘图可离线运行。
+启动失败日志位于 %LOCALAPPDATA%\ProMS PASS Portable\logs。
+固定 WebView2 和 .NET 环境随包更新，不会自动替换为开发机或系统安装版本。
+
+运行环境与本次验证见 RELEASE.json；第三方许可见 THIRD-PARTY-NOTICES.txt、third-party-licenses 和各运行环境许可。R 和附加包对应源码见 third-party-sources。
+日常操作见 README.md；计算方法见 docs/METHODS.md；构建和验证见 docs/DEVELOPMENT.md。

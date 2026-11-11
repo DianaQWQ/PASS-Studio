@@ -3,3 +3,4 @@
 *.py text eol=lf
 *.csv text eol=lf
 *.md text eol=lf
+artifacts/windows/*.zip filter=lfs diff=lfs merge=lfs -text

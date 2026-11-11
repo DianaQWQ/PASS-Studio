@@ -13,7 +13,8 @@ def report_startup_error(error: Exception, show_dialog: bool = True) -> None:
     details = traceback.format_exc()
     log_path = None
     try:
-        folder = Path(sys.executable).resolve().parent / "logs"
+        from app.portable_runtime import data_dir
+        folder = data_dir() / "logs"
         folder.mkdir(parents=True, exist_ok=True)
         log_path = folder / f"startup-{datetime.now():%Y%m%d-%H%M%S}.txt"
         log_path.write_text(details, encoding="utf-8")
@@ -183,7 +184,21 @@ def verify_graphs(protein_dir: str, acetyl_dir: str, ace_file: str,
 
 if __name__ == "__main__":
     try:
-        if len(sys.argv) > 1 and sys.argv[1] == "--verify-pathway-excel":
+        from app.portable_runtime import configure
+        configure()
+        if len(sys.argv)>1 and sys.argv[1]=='--verify-portable':
+            from app.release_verify import run
+            run(sys.argv[2])
+        elif len(sys.argv)>1 and sys.argv[1]=='--verify-portable-ui':
+            from app.release_verify import gui
+            gui(sys.argv[2])
+        elif len(sys.argv)>1 and sys.argv[1]=='--portable-self-test':
+            from app.portable_runtime import self_test
+            self_test(sys.argv[2])
+        elif len(sys.argv)>1 and sys.argv[1]=='--legacy':
+            from app.main import main
+            main()
+        elif len(sys.argv) > 1 and sys.argv[1] == "--verify-pathway-excel":
             import json
             from pathlib import Path
             from app.pathway_gene_names import write_chart_workbook
@@ -211,7 +226,7 @@ if __name__ == "__main__":
                                  "ACE Excel, two Venn Excel files, enzyme CSV and points Excel")
             verify_graphs(*sys.argv[2:9])
         else:
-            from app.main import main
+            from app.desktop import main
 
             main()
     except Exception as exc:
@@ -220,7 +235,7 @@ if __name__ == "__main__":
             show_dialog=not any(
                 flag in sys.argv for flag in
                 ("--verify-package", "--verify-acetyl", "--verify-batch",
-                 "--verify-graphs", "--verify-workflow", "--verify-pathway-excel")
+                 "--verify-graphs", "--verify-workflow", "--verify-pathway-excel", "--portable-self-test", "--verify-portable", "--verify-portable-ui")
             ),
         )
         raise SystemExit(1) from exc

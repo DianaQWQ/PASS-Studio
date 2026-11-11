@@ -1,50 +1,12 @@
-﻿# Build a portable one-folder Windows package without replacing an older build.
+# Build in a new explicit root. Run after preparing the locked runtimes and frontend there.
+param([Parameter(Mandatory=$true)][string]$BuildRoot,[string]$OutputRoot)
 $ErrorActionPreference = 'Stop'
-$project = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-$python = Join-Path $project '.venv\Scripts\python.exe'
-$spec = Join-Path $PSScriptRoot 'ProMS-PASS.spec'
-$package = Join-Path $project 'dist\ProMS PASS'
-if (-not (Test-Path -LiteralPath $python)) {
-    throw "Build Python not found at $python. Create .venv and install requirements-build.txt."
+$portableBuildRoot = [System.IO.Path]::GetFullPath($BuildRoot)
+$portableBuildPython = Join-Path $portableBuildRoot 'build-env\Scripts\python.exe'
+if (-not (Test-Path -LiteralPath $portableBuildPython)) { throw 'Prepare the isolated build-env and runtimes first; see docs/DEVELOPMENT.md.' }
+if ($OutputRoot) {
+    & $portableBuildPython (Join-Path $PSScriptRoot 'build_portable.py') --root $portableBuildRoot --output-root $OutputRoot
+} else {
+    & $portableBuildPython (Join-Path $PSScriptRoot 'build_portable.py') --root $portableBuildRoot
 }
-if (Test-Path -LiteralPath $package) {
-    throw "Existing package found at $package. Preserve or rename it before rebuilding."
-}
-$candidates = @()
-if ($env:PROMS_PASS_R_HOME) { $candidates += $env:PROMS_PASS_R_HOME }
-foreach ($base in @((Join-Path $env:LOCALAPPDATA 'Programs\R'), (Join-Path $env:ProgramFiles 'R'))) {
-    if (Test-Path -LiteralPath $base) {
-        $candidates += @(Get-ChildItem -LiteralPath $base -Directory -Filter 'R-*' |
-            Sort-Object Name -Descending | ForEach-Object FullName)
-    }
-}
-$rHome = $null
-foreach ($candidate in $candidates) {
-    if (Test-Path -LiteralPath (Join-Path $candidate 'bin\x64\Rscript.exe')) {
-        $rHome = [System.IO.Path]::GetFullPath($candidate)
-        break
-    }
-}
-if (-not $rHome) { throw 'No installed 64-bit R runtime was found.' }
-$env:PROMS_PASS_R_HOME = $rHome
-Push-Location $project
-try {
-    & $python -m PyInstaller $spec --distpath (Join-Path $project 'dist') --workpath (Join-Path $project 'build')
-    if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed with exit code $LASTEXITCODE" }
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README-运行说明.txt') -Destination $package
-    $examples = Join-Path $package 'examples'
-    $docs = Join-Path $package 'docs'
-    New-Item -ItemType Directory -Path $examples, $docs | Out-Null
-    Copy-Item -LiteralPath (Join-Path $project 'config\batch-template.csv') -Destination $examples
-    Copy-Item -LiteralPath (Join-Path $project 'config\enzyme-coverage-reference.csv') -Destination $examples
-    # Ship the five maintained documents; historical snapshots stay in source.
-    foreach ($docName in @('README.md', 'AGENTS.md', 'CHANGELOG.md')) {
-        Copy-Item -LiteralPath (Join-Path $project $docName) -Destination $package
-    }
-    foreach ($docName in @('DEVELOPMENT.md', 'METHODS.md')) {
-        Copy-Item -LiteralPath (Join-Path $project ('docs\' + $docName)) -Destination $docs
-    }
-} finally {
-    Pop-Location
-}
-Write-Output "Package ready: $package"
+if ($LASTEXITCODE -ne 0) { throw "Portable build failed: $LASTEXITCODE" }

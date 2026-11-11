@@ -80,7 +80,8 @@ class RuntimeProgressTests(unittest.TestCase):
                 self.assertEqual(panel.code.get(),'reader.py')
                 self.assertFalse(panel.running)
                 panel.responsive(1200);self.assertFalse(panel.expanded)
-                panel.responsive(1480);self.assertTrue(panel.expanded)
+                panel.responsive(1480);self.assertFalse(panel.expanded)
+                panel.responsive(1800);self.assertTrue(panel.expanded)
                 panel.destroy()
         finally:root.destroy()
 

@@ -1,0 +1,64 @@
+{
+  "version": "2026.11.11.1",
+  "status": "passed_local_checks",
+  "clean_windows": "NOT_RUN",
+  "unit_tests": {
+    "tests": 42,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0
+  },
+  "portable_ui": {
+    "status": "passed",
+    "version": "v2026.11.11.1",
+    "runtime_entry_removed": true,
+    "settings_diagnostics_removed": true,
+    "legacy_tools_available": true
+  },
+  "windows_file_version": "2026.11.11.1",
+  "windows_product_version": "2026.11.11.1",
+  "bundled_r_ready": true,
+  "synthetic_checks": [
+    "Real R protein/acetyl preprocessing, R volcano/heatmap and Python plotting execute",
+    "Both R preprocessing branches completed",
+    "R volcano and heatmap branches completed",
+    "Python acetyl PCA completed",
+    "Resume completes failed Python PCA",
+    "Resume reuses original successful R output",
+    "Original checkpoint files remain byte-identical",
+    "Replot completes using changed plot parameters",
+    "Replot preserves R analysis while regenerating PCA",
+    "Cancel interrupts a real bundled R child",
+    "Original synthetic input SHA256 unchanged"
+  ],
+  "exe_sha256": "b5426ef8b9ed28a9f8fad172f955c2369ba1c9666df105ca5fdb867219320201",
+  "limitations": [
+    "No clean Windows VM/Sandbox acceptance",
+    "Unsigned executable; existing runtime versions unchanged"
+  ],
+  "zip": {
+    "filename": "ProMS-PASS-2026.11.11.1-win64-portable.zip",
+    "bytes": 657783167,
+    "sha256": "c6c8f44580d68fd7d48f204902f154d72fadc4a5a04ac6b1afc5cc5a3f47e6c2",
+    "storage": "Git LFS"
+  },
+  "runtime_versions": {
+    "python": "3.13.17",
+    "architecture": "AMD64",
+    "r": "4.6.1",
+    "writexl": "2.0.1",
+    "dotnet": "8.0.34",
+    "webview2": "157.0.4341.46",
+    "webview2_sdk": "1.0.4314.35 (official netcoreapp3.0 assemblies)",
+    "python_packages": {
+      "numpy": "2.3.5",
+      "openpyxl": "3.1.5",
+      "matplotlib": "3.11.2",
+      "Pillow": "12.3.0",
+      "pywebview": "6.2.1",
+      "pythonnet": "3.2.1"
+    }
+  },
+  "scope": "Previously completed local isolated frozen EXE checks; not a clean Windows acceptance",
+  "online_david": "NOT_RERUN"
+}

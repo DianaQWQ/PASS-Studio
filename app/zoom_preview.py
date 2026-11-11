@@ -13,6 +13,7 @@ from pathlib import Path
 from tkinter import ttk
 
 from PIL import Image, ImageOps, ImageTk
+from app.ui_theme import FONT, FIELD, MUTED, BORDER
 
 
 def fit_view(image_size: tuple[int, int], viewport_size: tuple[int, int]) -> tuple[float, float, float]:
@@ -88,7 +89,7 @@ class ZoomImagePreview(tk.Frame):
 
     def __init__(
         self, parent: tk.Misc, *, initial_text: str = "生成后在此预览 PNG",
-        background: str = "white", foreground: str = "#63758d",
+        background: str = FIELD, foreground: str = MUTED,
     ) -> None:
         super().__init__(parent, bg=background)
         self.columnconfigure(0, weight=1)
@@ -307,10 +308,15 @@ class ZoomImagePreview(tk.Frame):
     def _draw_empty(self) -> None:
         self.canvas.delete("all")
         width, height = self._canvas_size()
+        if width > 200 and height > 120:
+            cx, cy = width / 2, height / 2 - 36
+            self.canvas.create_rectangle(cx-23, cy-19, cx+23, cy+19, outline=BORDER, width=2)
+            self.canvas.create_line(cx-14, cy+9, cx-3, cy-4, cx+5, cy+3, cx+14, cy-9,
+                                    fill=MUTED, width=2)
         self.canvas.create_text(
-            width / 2, height / 2, text=self._empty_text,
+            width / 2, height / 2 + 14, text=self._empty_text,
             fill=self._foreground, width=max(100, width - 24),
-            justify="center", font=("Segoe UI", 10),
+            justify="center", font=(FONT, 10),
         )
 
     def destroy(self) -> None:

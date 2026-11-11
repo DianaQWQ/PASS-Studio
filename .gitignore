@@ -20,3 +20,10 @@ dist/
 *.proms.json
 *.promspack
 .proms-project-history/
+/frontend/node_modules/
+/frontend/dist/
+/frontend/*.tsbuildinfo
+/web-workspace-settings.json
+/web-workspace-settings-analysis.json
+/web-workspace-settings-batch.json
+/项目结果/

@@ -5,6 +5,7 @@ import queue
 import time
 import tkinter as tk
 from tkinter import ttk
+from app.ui_theme import FONT, FIELD, MUTED, TEXT
 
 def memory_mb():
     if os.name != 'nt': return None
@@ -28,7 +29,7 @@ class RuntimeSidebar(ttk.Frame):
         self.monitor=monitor;self.active_id=None;self.started=None;self.finished=None
         self.running=False;self.job=None;self.expanded=True;self._manual=False
         self.pack(side='right',fill='y');self.pack_propagate(False)
-        self.toggle=ttk.Button(self,text='运行性能 ◀',command=self.toggle_panel)
+        self.toggle=ttk.Button(self,text='运行监视  ›',command=self.toggle_panel)
         self.toggle.pack(fill='x',padx=3,pady=6)
         self.body=ttk.Frame(self);self.body.pack(fill='both',expand=True,padx=8,pady=4)
         self.status=tk.StringVar(self,value='等待运行')
@@ -44,7 +45,8 @@ class RuntimeSidebar(ttk.Frame):
             ttk.Label(self.body,textvariable=variable,wraplength=208,justify='left').pack(fill='x',pady=4)
         self.bar=ttk.Progressbar(self.body,mode='indeterminate');self.bar.pack(fill='x',pady=6)
         ttk.Label(self.body,text='执行记录（仅本次会话）').pack(anchor='w')
-        self.history=tk.Text(self.body,height=8,width=24,wrap='word',state='disabled',font=('Segoe UI',9))
+        self.history=tk.Text(self.body,height=8,width=24,wrap='word',state='disabled',font=(FONT,9),
+                             bg=FIELD,fg=TEXT,relief='flat',padx=8,pady=8)
         self.history.pack(fill='both',expand=True,pady=4)
         ttk.Label(self.body,text='CPU/内存仅统计 Python 主进程\n外部 R 进程显示阶段与 PID',wraplength=208).pack(fill='x')
         self.last_wall=time.monotonic();self.last_cpu=time.process_time()
@@ -57,12 +59,12 @@ class RuntimeSidebar(ttk.Frame):
         if self.expanded==expanded:return
         self.expanded=expanded
         if expanded:
-            self.configure(width=230);self.toggle.configure(text='运行性能 ◀');self.body.pack(fill='both',expand=True,padx=8,pady=4)
+            self.configure(width=230);self.toggle.configure(text='运行监视  ›');self.body.pack(fill='both',expand=True,padx=8,pady=4)
         else:
-            self.body.pack_forget();self.configure(width=35);self.toggle.configure(text='▶')
+            self.body.pack_forget();self.configure(width=38);self.toggle.configure(text='‹',padding=(4,8))
 
     def responsive(self, width):
-        if not self._manual:self.set_expanded(width>=1400)
+        if not self._manual:self.set_expanded(width>=1640)
 
     def _line(self, text):
         self.history.configure(state='normal');self.history.insert('end',text+'\n')

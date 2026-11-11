@@ -12,6 +12,8 @@
 
 ## 版本与本地位置
 
+当前便携候选源码为 `2026.11.11.1`，本次工作目录为 `D:\xukaiqi\ProMS-PASS`，GitHub 分支为 `codex/portable-v2026.11.11.1`。`artifacts/windows/` 保存 Git LFS 便携 ZIP、SHA256 和经过脱敏的本机验收摘要；不保存开发环境、用户偏好、实验输入或历史任务。源码克隆者先安装 Git LFS，再执行 `git lfs pull` 获取 ZIP 实体。用户下载入口及完整解压方式见 README。本次分支上传不修改 main，不创建 Release；下面的固定安装路径和 `v2026.11.09.3` 记录属于此前正式发布版。
+
 本版为 `v2026.11.09.3`，目录 `2026-11-09-enrichment-sources`；验证后才切换固定入口。源码基线与工作区逐文件校验见随包 `RELEASE.json`、`verification/source-sha256.json`，未提交改动如实记录。版本以 `current-release.txt` 和验证证据为准。
 
 | 位置 | 用途 |
@@ -63,6 +65,12 @@ MaxQuant txt + 本次 FASTA/同版参考
 
 ## 环境与源码运行
 
+未发布的深色界面由 `app/ui_theme.py` 统一维护颜色、字体和 ttk 样式；主窗口与首页布局位于 `app/main.py`。旧页面和延迟打开的对话框在 Map 时适配已知界面颜色，不修改 Canvas 图形内容、用户选色或图表导出样式。首页快捷入口继续调用原导航，最近结果沿用原索引；默认打开概览。运行监视在较窄窗口默认折叠，可手动展开。原生 Windows 标题栏在系统支持时使用深色。
+
+上述 Tk 样式保留在原工作台中；新版主要入口采用下节的 HeroUI 界面。
+
+修改界面后需检查全部页面初始化、导航、项目恢复、结果浏览和图像缩放；视觉验收还需在实际 Windows 窗口查看宽窄布局。源码启动脚本优先使用本目录 `.venv`，未找到时沿用原 Python 启动方式。本机界面开发环境不等同于已发布便携包的构建验证。
+
 本机从源码启动：
 
 ```powershell
@@ -80,6 +88,45 @@ python -m venv .venv
 ```
 
 不要仅靠文档中的旧绝对路径推断本机已安装位置。配置模板中，sample-design.csv 管分组，analysis-defaults.csv 管蛋白组统计，plot-starter.csv 是原有火山图起始样式；新图形参数来自共享目录。分析配置和视觉配置分开使用。
+
+## HeroUI 桌面界面（未发布）
+
+`frontend/` 使用 React 19、HeroUI 3.2.7、Tailwind CSS 4、Vite 和 TypeScript，依赖精确解析保存在 `package-lock.json`。页面通过 `app/desktop_api.py` 调用原有整理、预处理和绘图接口；`app/desktop.py` 提供 pywebview / WebView2 桌面壳。科学计算、来源校验、输出路径、图形渲染及阈值仍由原模块负责。
+
+界面默认使用白色内容区、浅灰工作区和低饱和蓝色选中状态；主题变量在 `frontend/src/styles.css` 维护，页面色彩模式与桌面壳背景同步设为浅色。采用紧凑桌面布局：工具栏和页签、平直分区、标签和值对齐的属性行、真实任务表格及并排的图形选择/参数编辑器；不用装饰性色块、头像卡片、大圆角或悬浮任务气泡。执行记录默认展开且可折叠，底部状态栏显示保存路径、任务数量、实际运行状态和软件版本；源码开发模式另提供 R 环境入口，便携版不显示 R 配置和诊断。状态栏入口可返回对应工作区。页面内容独立滚动，顶部工具栏与底部状态栏保持可见。界面文案保持专业、简洁：页面名称只在顶部出现一次，保留功能名称、参数标签、必要输入规则及真实状态；不加入宣传标语、装饰性英文、大幅插画或重复引导。科学图表的标题、图例与导出标签按其原参数处理，不属于界面文案精简范围。
+
+新机器在已有 Python 环境基础上安装桌面依赖并构建（需要 Node.js 与 npm）：
+
+```powershell
+& '.\.venv\Scripts\python.exe' -m pip install -r '.\packaging\requirements-build.txt' -r '.\packaging\requirements-desktop.txt'
+Set-Location frontend
+npm ci
+npm run build
+Set-Location ..
+& '.\.venv\Scripts\python.exe' -m app.desktop
+```
+
+Windows 桌面壳使用 WebView2。源码脚本 `Start-HeroUI.cmd` 和已构建后的 `Start-ProMS-PASS.cmd` 启动新界面；`Start-Legacy.cmd` 保留完整原工作台。左侧“批处理”直接切换 React 独立页面，不启动旧窗口；`Start-Batch.cmd` / `python -m app.batch` 通过 `app.desktop --page batch` 直接进入新版批处理页，同样需要前端构建。浏览器调试可执行 `python -m app.desktop --browser --page batch`，使用终端输出的本次会话链接。关闭浏览器调试服务使用 Ctrl+C；桌面窗口关闭会终止其服务，运行中会先询问取消并等待当前步骤退出。
+
+当前迁移范围：MaxQuant 蛋白组或乙酰化组整理（含分组与参考文件配置）、两组学预处理、每种组学六类通用图形、输入预览与标准样本列的分组应用、分析草稿与兼容预设、真实结果列表与图表浏览、项目名称和保存位置，以及新版批处理工作区。批处理覆盖原 STAGES 目录中的处理、DAVID 和专项绘图模块；复杂逐图/基因集导入规则可编辑原 JSON，不宣称已经迁移原工作台的全部预览对话框。单次 DAVID、复杂元数据映射及完整项目包迁移仍在原工作台使用。新界面的单任务多图执行不新增检查点，严格续跑从新版“批处理 → 运行与结果”进入。
+
+`app/desktop_batch.py` 是 `presets.run_batch` 的界面适配层；`frontend/src/BatchWorkbench.tsx` 提供流程参数、批次表、逐组状态和结果。`/api/batch/*` 与单任务共享会话认证、运行锁、取消信号、项目和结果保存位置。批处理草稿单独存于 `web-workspace-settings-batch.json`，按项目与保存根目录隔离；旧 CSV 全字段保持，隐藏输入仅保留为编辑草稿，实际依赖仍由 `compile_workflow` 判断。预设管理复用原格式、名称检查与备份规则。新任务根目录的 `batch-config.json` 用于复制配置；结果图集“复制参数”会返回批处理页。
+
+历史恢复仅从当前项目已登记的检查点选择，不接受任意客户端路径。续跑恢复检查点原配置，再由原引擎校验输入、引擎签名和成功输出；补图保留原输入及处理参数，仅允许绘图参数变化。已被续跑替代或已完成的批次不再提供续跑。DAVID 邮箱单独传给执行器，仅可显式保存到本机偏好，禁止进入草稿、预设、CSV 和批次配置。批处理的 DAVID 或 R 模块仍需要原有依赖与服务；本地合成 PCA/RSD 检查不能替代 R 数值回归或真实在线富集验证。
+
+环境检查由 `app/desktop_runtime.py` 执行：选择的程序必须为现有 Rscript.exe / Rscript 绝对路径，使用固定参数和固定 R 表达式检查版本、readxl、writexl、ggplot2、ggrepel、pheatmap、gtable 及本项目 `.Rlib`。writexl 还须导出当前写表代码依赖的 xl_sheet / xl_col_spec。缺少 R 时将包标为未检查，不将其误报为全部缺失；Python 依赖单独检测。检查有 30 秒超时，不安装包。只有“保存 R 路径”会更改本机偏好和当前进程环境，候选路径的检查不切换实际运行器；运行中禁止切换环境。PROMS_PASS_RSCRIPT 的显式值优先于便携默认位置，保存后新任务即生效。
+
+`app/desktop_tables.py` 通过共享只读 XLSX 读取器和 CSV/TSV 读取器提供预览、搜索与排序。输入预览前 50 条非空数据，样本正值/零值/缺失/无效数只描述这些预览行；Excel 公式按缓存值显示，不能以此取代完整校验。应用样本设计调用原 `ImportPlan` / `materialize_plan`，在所选成果根目录的 `.inputs/<项目标识>/` 新建规范输入、设计表和映射审计；不覆盖原表。标准样本列以 LFQ intensity / Intensity 前缀识别，任意元数据映射仍使用原工作台。蛋白组沿用实际组名与有效重复阈值；乙酰化保留 SCRaV/Con、两组各三重复的原约束。未应用的分组变更会阻止启动，样本设计可保存为独立 CSV 或按原设计路径读取。
+
+结果表接口只能读取当前项目任务已登记的 XLSX、CSV、TSV 文件，复用与外部打开相同的权限边界；图形文件不因表格查询改变。每表最多浏览 100000 行、256 列、1000000 个单元格，文件大小上限 512 MiB；达到任一读取上限明确显示范围，筛选/排序只覆盖已读取数据。每页最多 200 行，界面默认 50 行；三份缓存按文件大小、修改时间、工作表和表头失效。宽屏图表并排，窄窗口上下排列并分别滚动，可随时打开完整原表。
+
+`app/desktop_workspace.py` 用严格字段白名单保存草稿，并适配原 `WorkflowPreset`，不新造预设格式。保存命名预设时校验当前有效参数并写入图形缺省值；多阶段或跨组学预设保留原入口，不能静默截成单步骤。草稿位于 `web-workspace-settings-analysis.json`，按项目和成果根目录隔离，属于本机偏好，不进入 Git；损坏的草稿保留原文件并提示读取错误。新任务在独立任务目录写 `analysis-config.json` 记录实际提交配置；复制只恢复编辑内容，重新执行仍走新建任务，旧任务不会自动补写配置。该配置用于当前本机恢复，未宣称已接入完整项目包的路径重定位。
+
+适配服务只监听 127.0.0.1，API 使用每次启动生成的随机会话令牌并检查 Origin。静态服务只暴露 frontend/dist；结果图片和外部打开只接受当前项目结果索引登记的文件。没有 CDN 或远程上传接口。Web 界面偏好独立保存在 web-workspace-settings.json；仅首次读取原工作台的项目和根目录偏好，不修改原预设和结果。
+
+验证包含 `tests/test_desktop_api.py` 的本地接口、路径边界、取消和调用适配检查，以及 `tests/test_desktop_workflow.py` 的只读表格、蛋白/乙酰化设计应用、草稿隔离、原预设兼容、R 诊断及路径优先级检查。真实 Edge 验证预览、质量检查、刷新恢复、切换项目、配置复制、结果表浏览和 1080px 布局。此前源码界面阶段仅有 Python 合成绘图和模拟 R 诊断；这些历史结果不能替代下节本地便携候选包的真实 R 和冻结 EXE 验收。在线 DAVID 未在本轮重新提交验证。
+
+多图任务中的同名数据表附带所属模块名称。图形切换通过任务已登记的原图路径关联同一运行的数据表，不根据图像内容或目录名称猜测；缺少关联元数据的旧任务仍可手动选表。前端在查询期间显示读取状态，连续筛选或切图时丢弃过期响应，避免旧表覆盖新选择。
 
 ## 文件与结果约定
 
@@ -203,6 +250,22 @@ $env:PROMS_PASS_R_HOME = 'C:\Users\dianaqwq\AppData\Local\Programs\R\R-4.6.1'
 
 ## 验证基线与待办
 
+### 2026.11.11 本地 Windows x64 便携候选包
+
+`2026.11.11.1` 便携界面不显示 R 配置、环境检查或诊断控件，运行时自动使用随包 R；不启动额外环境诊断。已有自定义 R 路径仅在便携运行的内存配置中忽略，不回写原偏好。源码开发模式保留手动环境工具。右下角软件版本来自 `app/version.py` 的 `APP_VERSION`；同值写入 EXE 的 FileVersion/ProductVersion 及 RELEASE.json。可使用 `build.ps1 -BuildRoot <已准备目录> -OutputRoot <新的产物目录>` 复用锁定构建环境并保留旧包。
+
+`packaging/prepare_windows.py --root <新的构建目录>` 在显式目录准备隔离解释器、构建虚拟环境、R、R 库、Node.js、前端和离线界面组件。`runtime-lock.json` 固定运行环境和全部 R 二进制/源码的 URL 与 SHA256；`python-windows-lock.json` 和 `requirements-windows.lock` 固定 Python 全部依赖及 PyPI SHA256。准备过程不使用现有 `.venv`、`.Rlib`、`node_modules` 或个人 R 库；源码默认配置及计算方法不改。
+
+准备后运行 `packaging/build.ps1 -BuildRoot <同一目录>`。构建器只调用该目录的 `build-env`，使用更新后的 `ProMS-PASS.spec`，将前端 dist、全部 app 模块、Tcl/Tk、Python 依赖、正式 R、33 个 R 包、.NET Desktop 8.0.34 和固定 WebView2 放入 `release/ProMS PASS`。现有 release 目录存在即停止，不覆盖旧版本。默认进入 React；`--page batch` 进入新版批处理；`--legacy` 保留完整原分析工作台。PyInstaller 下不使用 `python -m app.main` 再调用自身。
+
+Python 3.13.17 的 pathlib 扫描会先字符串化目录，结果路径适配因此在 `__fspath__`、目录遍历及 glob/rglob 的 I/O 边界保留 Windows 扩展路径前缀；此变更不涉及统计计算。pywebview 6.2.1 使用随包 .NET 8，加载官方 .NET Core WebView2 SDK 1.0.4314.35 程序集；`pywebview_coreclr.py` 仅在隔离构建环境把旧私有反射目录选择改为公开 `FolderBrowserDialog` 单目录接口，符合本软件 `allow_multiple=False` 的调用契约。补丁及原许可随包保留。
+
+EXE 启动时固定包内 R/.Rlib、.NET 和 WebView2 路径，禁用个人 R 启动配置及 Python 用户包目录；Windows 10 下仅对解压目录内 WebView2 授予微软要求的 AppContainer 读取执行权限，不要求管理员、不安装系统运行组件。用户数据写入 `%LOCALAPPDATA%/ProMS PASS Portable`；原 Tk 工作台仍使用其本机 workspace 偏好。前端仅包含本地资源，无在线 CDN。分发支持本机 Windows 10 22H2/Windows 11 x64、中文和空格路径；固定 WebView2 不支持 UNC/网络共享路径。
+
+`--portable-self-test <输出JSON>` 检查包内真实版本、R 包及 writexl 接口；`--verify-portable <全新可写目录>` 生成专用合成蛋白/乙酰化数据，实际运行 R 预处理、R 火山/热图、Python PCA，并检查受控中断、只续跑失败步骤、补图、真实 R 子进程取消及原输入 SHA256。`--verify-portable-ui <输出JSON>` 用随包 .NET/WebView2 打开真实 React 批处理页，核对 DOM 后正常关闭。这些开关只在显式验收时使用，不参与日常分析。R 及 R 包精确对应源码和许可证随包携带，不分发实验输入、原结果、用户预设、缓存、邮箱或认证信息；示例仅包含空批次模板和公开的合成火山图模板。
+
+本轮冻结 EXE 在清理开发 PATH/环境变量后的本机检查已通过：两组学 R 预处理、R/Python 绘图、批处理、取消、续跑、补图、原输入哈希不变，以及真实 GUI 初始化。另执行原 R 蛋白/乙酰化边界检查；Python 结果库的长路径测试在 3.12/3.13 均通过。ZIP 解压迁移、CRC、文件清单与校验值以随包 verification 和 RELEASE.json 为准。**无可用干净 Windows 虚拟机或 Sandbox，本轮干净系统验收为 NOT_RUN**；本机隔离测试不能替代该项。网络 DAVID 本轮未重做真实在线提交；数字签名/SmartScreen 的独立发行信任尚未配置。
+
 独立基因集当前验收直接导入所选列全部编号、粘贴自动唯一列、三种独立背景及行内背景优先、问题提示和旧功能阻止。此前条件筛选/转换的验收仅属于旧版历史，不再是当前能力。真实在线仅使用官方公开示例GeneID 2919、6347、6348、6364；服务返回识别信息及GO/KEGG后复用原R绘图。离线SOAP夹具与真实在线记录分开，新EXE实际工作流、界面与固定入口及当前测试数以本版verification为准，不把模拟响应作为真实结果。
 
 目录改版阶段的验收覆盖真实R单次分析、同名多比较完整流程、上下调富集及GO/KEGG绘图、失败续跑、项目包迁移；离线DAVID响应用于目录验收，不代表重新完成在线服务测试。旧成功结果逐文件哈希保持不变；九象限单表Excel及图集链接一并检查。新版EXE与源码逐模块校验并执行同名多比较流程，完整回归数字和界面/固定入口验收以本版 `verification` 为准。
@@ -280,3 +343,4 @@ BatchItem.matrix_files是按阶段键保存的每图路径JSON，与matrix_input
 未完成批次入口按当前项目索引定位；多批次显示名称、时间与未完成步骤。恢复原检查点的输入和实际参数，不使用当前草稿；成功DAVID及GO/KEGG方向分别校验复用，续跑新建目录。引擎变化（包括旧版任务升级后）仍拒绝严格续跑，须保留原软件处理或开始新任务。结束摘要、最近任务与网页读取同一方向明细，网络超时不作为正常空结果。
 
 中断补图续跑在预设加载后恢复原补图来源及布局；新任务先清除本次旧摘要和文件入口。启动校验失败使用本次任务的错误日志，未生成日志时禁用入口并说明，取消单独显示。
+
