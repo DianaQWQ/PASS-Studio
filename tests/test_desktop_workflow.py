@@ -90,7 +90,7 @@ class DesktopWorkflowTests(unittest.TestCase):
         self.state.drafts_path.write_text('{broken',encoding='utf-8')
         result=self.state.bootstrap()
         self.assertIsNone(result['draft']); self.assertTrue(result['draft_error'])
-        with self.assertRaises(ValueError): self.state.save_draft({'workspace':self.state.settings,'config':self.config})
+        with self.assertRaises(PipelineError): self.state.save_draft({'workspace':self.state.settings,'config':self.config})
         self.assertEqual(self.state.drafts_path.read_text(encoding='utf-8'),'{broken')
 
     def test_presets_use_existing_schema_and_roundtrip_graph_parameters(self):
@@ -235,7 +235,8 @@ class DesktopWorkflowTests(unittest.TestCase):
             self.assertIsNone(self.state.job)
             lookup.reset_mock()
             with patch.object(self.state,'check',return_value={'errors':[]}), patch.object(self.state,'_execute',side_effect=RuntimeError('fixture worker')):
-                self.state.start({**self.config,'mode':'graph','charts':['pca']})
+                source=self.root/'graph-result';source.mkdir()
+                self.state.start({**self.config,'source':str(source),'mode':'graph','charts':['pca']})
                 deadline=time.monotonic()+5
                 while self.state.job.get('task_id') is None and time.monotonic()<deadline: time.sleep(.02)
             lookup.assert_not_called()

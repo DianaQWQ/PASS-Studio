@@ -76,12 +76,8 @@ def launch(argv=None):
         folder.mkdir(parents=True, exist_ok=True)
         log = folder / ('desktop-startup-' + datetime.now().strftime('%Y%m%d-%H%M%S-%f') + '.txt')
         log.write_text(traceback.format_exc(), encoding='utf-8')
-        import tkinter as tk
-        from tkinter import messagebox
-        root = tk.Tk()
-        root.withdraw()
-        messagebox.showerror('ProMS PASS 启动失败', str(error) + '\n\n详情已保存：\n' + str(log), parent=root)
-        root.destroy()
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, str(error)+'\n\n详情已保存：\n'+str(log), 'ProMS PASS 启动失败', 0x10)
         raise SystemExit(1)
 
 

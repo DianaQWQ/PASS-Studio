@@ -1,0 +1,173 @@
+{
+  "version": "2026.11.11.3",
+  "status": "passed_local_checks",
+  "clean_windows": "NOT_RUN",
+  "clean_windows_reason": "No clean Windows VM/Sandbox or external clean host available; restricted PATH is only local isolation.",
+  "unit_tests": {
+    "tests": 173,
+    "errors": 0,
+    "failures": 0
+  },
+  "portable_ui": {
+    "status": "passed",
+    "version": "v2026.11.11.3",
+    "runtime_entry_removed": true,
+    "settings_diagnostics_removed": true,
+    "legacy_tools_removed": true
+  },
+  "general_forms": {
+    "modules": [
+      "generic_pca",
+      "generic_pearson",
+      "generic_rsd",
+      "generic_heatmap",
+      "generic_mean_heatmap",
+      "generic_volcano",
+      "generic_venn",
+      "generic_scatter",
+      "generic_bar"
+    ],
+    "checks": [
+      "Nine modules selected, files/sheets/header/columns mapped, matrices with 4 and 8 samples and 3 groups, checked and rendered through visible React forms; neutral result figures and data viewed",
+      "General, omics workflow and specialist drafts remain separate across navigation and refresh; old specialist configuration remains accessible",
+      "Independent batch uses the same general forms; explicit per-graph/per-group copy; injected one-step failure resumed; style replot preserves unchanged RSD",
+      "Active task cancelled through the shared cancellation event (test-only checkpoint delay)",
+      "All input SHA256 hashes unchanged; no legacy request/window and no browser exception; no JSON editor"
+    ],
+    "legacy_modules_absent": true
+  },
+  "bundled_r_ready": true,
+  "writexl_interfaces": {
+    "status": "passed",
+    "r": "4.6.1",
+    "writexl": "2.0.1",
+    "interfaces": [
+      "xl_sheet",
+      "xl_col_spec"
+    ],
+    "test": "actual UTF-8 text and numeric write/read round trip"
+  },
+  "synthetic_checks": [
+    "Real R protein/acetyl preprocessing, R volcano/heatmap and Python plotting execute",
+    "Both R preprocessing branches completed",
+    "R volcano and heatmap branches completed",
+    "Python acetyl PCA completed",
+    "Resume completes failed Python PCA",
+    "Resume reuses original successful R output",
+    "Original checkpoint files remain byte-identical",
+    "Replot completes using changed plot parameters",
+    "Replot preserves R analysis while regenerating PCA",
+    "Cancel interrupts a real bundled R child",
+    "Original synthetic input SHA256 unchanged"
+  ],
+  "exe_bytes": 12642303,
+  "exe_sha256": "54a3434838849d3cf3a2dc89caef9e762e9e9904e488bf76258633c8a9c92953",
+  "frontend_sha256": {
+    "HEROUI-LICENSE.txt": "bd087c1ebd511adbab74705ec2b31d63d175e8d422f58c1af54754da02b1d329",
+    "index.html": "32d326196f989289b62de313302e82d1a271ef447bf691ddb153558a05b25808",
+    "THIRD-PARTY-NOTICES.txt": "4e56b91ce419f30a3b629303d6e93de02dbaa50af21b4fde77d1bcdfdc6e41df",
+    "assets/index-C_pzzkq6.css": "94ccb729bcf619b73d77e3f0179583b153c679d9abe837e0682e545b454a0b66",
+    "assets/index-D9b6I2kT.js": "c7d9f6cc8b435b2add59f5a42751558766b1845142760039f3ed667064536b62"
+  },
+  "limitations": [
+    "Clean Windows not tested",
+    "Real online DAVID submission not repeated",
+    "Unsigned executable",
+    "Historical project-package migration UI not ported; no legacy UI fallback"
+  ],
+  "zip": {
+    "filename": "ProMS-PASS-2026.11.11.3-win64-portable.zip",
+    "bytes": 654205649,
+    "sha256": "34af8f1288115f4b2cb5bb0e1128355ce36b07e3b2e4f5e226f52ff36d9645ff",
+    "storage": "Git LFS"
+  },
+  "runtime_versions": {
+    "python": "3.13.17",
+    "architecture": "AMD64",
+    "r": "4.6.1",
+    "writexl": "2.0.1",
+    "dotnet": "8.0.34",
+    "webview2": "157.0.4341.46",
+    "webview2_sdk": "1.0.4314.35 (official netcoreapp3.0 assemblies)",
+    "python_packages": {
+      "numpy": "2.3.5",
+      "openpyxl": "3.1.5",
+      "matplotlib": "3.11.2",
+      "Pillow": "12.3.0",
+      "pywebview": "6.2.1",
+      "pythonnet": "3.2.1"
+    }
+  },
+  "online_david": "OFFLINE_FIXTURE_ONLY; no real experimental data submitted",
+  "relocation": {
+    "status": "passed",
+    "method": "actual ZIP extraction to a different Chinese/space path; all manifest hashes; frozen native GUI and real Python/R scientific workflows; system-only PATH",
+    "clean_windows": "NOT_RUN",
+    "elevated": false,
+    "verified_files": 8759,
+    "zip_bytes": 654205649,
+    "zip_sha256": "34af8f1288115f4b2cb5bb0e1128355ce36b07e3b2e4f5e226f52ff36d9645ff",
+    "exe_bytes": 12642303,
+    "exe_sha256": "54a3434838849d3cf3a2dc89caef9e762e9e9904e488bf76258633c8a9c92953",
+    "path": "D:\\xukaiqi\\output\\ProMS-PASS-portable-20261111-general-v3\\重新解压 中文 空格\\ProMS PASS\\ProMS PASS.exe"
+  },
+  "omics_file_forms": {
+    "status": "passed",
+    "modules": [
+      "protein_pca",
+      "protein_pearson",
+      "protein_rsd",
+      "protein_heatmap_six",
+      "protein_heatmap_mean",
+      "acetyl_pca",
+      "acetyl_pearson",
+      "acetyl_rsd",
+      "acetyl_heatmap_six",
+      "acetyl_heatmap_mean",
+      "volcano",
+      "acetyl_volcano",
+      "go_bubble",
+      "kegg_bubble",
+      "nine_quadrant",
+      "gene_venn",
+      "composition",
+      "de_bar",
+      "de_venn",
+      "site_count",
+      "site_volcano",
+      "external_venn",
+      "enzyme_coverage",
+      "enzyme_scatter_protein",
+      "enzyme_scatter_acetyl",
+      "david_enrichment"
+    ],
+    "scope": "v2026.11.11.3 source React forms, actual original Python/R runners; DAVID strictly offline injected interface fixture",
+    "checks": [
+      "Omics/custom input and parameters isolated; page, module, sample mapping and drafts restore on refresh",
+      "DAVID file/sheet/column foreground + pasted independent background, issues, actual lists; OFFLINE injected interface fixture only",
+      "All 26 custom modules completed via React forms; registered results viewed; no legacy request and no JSON editor",
+      "1080px layout has no page-level horizontal overflow"
+    ],
+    "batch": {
+      "status": "passed",
+      "checks": [
+        "Per-group, per-graph settings isolate changes; shared matrix column/sample form previews real input",
+        "Explicit copy across charts and groups; original CSV/preset formats retained without JSON editors",
+        "Two-group batch runs original Python runners; one controlled failure does not discard independent successes",
+        "Strict UI resume completes only failed steps, reuses successful graphs, preserves the original checkpoint bytes",
+        "UI replot regenerates the changed PCA style and reuses unchanged RSD outputs",
+        "React cancel interrupts an active custom R heatmap task through the shared cancellation event",
+        "All original synthetic input hashes unchanged; no legacy request; no browser errors"
+      ]
+    },
+    "david_batch": {
+      "status": "passed",
+      "scope": "Explicit OFFLINE interface fixture only; not a real online validation",
+      "checks": [
+        "Same DAVID file/paste forms work in the independent batch page",
+        "Per-row set name, foreground/background list preview and selection fingerprint are used",
+        "Existing DAVID pipeline completed with OFFLINE fixture and registered result tables"
+      ]
+    }
+  }
+}

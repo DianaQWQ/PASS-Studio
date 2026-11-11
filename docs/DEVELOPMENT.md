@@ -12,7 +12,23 @@
 
 ## 版本与本地位置
 
-当前便携候选源码为 `2026.11.11.1`，本次工作目录为 `D:\xukaiqi\ProMS-PASS`，GitHub 分支为 `codex/portable-v2026.11.11.1`。`artifacts/windows/` 仅保存本地便携 ZIP 的 SHA256 和经过脱敏的本机验收摘要，不含 ZIP 实体、开发环境、用户偏好、实验输入或历史任务。便携候选包保留在本地，分支只上传源码、构建配置和验证记录；`.gitattributes` 保留未来便携 ZIP 的 Git LFS 规则，当前不需要拉取 LFS 资产。本次分支上传不修改 main，不创建 Release；下面的固定安装路径和 `v2026.11.09.3` 记录属于此前正式发布版。
+当前源码和便携候选版为 `2026.11.11.3`，本次修改与前端构建在 `D:\xukaiqi\ProMS-PASS` 完成。按用户后续授权构建新的独立便携包，并将源码及 ZIP 一并上传 `codex/react-general-v2026.11.11.3` 分支，不修改 main。下文 `2026.11.11.1` 为此前便携候选版，旧安装位置和发布记录继续留存。
+
+## 通用绘图（源码 v2026.11.11.3）
+
+交付复核还覆盖了移到组学文件页的原 **26 项**：本轮源码 React 表单调用实际 Python/R 运行器，出图、登记与查看全部通过；逐组/逐图复制、失败续跑、补图和原 R 热图取消通过。DAVID 单次与批处理仅使用离线接口夹具。记录位于 `D:\xukaiqi\output\ProMS-PASS-omics-forms-20261111-v3`。便携 ZIP 已真正解压至另一中文/空格路径，8759 个文件的清单哈希逐一通过，非管理员、仅系统 PATH 下原生 GUI 和冻结 Python/R 流程通过。分支 `artifacts/windows/verification-2026.11.11.3.json` 汇总这些交付复核，PACKAGE_VALIDATION 保存 ZIP 校验和重定位证据；仍不等同于干净 Windows 验收。
+
+纠正前一源码版将组学外部输入全部放入自定义入口的划分。自定义入口仅列出 9 个 `generic_*` 通用模块，合并重复组学版本；PCA/Pearson/RSD/矩阵热图/分组均值热图可配置实际样本数和任意分组。FC/P、Venn、散点和柱状图使用普通表格字段，不展示组学分类、特定编号、DAVID 或富集配置。旧 26 项文件/专项表单完整放入“组学数据分析 → 文件与专项绘图”，仍为 React 表单；整理与分析流程、新版独立批处理保持可用。按用户追加要求移除所有产品中的旧窗口通道，历史源文件保留于仓库，便携版排除 `app.main`、`*_ui`、Tk、PIL.ImageTk 等模块，不分发旧窗口启动脚本。
+
+`generic_plots.py` 复用表格读取、Pearson 内核及 FC/P 适配，提供通用绘图数据准备与 Matplotlib 渲染；不改变原矩阵/组学运行器。新阶段注册到原 `presets.STAGES`（原 29 项加 9 项），不加入旧 Tk 图形目录。CustomInputForm 分派到 GenericPlotForm，批处理逐组逐图直接复用；内部样本 JSON 仅供存储，界面使用复选框、下拉和样本表格。配置转换失败明确报错，原值保留。
+
+通用草稿独立保存于 settings 同级 `*-plotting.json`；旧 `*-custom.json` 原样供组学文件页使用，`*-analysis.json` 仍是组学流程草稿，`*-batch.json` 仍是独立批处理。以项目和结果根目录分区。API 的 scope=general/omics 区分页面；省略 scope 沿用旧 omics 契约，scope=all 供批处理合并目录使用。旧 custom-config 任务复制自动回到组学文件页，新 generic 任务回到通用页；不重写历史任务。任务状态也按 scope 隔离。
+
+本轮备份在 `.work/backups/general-plotting-20261111`。合成数据验收使用 `tests/test_generic_plots.py`、`tests/verify_general_desktop.py` 和 `tests/general_desktop_e2e.cjs`，输出到新的 `D:\xukaiqi\output\ProMS-PASS-general-plotting-20261111`；准确状态见其中 `general-verification.json`。原 26 项的前一轮验证记录仍留在旧目录，不能代替本轮通用表单验收。完整计算边界见 METHODS“通用绘图”。源码启动使用根目录 Start-ProMS-PASS.cmd；本机 `.work/Start-Latest-Source.cmd` 绑定已有隔离运行时。新便携包输出到 `D:\xukaiqi\output\ProMS-PASS-portable-20261111-general-v3`，复用锁定隔离构建环境，通过 build_portable.py 的 --frontend 指定本次产物，避免沿用旧前端。冻结 EXE 提供显式 --verify-general-server 合成验收入口，复用同一 React 表单测试，断言 Tk/旧工作台模块未打包。用户配置、邮箱、实验数据和历史结果不进入包。
+
+本轮源码回归 **173 项通过**，前端 TypeScript/Vite 构建通过。实际冻结 EXE 的 9 项通用表单逐项完成选文件/工作表/表头/列、4/8 样本及三分组、预览、绘图、登记与查看，检查入口隔离及刷新恢复；独立批处理验证显式复制、单步受控失败后的严格续跑和仅修改绘图参数的补图，受控等待点测试共享事件取消。另以冻结 EXE 实际运行原 R 蛋白/乙酰预处理、R 火山与热图、Python PCA、失败续跑/补图及真实 R 子进程取消。全部合成输入哈希不变。原生 WebView2 GUI 确认版本、无 R 入口/诊断、无旧工具按钮/空卡片，`--legacy` 退出码 2；正式 R 4.6.1/writexl 2.0.1 完成两个实际接口的中文与数值写入读回。所有这些是本机受限 PATH 验证，**干净 Windows 和真实在线 DAVID 未执行**。完整原历史项目包迁移界面尚未重做，新版没有旧窗口回退。
+
+此前便携候选源码为 `2026.11.11.1`，工作目录为 `D:\xukaiqi\ProMS-PASS`，GitHub 分支为 `codex/portable-v2026.11.11.1`。`artifacts/windows/` 仅保存本地便携 ZIP 的 SHA256 和经过脱敏的本机验收摘要，不含 ZIP 实体、开发环境、用户偏好、实验输入或历史任务。便携候选包保留在本地，此前分支只上传源码、构建配置和验证记录；`.gitattributes` 保留未来便携 ZIP 的 Git LFS 规则，当前不需要拉取 LFS 资产。此前上传没有修改 main 或创建 Release；下面的固定安装路径和 `v2026.11.09.3` 记录属于此前正式发布版。
 
 本版为 `v2026.11.09.3`，目录 `2026-11-09-enrichment-sources`；验证后才切换固定入口。源码基线与工作区逐文件校验见随包 `RELEASE.json`、`verification/source-sha256.json`，未提交改动如实记录。版本以 `current-release.txt` 和验证证据为准。
 
@@ -108,9 +124,48 @@ Set-Location ..
 
 Windows 桌面壳使用 WebView2。源码脚本 `Start-HeroUI.cmd` 和已构建后的 `Start-ProMS-PASS.cmd` 启动新界面；`Start-Legacy.cmd` 保留完整原工作台。左侧“批处理”直接切换 React 独立页面，不启动旧窗口；`Start-Batch.cmd` / `python -m app.batch` 通过 `app.desktop --page batch` 直接进入新版批处理页，同样需要前端构建。浏览器调试可执行 `python -m app.desktop --browser --page batch`，使用终端输出的本次会话链接。关闭浏览器调试服务使用 Ctrl+C；桌面窗口关闭会终止其服务，运行中会先询问取消并等待当前步骤退出。
 
-当前迁移范围：MaxQuant 蛋白组或乙酰化组整理（含分组与参考文件配置）、两组学预处理、每种组学六类通用图形、输入预览与标准样本列的分组应用、分析草稿与兼容预设、真实结果列表与图表浏览、项目名称和保存位置，以及新版批处理工作区。批处理覆盖原 STAGES 目录中的处理、DAVID 和专项绘图模块；复杂逐图/基因集导入规则可编辑原 JSON，不宣称已经迁移原工作台的全部预览对话框。单次 DAVID、复杂元数据映射及完整项目包迁移仍在原工作台使用。新界面的单任务多图执行不新增检查点，严格续跑从新版“批处理 → 运行与结果”进入。
+组学数据分析保留 MaxQuant 蛋白组或乙酰化组整理（含分组与参考文件配置）、两组学预处理、本软件结果的六类通用图形、输入预览与标准样本列分组、分析草稿和原预设。独立文件另在下节自定义数据分析中操作。基于预处理结果的单次 DAVID、复杂上游元数据映射及完整项目包迁移仍保留原工作台入口；自定义 DAVID 已迁移。原组学单任务多图不新增检查点；自定义任务和批处理使用原批处理引擎的检查点。
 
-`app/desktop_batch.py` 是 `presets.run_batch` 的界面适配层；`frontend/src/BatchWorkbench.tsx` 提供流程参数、批次表、逐组状态和结果。`/api/batch/*` 与单任务共享会话认证、运行锁、取消信号、项目和结果保存位置。批处理草稿单独存于 `web-workspace-settings-batch.json`，按项目与保存根目录隔离；旧 CSV 全字段保持，隐藏输入仅保留为编辑草稿，实际依赖仍由 `compile_workflow` 判断。预设管理复用原格式、名称检查与备份规则。新任务根目录的 `batch-config.json` 用于复制配置；结果图集“复制参数”会返回批处理页。
+### 组学文件表单（v2026.11.11.2 迁移记录）
+
+以下原 26 项表单从 v2026.11.11.3 起位于“组学数据分析 → 文件与专项绘图”，不再是通用自定义绘图目录。该节保留原迁移核对信息；当前产品已关闭旧工作台通道。
+
+迁移前逐项核对 `graphs.catalog`、`presets.STAGES`、`graph_ui.GraphPanel/LegacyGraphPanel`、`matrix_input_ui`、`david_custom_ui` 和实际 Python/R 运行器；范围不局限于名称含“自定义”的模块。以下 25 个图形/统计入口和 1 个 DAVID 入口均在 React 中通过普通表单完成导入、配置、检查、执行和结果查看。
+
+| 模块标识 | 输入/表单 | 原运行器 |
+| --- | --- | --- |
+| protein_pca、acetyl_pca | 独立矩阵，选表/表头/编号/标签/六样本/分组/顺序/尺度 | graph_matrix.run_matrix_graph → Python PCA |
+| protein_pearson、acetyl_pearson | 同上；保留非负线性强度规则 | graph_matrix.run_matrix_graph → Python Pearson |
+| protein_rsd、acetyl_rsd | 同上；两组各 3 重复 | graph_matrix.run_matrix_graph → Python RSD |
+| protein_heatmap_six、acetyl_heatmap_six | 矩阵加 FC/P 列、尺度、比较方向及阈值 | graph_matrix.run_matrix_graph → 原 R 热图 |
+| protein_heatmap_mean、acetyl_heatmap_mean | 同上；所选尺度的组均值 | graph_matrix.run_matrix_graph → 原 R 组均值热图 |
+| volcano、acetyl_volcano | 独立 FC/P 表，选表/表头/编号/标签/FC/P/方向及原阈值 | graph_custom_volcano.run_custom_volcano |
+| david_enrichment | 文件或粘贴的独立前景/背景；物种、编号类型、审计与实际提交列表 | david_analysis.run_david_analysis，analysis_mode=custom |
+| go_bubble、kegg_bubble | 标准 DAVID Chart；工作表、Up/Down 或集合、阈值/前 N/勾选通路 ID | enrichment.run_enrichment_graph |
+| nine_quadrant | 两份结果目录的既有 Excel | graph_joint.run_joint_graph |
+| gene_venn | 同上，直接读取所需工作表 | graph_joint.run_joint_graph |
+| composition | 结果表和乙酰化目录中的 ace.xlsx | graph_joint.run_joint_graph |
+| de_bar | 两份结果目录、原 FC/P 参数 | graph_joint.run_joint_graph |
+| de_venn | 同上 | graph_joint.run_joint_graph |
+| site_count | 原固定格式乙酰化位点 Excel | graph_site.run_site_count |
+| site_volcano | 经原完成状态及校验值验证的位点统计目录 | graph_site.run_site_volcano |
+| external_venn | 两份 Excel 分别选工作表、表头、编号列 | graph_external_venn.run_external_venn |
+| enzyme_coverage | 原 class,family,detected 注释 CSV | graph_enzyme.run_enzyme_graph |
+| enzyme_scatter_protein、enzyme_scatter_acetyl | 原固定 16 列人工注释工作簿 | graph_enzyme.run_enzyme_graph |
+
+`app/desktop_custom.py` 提供模块清单、只读表格/提交列表预览和自定义草稿 API；`frontend/src/CustomWorkbench.tsx` 提供同级入口，`CustomInputForm.tsx` 为单次和批处理共用的表单。不启动或嵌入 Tk。固定格式专项图明确显示其契约，不提供运行器没有实现的任意列映射。GO/KEGG 的表头仍由原解析器在前 25 行识别，工作表选择只限制输入来源，不合并独立 Up/Down 的富集统计。指定通路 ID 模式可先读取候选，再勾选并重新检查，无需手写配置。
+
+自定义草稿在 `web-workspace-settings-custom.json`，与组学 `-analysis.json`、批处理 `-batch.json` 分开，均按项目和结果根目录隔离；组学另外保存当前编辑图形，自定义保存当前模块及各模块独立输入。损坏或不能转换的草稿不会被自动保存的缺省值覆盖；显式重建会先逐字节备份到同级 draft-backups。旧矩阵、DAVID 规则先在表单解释，无法识别的设置明确提示，用户显式修正后才能运行，不自动清空有效值。
+
+`app/custom_inputs.py` 为原 BatchItem 增加可选 `graph_inputs` 绑定，逐图保存输入及参数；原 matrix_inputs、matrix_files、gene_set_inputs 和原预设 schema 7 继续兼容。显式逐图绑定优先于旧行字段；复制到另一图/组必须主动操作。原工作台的 CSV 导入导出也保留新列，编辑新绑定使用 React。输入快照、项目路径重定位和检查点识别该字段。补图仅允许图形参数变化，文件绑定、分析与 DAVID 配置变化继续拒绝；不放松原引擎签名及输入/成功输出校验。
+
+执行将当前模块转换成原 WorkflowPreset + BatchItem，经 `BatchWorkspace` 调用原运行器；共用运行锁、取消、输出上下文和 ResultsLibrary。每个自定义任务只记录当前模块的 custom-config.json；复制任务配置只恢复该模块，其他草稿不回退。DAVID 邮箱独立于草稿/预设/任务配置，在线执行还要求当前预览指纹和明确确认；批处理同样核对已预览的实际列表。输入改动会使旧确认失效。
+
+本轮合成验收入口为 `tests/verify_custom_desktop.py`，浏览器检查为 `tests/custom_desktop_e2e.cjs`、`custom_batch_e2e.cjs`、`custom_david_batch_e2e.cjs`；需显式配置 Rscript 和 R 包目录，并在全新输出目录运行。DAVID 被替换成明确标注的离线接口夹具；这些检查不证明真实在线服务可用。已完成记录位于本机 `D:\xukaiqi\output\ProMS-PASS-custom-react-20261111-03`：26 个自定义入口的表单/真实运行器/结果查看、状态隔离和刷新、1080px 布局、双组逐图配置与显式复制、受控失败续跑、补图、React 取消 R 热图任务，以及输入哈希不变。Python 回归和最终构建记录以该目录的验收汇总为准；本轮没有干净 Windows 或新冻结 EXE 验收。
+
+最终源码的 162 项 Python 回归通过，React 生产构建通过，10 个合成输入文件 SHA256 保持不变。本机 `.work/Start-Latest-Source.cmd` 为未纳入 Git 的源码辅助入口，复用既有隔离环境；`--check-only` 已实际检查源码版本、R 4.6.1 及所需包就绪。旧便携 ZIP 的 SHA256 仍为 `c6c8f44580d68fd7d48f204902f154d72fadc4a5a04ac6b1afc5cc5a3f47e6c2`。
+
+`app/desktop_batch.py` 是 `presets.run_batch` 的界面适配层；`frontend/src/BatchWorkbench.tsx` 提供流程参数、批次表、逐组状态和结果，`BatchCustomInputs.tsx` 复用同一套自定义输入表单。`/api/batch/*` 与单任务共享会话认证、运行锁、取消信号、项目和结果保存位置。批处理草稿单独存于 `web-workspace-settings-batch.json`，按项目与保存根目录隔离；旧 CSV 全字段保持，隐藏输入仅保留为编辑草稿，实际依赖仍由 `compile_workflow` 判断。预设管理复用原格式、名称检查与备份规则。新任务根目录的 `batch-config.json` 用于复制配置；批处理结果的“复制参数”返回批处理页，自定义单任务则返回自定义页。
 
 历史恢复仅从当前项目已登记的检查点选择，不接受任意客户端路径。续跑恢复检查点原配置，再由原引擎校验输入、引擎签名和成功输出；补图保留原输入及处理参数，仅允许绘图参数变化。已被续跑替代或已完成的批次不再提供续跑。DAVID 邮箱单独传给执行器，仅可显式保存到本机偏好，禁止进入草稿、预设、CSV 和批次配置。批处理的 DAVID 或 R 模块仍需要原有依赖与服务；本地合成 PCA/RSD 检查不能替代 R 数值回归或真实在线富集验证。
 

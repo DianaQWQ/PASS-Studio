@@ -4,7 +4,6 @@ import json
 import os
 import re
 import tempfile
-import tkinter as tk
 
 
 def settings_path():
@@ -47,6 +46,7 @@ def save_email(value):
 
 
 def email_variable(app):
+    import tkinter as tk  # Historical workstation only; React uses load/save_email.
     existing = getattr(app, 'david_contact_var', None)
     if existing is not None:
         return existing

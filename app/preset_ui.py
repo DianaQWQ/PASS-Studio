@@ -59,7 +59,7 @@ CSV_FIELDS = (
     "enrichment_path", "preparation_source",
     "protein_maxquant_dir", "acetyl_maxquant_dir", "protein_result_dir", "sample_map_file",
     "preparation_overrides", "gene_set_name", "foreground_file", "background_file", "gene_set_inputs",
-    "protein_matrix_file", "acetyl_matrix_file", "matrix_inputs", "matrix_files",
+    "protein_matrix_file", "acetyl_matrix_file", "matrix_inputs", "matrix_files", "graph_inputs",
 )
 STAGE_LABELS = {key: spec.label for key, spec in STAGES.items()}
 STAGE_LABELS.update({"preprocess_summary": "蛋白组预处理柱状图",
@@ -370,7 +370,7 @@ class PresetPanel(WorkflowEditorMixin, tk.Frame):
             "enzyme_coverage_file": 260, "enzyme_points_file": 260,
             "enrichment_path": 300, "preparation_source": 300,
             "protein_maxquant_dir":300,"acetyl_maxquant_dir":300,"protein_result_dir":300,"sample_map_file":260,
-            "preparation_overrides":260,"gene_set_name":170,"foreground_file":300,"background_file":300,"gene_set_inputs":300,"protein_matrix_file":300,"acetyl_matrix_file":300,"matrix_inputs":300,"matrix_files":300,
+            "preparation_overrides":260,"gene_set_name":170,"foreground_file":300,"background_file":300,"gene_set_inputs":300,"protein_matrix_file":300,"acetyl_matrix_file":300,"matrix_inputs":300,"matrix_files":300,"graph_inputs":300,
         }
         for column in columns:
             self.table.heading(column, text="状态" if column == "status" else FIELD_LABELS[column])

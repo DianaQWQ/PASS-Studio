@@ -78,7 +78,7 @@ def _collect_paths(value):
     def visit(item):
         if isinstance(item, dict):
             for key,child in item.items():
-                if key=='matrix_files' and isinstance(child,str):
+                if key in {'matrix_files','graph_inputs','gene_set_inputs'} and isinstance(child,str):
                     try:visit(json.loads(child))
                     except ValueError:pass
                 else:visit(child)
@@ -226,7 +226,7 @@ def read_checkpoint(path, kind):
                 if isinstance(value,list):return [relocate(item) for item in value]
                 if isinstance(value,dict):
                     result={resolve_reference(key):relocate(item) for key,item in value.items()}
-                    for key in ('gene_set_inputs','matrix_files'):
+                    for key in ('gene_set_inputs','matrix_files','graph_inputs'):
                         if isinstance(result.get(key),str) and result[key]:
                             result[key]=json.dumps(relocate(json.loads(result[key])),ensure_ascii=False,sort_keys=True)
                     return result

@@ -23,7 +23,7 @@ def main() -> None:
         raise SystemExit(f"Package runtime missing: {package}")
     for name in ('RELEASE.json','README-运行说明.txt','THIRD-PARTY-NOTICES.txt','verification/summary.json'):
         if not (package/name).is_file():raise SystemExit('Missing distribution evidence or notice: '+name)
-    forbidden={'web-workspace-settings.json','workspace-settings.json','user-preferences.json','web-workspace-settings-analysis.json','web-workspace-settings-batch.json'}
+    forbidden={'web-workspace-settings.json','workspace-settings.json','user-preferences.json','web-workspace-settings-analysis.json','web-workspace-settings-batch.json','web-workspace-settings-custom.json','web-workspace-settings-plotting.json','更多分析工具.cmd','Start-Legacy.cmd'}
     for path in package.rglob('*'):
         if path.is_file() and (path.name in forbidden or path.relative_to(package).parts[0] in {'runs','logs','presets','.work','node_modules','项目结果'}):
             raise SystemExit('Local user/build state must not be distributed: '+str(path))

@@ -32,39 +32,31 @@ data_files += collect_data_files('webview')
 for distribution in importlib.metadata.distributions():
     data_files += copy_metadata(distribution.metadata['Name'])
 
+# The current product has only React/pywebview. Historical Tk source remains in
+# the repository and older releases, but no Tk shell or launcher is distributed.
+legacy_modules = {
+    'app.main','app.enrichment_picker','app.ui_theme','app.workflow_editor',
+    'app.workflow_inputs','app.zoom_preview',
+}
+app_modules = collect_submodules('app')
+legacy_modules.update(m for m in app_modules if m.endswith('_ui'))
+app_modules = [m for m in app_modules if m not in legacy_modules]
+
 a = Analysis(
     [str(project / "packaging" / "launcher.py")],
     pathex=[str(project)],
     binaries=[],
     datas=data_files,
-    hiddenimports=collect_submodules('app') + [
+    hiddenimports=app_modules + [
         'webview.platforms.winforms', 'webview.platforms.edgechromium', 'webview.platforms.win32',
         'pythonnet', 'clr', 'clr_loader',
-        "app.graphs", "app.graph_ui", "app.graph_matrix", "app.graph_joint", "app.graph_custom_volcano",
-        "app.graph_site", "app.graph_external_venn", "app.graph_enzyme",
-        "app.enrichment", "app.enrichment_r", "app.david_analysis", "app.david_inputs", "app.david_ui",
-        "app.david_connection", "app.david_connection_ui", "app.david_pair", "app.david_email_settings",
-        "app.legacy_results", "app.pathway_gene_names", "app.david_custom", "app.david_custom_ui",
-        "app.data_workflow",
-        "app.paper_style", "app.paper_style_ui", "app.pca_vector", "app.analysis_data", "app.resume_store", "app.module_contracts", "app.xlsx_reader", "app.result_sources", "app.input_import", "app.input_ui", "app.workspace_ui",
-        "app.project_files", "app.path_relocation", "app.preflight", "app.sample_display",
-        "app.results_library", "app.results_history_ui", "app.recent_results_ui", "app.output_paths",
-        "app.maxquant_import", "app.maxquant_ui", "app.maxquant_reference", "app.maxquant_peptides", "app.maxquant_flags",
-        "app.result_figures",
-        "app.runtime_progress", "app.runtime_progress_ui", "app.david_timing",
-        "app.workflow_config", "app.workflow_editor", "app.workflow_inputs", "app.preset_management",
-        "app.protein_reuse", "app.protein_reuse_ui", "app.batch_feedback",
-        "app.preparation", "app.preparation_builtins", "app.preparation_ui",
-        "app.pca_compute", "app.pca_style", "app.rsd_compute", "app.rsd_style",
-        "app.pearson_compute", "app.pearson_style", "app.preprocess_summary",
-        "app.zoom_preview", "PIL.ImageTk",
         "matplotlib.backends.backend_agg", "matplotlib.backends.backend_pdf",
         "matplotlib.backends.backend_svg",
     ],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=sorted(legacy_modules)+['tkinter','_tkinter','PIL.ImageTk','matplotlib.backends.backend_tkagg'],
     noarchive=False,
 )
 pyz = PYZ(a.pure)

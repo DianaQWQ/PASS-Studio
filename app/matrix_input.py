@@ -15,6 +15,13 @@ CUSTOM = '自定义文件'
 RESULT = '本软件分析结果'
 SCALES = ('原始强度', '归一化强度', 'log2值')
 
+
+def convert_fc(value, scale, reverse=False):
+    """Shared explicit orientation adapter; never recalculates P values."""
+    if scale == 'log2FC' and math.isfinite(value): value = 2**value
+    if reverse and math.isfinite(value): value = 1/value
+    return value
+
 def batch_file(row, stage):
     """Per-chart files belong to a batch row, independently of reusable rules."""
     try:
@@ -165,9 +172,9 @@ def load_matrix(path, rules, kind, cancel_event=None):
         p=numeric(row[p_index],rules['p_column'],number) if heat else math.nan
         if heat:
             try:
-                if rules['fc_scale']=='log2FC' and math.isfinite(f):f=2**f
+                f=convert_fc(f,rules['fc_scale'])
                 if math.isfinite(f) and f<=0:raise ValueError()
-                if rules['comparison']==reverse and math.isfinite(f):f=1/f
+                if rules['comparison']==reverse:f=convert_fc(f,'FC',True)
                 if not math.isnan(f) and not math.isfinite(f):raise ValueError()
             except (ValueError,OverflowError,ZeroDivisionError):fail('FC必须为有限正值；log2FC转换不得溢出',rules['fc_column'],number)
             if math.isfinite(p) and not 0<=p<=1:fail('P值必须在0至1之间',rules['p_column'],number)

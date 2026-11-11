@@ -44,6 +44,7 @@ import {
 } from "lucide-react";
 import { api, imageUrl, initialPage } from "./api";
 import BatchWorkbench from "./BatchWorkbench";
+import CustomWorkbench from "./CustomWorkbench";
 import type { BatchJob } from "./batchTypes";
 import PlotPreview from "./PlotPreview";
 import RuntimePanel from "./RuntimePanel";
@@ -53,7 +54,8 @@ import ResultData from "./ResultData";
 import { SampleQuality } from "./DataTable";
 import type { WorkflowConfig, Preset, RuntimeReport } from "./workspace";
 
-type Page = "overview" | "analysis" | "batch" | "results" | "settings";
+type Page =
+  "overview" | "analysis" | "custom" | "batch" | "results" | "settings";
 type Mode = "prepare" | "preprocess" | "graph";
 type Param = {
   key: string;
@@ -80,6 +82,8 @@ type Figure = {
 type Task = {
   has_config?: boolean;
   has_batch_config?: boolean;
+  has_custom_config?: boolean;
+  custom_scope?: string;
   id: string;
   title: string;
   project: string;
@@ -276,6 +280,11 @@ export default function App() {
   const draftRevision = useRef(0);
   const [selectedTask, setSelectedTask] = useState("");
   const [batchRestoreTask, setBatchRestoreTask] = useState("");
+  const [customRestoreTask, setCustomRestoreTask] = useState("");
+  const [omicsRestoreTask, setOmicsRestoreTask] = useState("");
+  const [omicsFiles, setOmicsFiles] = useState(false);
+  const omicsRestored = useCallback(() => setOmicsRestoreTask(""), []);
+  const customRestored = useCallback(() => setCustomRestoreTask(""), []);
   const batchRestored = useCallback(() => setBatchRestoreTask(""), []);
   const [selectedFigure, setSelectedFigure] = useState(0);
   const [query, setQuery] = useState("");
@@ -318,7 +327,7 @@ export default function App() {
       setSourceOptions(config.source_options || {});
       setDesignRows(config.design_rows || []);
       setDesignDirty(config.design_dirty || false);
-      setEditingChart(config.charts?.[0] || "pca");
+      setEditingChart(config.editing_chart || config.charts?.[0] || "pca");
       setReport(null);
       setInspectNote("");
       setPage("analysis");
@@ -358,6 +367,29 @@ export default function App() {
         setPage("overview");
         setDraftStatus("");
       }
+      const savedPage = sessionStorage.getItem(
+        "proms-page:" + b.settings.project + "|" + b.settings.results_root,
+      );
+      setOmicsFiles(
+        sessionStorage.getItem(
+          "proms-omics-view:" +
+            b.settings.project +
+            "|" +
+            b.settings.results_root,
+        ) === "files",
+      );
+      if (
+        savedPage &&
+        [
+          "overview",
+          "analysis",
+          "custom",
+          "batch",
+          "results",
+          "settings",
+        ].includes(savedPage)
+      )
+        setPage(savedPage as Page);
       if (initialPage === "batch") setPage("batch");
       if (b.draft_error) notify(b.draft_error);
       setError("");
@@ -377,6 +409,7 @@ export default function App() {
       analysis,
       charts: chosen,
       graph_settings: graphSettings,
+      editing_chart: editingChart,
       sample_mapping: mapping,
       source_options: sourceOptions,
       design_rows: designRows,
@@ -391,6 +424,7 @@ export default function App() {
       analysis,
       chosen,
       graphSettings,
+      editingChart,
       mapping,
       sourceOptions,
       designRows,
@@ -398,7 +432,12 @@ export default function App() {
     ],
   );
   useEffect(() => {
-    if (!boot || !draftReady || (!boot.draft && !source && page !== "analysis"))
+    if (
+      !boot ||
+      !draftReady ||
+      boot.draft_error ||
+      (!boot.draft && !source && page !== "analysis")
+    )
       return;
     const revision = ++draftRevision.current;
     setDraftStatus("保存中…");
@@ -432,12 +471,12 @@ export default function App() {
         const p = await api<Progress>("progress");
         if (!alive) return;
         setProgress(p);
-        if (p.job && p.job.status !== previousStatus.current) {
+        if (p.job && p.job.id + ":" + p.job.status !== previousStatus.current) {
           if (p.job.status !== "running") {
             void refresh();
             if (p.job.error) notify(p.job.error);
           }
-          previousStatus.current = p.job.status;
+          previousStatus.current = p.job.id + ":" + p.job.status;
         }
       } catch {
         /* A later poll can reconnect without interrupting the form. */
@@ -473,6 +512,26 @@ export default function App() {
   useEffect(() => {
     setReport(null);
   }, [source, design, protein, dataset, mode, analysis, chosen, graphSettings]);
+  useEffect(() => {
+    if (boot)
+      sessionStorage.setItem(
+        "proms-page:" +
+          boot.settings.project +
+          "|" +
+          boot.settings.results_root,
+        page,
+      );
+  }, [page, boot]);
+  useEffect(() => {
+    if (boot && draftReady)
+      sessionStorage.setItem(
+        "proms-omics-view:" +
+          boot.settings.project +
+          "|" +
+          boot.settings.results_root,
+        omicsFiles ? "files" : "workflow",
+      );
+  }, [omicsFiles, boot, draftReady]);
   const navigate = (target: Page) => {
     setPage(target);
     setQuery("");
@@ -600,7 +659,8 @@ export default function App() {
           {(
             [
               { key: "overview", name: "工作台", icon: Files },
-              { key: "analysis", name: "数据分析", icon: FlaskConical },
+              { key: "analysis", name: "组学数据分析", icon: FlaskConical },
+              { key: "custom", name: "自定义数据分析", icon: BarChart3 },
               { key: "batch", name: "批处理", icon: ListTodo },
               { key: "results", name: "结果图集", icon: ImageIcon },
             ] as const
@@ -641,7 +701,8 @@ export default function App() {
               {
                 {
                   overview: "工作台",
-                  analysis: "数据分析",
+                  analysis: "组学数据分析",
+                  custom: "自定义数据分析",
                   batch: "批处理",
                   results: "结果图集",
                   settings: "设置",
@@ -672,6 +733,74 @@ export default function App() {
               notify={notify}
               restoreTask={batchRestoreTask}
               onRestored={batchRestored}
+              onResults={(task) => {
+                setSelectedTask(task);
+                setSelectedFigure(0);
+                navigate("results");
+              }}
+            />
+          </div>
+          <div hidden={page !== "custom"} className="custom-page-holder">
+            <CustomWorkbench
+              key={
+                "custom|" +
+                boot.settings.project +
+                "|" +
+                boot.settings.results_root
+              }
+              workspace={boot.settings}
+              running={running}
+              progress={progress}
+              restoreTask={customRestoreTask}
+              onRestored={customRestored}
+              onBatch={() => navigate("batch")}
+              onResults={(task) => {
+                setSelectedTask(task);
+                setSelectedFigure(0);
+                navigate("results");
+              }}
+            />
+          </div>
+          {page === "analysis" && (
+            <div
+              className="batch-toolbar"
+              role="tablist"
+              aria-label="组学分析入口"
+            >
+              <button
+                role="tab"
+                aria-selected={!omicsFiles}
+                onClick={() => setOmicsFiles(false)}
+              >
+                整理与分析流程
+              </button>
+              <button
+                role="tab"
+                aria-selected={omicsFiles}
+                onClick={() => setOmicsFiles(true)}
+              >
+                文件与专项绘图
+              </button>
+            </div>
+          )}
+          <div
+            hidden={page !== "analysis" || !omicsFiles}
+            className="omics-files-holder"
+          >
+            <CustomWorkbench
+              scope="omics"
+              key={
+                "omics-files|" +
+                boot.settings.project +
+                "|" +
+                boot.settings.results_root
+              }
+              workspace={boot.settings}
+              running={running}
+              progress={progress}
+              restoreTask={omicsRestoreTask}
+              onRestored={omicsRestored}
+              onBatch={() => navigate("batch")}
               onResults={(task) => {
                 setSelectedTask(task);
                 setSelectedFigure(0);
@@ -757,8 +886,29 @@ export default function App() {
             </>
           )}
 
-          {page === "analysis" && (
+          {page === "analysis" && !omicsFiles && (
             <>
+              {boot.draft_error && (
+                <div className="batch-error" role="alert">
+                  {boot.draft_error} 自动保存已停止。
+                  <button
+                    disabled={running || busy}
+                    onClick={() =>
+                      void action(async () => {
+                        await api("draft", {
+                          workspace: boot.settings,
+                          config: workflow,
+                          reset: true,
+                        });
+                        setBoot({ ...boot, draft_error: "" });
+                        notify("原草稿已完整备份。");
+                      })
+                    }
+                  >
+                    备份旧组学草稿并新建
+                  </button>
+                </div>
+              )}
               <PresetToolbar
                 presets={boot.presets}
                 config={workflow}
@@ -783,6 +933,76 @@ export default function App() {
                   )
                 }
               />
+              {mode === "graph" &&
+                (/\.(xlsx|csv|tsv|txt)$/i.test(source) ||
+                  chosen.some(
+                    (key) => graphSettings[key]?.matrix_source === "自定义文件",
+                  )) && (
+                  <div role="alert" className="batch-error">
+                    此草稿含独立文件输入，原值已保留。请在自定义数据分析中核对字段后执行。
+                    <button
+                      disabled={running || busy}
+                      onClick={() =>
+                        void action(async () => {
+                          const saved = await api<{
+                            draft: {
+                              schema_version: number;
+                              module: string;
+                              modules: Record<
+                                string,
+                                {
+                                  inputs: Record<string, string>;
+                                  settings: Record<string, string>;
+                                }
+                              >;
+                            };
+                          }>("custom/catalog", {});
+                          const modules = { ...saved.draft.modules };
+                          let active = "";
+                          for (const chart of chosen) {
+                            if (
+                              !/\.(xlsx|csv|tsv|txt)$/i.test(source) &&
+                              graphSettings[chart]?.matrix_source !==
+                                "自定义文件"
+                            )
+                              continue;
+                            const key =
+                              chart === "volcano"
+                                ? dataset === "protein"
+                                  ? "volcano"
+                                  : "acetyl_volcano"
+                                : dataset + "_" + chart;
+                            const settings = { ...graphSettings[chart] };
+                            const inputs =
+                              chart === "volcano"
+                                ? {
+                                    [dataset === "protein"
+                                      ? "preprocess_dir"
+                                      : "acetyl_dir"]: source,
+                                  }
+                                : { [dataset + "_matrix_file"]: source };
+                            if (chart !== "volcano")
+                              settings.matrix_source = "自定义文件";
+                            modules[key] = { inputs, settings };
+                            active = active || key;
+                          }
+                          await api("custom/draft", {
+                            workspace: boot.settings,
+                            config: {
+                              schema_version: 1,
+                              module: active || "protein_pca",
+                              modules,
+                            },
+                          });
+                          setCustomRestoreTask("draft");
+                          navigate("custom");
+                        })
+                      }
+                    >
+                      在自定义数据分析中恢复这些设置
+                    </button>
+                  </div>
+                )}
               <div className="mode-tabs">
                 {modes.map((item) => (
                   <Button
@@ -1102,6 +1322,17 @@ export default function App() {
                                     ![
                                       "matrix_import",
                                       "matrix_source",
+                                      "input_sheet",
+                                      "header_row",
+                                      "gene_column",
+                                      "id_column",
+                                      "fc_column",
+                                      "p_column",
+                                      "fc_scale",
+                                      "fc_comparison",
+                                      "custom_up_fc",
+                                      "custom_down_fc",
+                                      "custom_p_threshold",
                                     ].includes(p.key),
                                 )
                                 .map((p) =>
@@ -1410,6 +1641,17 @@ export default function App() {
                               aria-label="复制参数"
                               onPress={() =>
                                 void action(async () => {
+                                  if (currentTask.has_custom_config) {
+                                    if (currentTask.custom_scope === "omics") {
+                                      setOmicsRestoreTask(currentTask.id);
+                                      setOmicsFiles(true);
+                                      navigate("analysis");
+                                      return;
+                                    }
+                                    setCustomRestoreTask(currentTask.id);
+                                    navigate("custom");
+                                    return;
+                                  }
                                   if (currentTask.has_batch_config) {
                                     setBatchRestoreTask(currentTask.id);
                                     navigate("batch");
@@ -1619,52 +1861,38 @@ export default function App() {
                     </Button>
                   </Card.Content>
                 </Card>
-                <Card className="form-panel">
-                  <Card.Header>
-                    <Card.Title>
-                      {boot.portable ? "分析工具" : "运行环境"}
-                    </Card.Title>
-                  </Card.Header>
-                  <Card.Content>
-                    {!boot.portable && (
-                      <RuntimePanel
-                        runtime={boot.runtime}
-                        running={running}
-                        notify={notify}
-                        onUpdate={(runtime) =>
-                          setBoot((prev) =>
-                            prev
-                              ? {
-                                  ...prev,
-                                  runtime,
-                                  settings: {
-                                    ...prev.settings,
-                                    rscript: runtime.saved
-                                      ? runtime.configured_path
-                                      : prev.settings.rscript,
-                                  },
-                                }
-                              : prev,
-                          )
-                        }
-                      />
-                    )}
-
-                    <p className="form-note">DAVID / 专项图 / 项目迁移</p>
-                    <Button
-                      variant="secondary"
-                      onPress={() =>
-                        void action(async () => {
-                          await api("legacy", {});
-                          notify("完整分析工具已打开。");
-                        })
-                      }
-                    >
-                      更多分析工具
-                      <ArrowUpRight size={14} />
-                    </Button>
-                  </Card.Content>
-                </Card>
+                {!boot.portable && (
+                  <Card className="form-panel">
+                    <Card.Header>
+                      <Card.Title>运行环境</Card.Title>
+                    </Card.Header>
+                    <Card.Content>
+                      {!boot.portable && (
+                        <RuntimePanel
+                          runtime={boot.runtime}
+                          running={running}
+                          notify={notify}
+                          onUpdate={(runtime) =>
+                            setBoot((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    runtime,
+                                    settings: {
+                                      ...prev.settings,
+                                      rscript: runtime.saved
+                                        ? runtime.configured_path
+                                        : prev.settings.rscript,
+                                    },
+                                  }
+                                : prev,
+                            )
+                          }
+                        />
+                      )}
+                    </Card.Content>
+                  </Card>
+                )}
               </div>
             </>
           )}
@@ -1699,9 +1927,23 @@ export default function App() {
           )}
           <button
             className="status-job"
-            onClick={() =>
-              navigate(progress.job?.kind === "batch" ? "batch" : "analysis")
-            }
+            onClick={() => {
+              if (
+                progress.job?.kind === "custom" &&
+                progress.job.custom_scope === "omics"
+              ) {
+                setOmicsFiles(true);
+                navigate("analysis");
+                return;
+              }
+              navigate(
+                progress.job?.kind === "custom"
+                  ? "custom"
+                  : progress.job?.kind === "batch"
+                    ? "batch"
+                    : "analysis",
+              );
+            }}
           >
             <span className={"state-dot " + (running ? "pulsing" : "")} />
             {running

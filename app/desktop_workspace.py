@@ -28,6 +28,27 @@ def workspace_key(settings):
     return hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()[:24]
 
 
+def save_project_draft(path, key, config, validator, reset=False):
+    """Never overwrite an unreadable or unconvertible draft by autosaving defaults."""
+    path=Path(path)
+    data={'schema_version':1,'projects':{}}
+    if path.is_file():
+        raw=path.read_bytes()
+        try:
+            data=json.loads(raw.decode('utf-8'))
+            if data.get('schema_version')!=1 or not isinstance(data.get('projects'),dict): raise ValueError('草稿结构无效')
+            if key in data['projects']: validator(data['projects'][key])
+        except (ValueError,TypeError,KeyError,PipelineError) as exc:
+            if not reset: raise PipelineError('旧草稿未能转换，原文件已保留；请明确备份旧草稿并新建。') from exc
+            if not isinstance(data,dict) or data.get('schema_version')!=1 or not isinstance(data.get('projects'),dict): data={'schema_version':1,'projects':{}}
+        if reset:
+            backup=path.parent/'draft-backups'/(path.name+'.'+secrets.token_hex(8)+'.bak')
+            backup.parent.mkdir(parents=True,exist_ok=True)
+            with backup.open('xb') as handle: handle.write(raw)
+    data['projects'][key]=config
+    write_json(path,data)
+
+
 def recipe(values):
     if not isinstance(values, dict): raise PipelineError('分析配置须为对象。')
     if values.get('schema_version', 1) != 1: raise PipelineError('分析配置版本不受支持。')
@@ -50,6 +71,8 @@ def recipe(values):
         raise PipelineError('配置中的图形选择无效。')
     graph = values.get('graph_settings', {})
     if not isinstance(graph, dict) or set(graph) - set(charts): raise PipelineError('配置中的图形参数无效。')
+    editing_chart = values.get('editing_chart', chosen[0] if chosen else 'pca')
+    if editing_chart not in charts: raise PipelineError('当前编辑图形无效。')
     graph = {key: fields(params, [p.key for p in charts[key].parameters]) for key, params in graph.items()}
     mapping = values.get('sample_mapping', [])
     design_rows = values.get('design_rows', [])
@@ -63,7 +86,7 @@ def recipe(values):
     source_options = fields(values.get('source_options', {}), [p.key for p in default_registry().source('maxquant').parameters])
     return {'schema_version': 1, 'mode': mode, 'dataset': dataset,
             **{k: text(values.get(k, '')) for k in ('source', 'design', 'protein')},
-            'analysis': analysis, 'charts': chosen, 'graph_settings': graph,
+            'analysis': analysis, 'charts': chosen, 'graph_settings': graph, 'editing_chart':editing_chart,
             'sample_mapping': mapping, 'source_options': source_options,
             'design_rows': design_rows, 'design_dirty': bool(values.get('design_dirty', False))}
 

@@ -32,11 +32,11 @@ def frontend_licenses(root, package):
     shutil.copy2(root/'frontend/package-lock.json',verification/'frontend-package-lock.json')
     return len(rows)
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--root',required=True);parser.add_argument('--output-root')
+    parser=argparse.ArgumentParser();parser.add_argument('--root',required=True);parser.add_argument('--output-root');parser.add_argument('--frontend')
     args=parser.parse_args();root=Path(args.root).resolve();output=Path(args.output_root).resolve() if args.output_root else root;package=output/'release'/'ProMS PASS'
     if package.exists():raise SystemExit('Existing release preserved: '+str(package))
     if sys.prefix==sys.base_prefix:raise SystemExit('Use the isolated build-env Python.')
-    runtime=root/'runtime';frontend=root/'frontend'/'dist'
+    runtime=root/'runtime';frontend=Path(args.frontend).resolve() if args.frontend else root/'frontend'/'dist'
     import runpy
     version=runpy.run_path(str(PROJECT/'app/version.py'))['APP_VERSION']
     version_tuple=tuple(int(part) for part in version.split('.'))
@@ -101,17 +101,17 @@ def main():
     python_license=Path(sys.base_prefix)/'LICENSE.txt'
     if python_license.is_file():shutil.copy2(python_license,licenses/'Python-LICENSE.txt')
     (package/'THIRD-PARTY-NOTICES.txt').write_text('\n'.join(notices)+'\n',encoding='utf-8')
-    frontend_licenses(root,package)
+    frontend_licenses(frontend.parent.parent,package)
     # Uninstallers record the build machine installation; they are not runtime components.
     for p in (package/'_internal/runtime/R').glob('unins*'):
         if p.is_file():p.unlink()
-    for flag,name in (('', '启动软件.cmd'),('--page batch','启动批处理.cmd'),('--legacy','更多分析工具.cmd')):
+    for flag,name in (('', '启动软件.cmd'),('--page batch','启动批处理.cmd')):
         (package/name).write_bytes(('@echo off\r\ncd /d "%~dp0"\r\nstart "" "%~dp0ProMS PASS.exe" '+flag+'\r\n').encode('ascii'))
     code={}
     for folder in ('app','R','scripts','config'):
         for file in (PROJECT/folder).rglob('*'):
             if file.is_file() and '__pycache__' not in file.parts and file.suffix!='.pyc':code[str(file.relative_to(PROJECT)).replace('\\','/')]=sha(file)
-    release={'schema_version':1,'version':version,'entry':'ProMS PASS.exe','runtime':manifest,'source_sha256':code,
+    release={'schema_version':1,'version':version,'entry':'ProMS PASS.exe','ui':'React only; Tk and historical window modules excluded','runtime':manifest,'source_sha256':code,
              'validation':{'clean_windows':'NOT_RUN','status':'pending'},'network':'Offline startup and local analysis; DAVID requires network.'}
     (package/'RELEASE.json').write_text(json.dumps(release,ensure_ascii=False,indent=2),encoding='utf-8')
     print('Portable folder built: '+str(package),flush=True)

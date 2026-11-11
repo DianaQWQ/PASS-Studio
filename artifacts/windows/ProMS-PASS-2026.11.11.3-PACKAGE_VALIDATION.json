@@ -1,0 +1,12 @@
+{
+  "status": "passed",
+  "method": "actual ZIP extraction to a different Chinese/space path; all manifest hashes; frozen native GUI and real Python/R scientific workflows; system-only PATH",
+  "clean_windows": "NOT_RUN",
+  "elevated": false,
+  "verified_files": 8759,
+  "zip_bytes": 654205649,
+  "zip_sha256": "34af8f1288115f4b2cb5bb0e1128355ce36b07e3b2e4f5e226f52ff36d9645ff",
+  "exe_bytes": 12642303,
+  "exe_sha256": "54a3434838849d3cf3a2dc89caef9e762e9e9904e488bf76258633c8a9c92953",
+  "path": "D:\\xukaiqi\\output\\ProMS-PASS-portable-20261111-general-v3\\重新解压 中文 空格\\ProMS PASS\\ProMS PASS.exe"
+}

@@ -7,6 +7,7 @@ export type WorkflowConfig = {
   analysis: Record<string, string>;
   charts: string[];
   graph_settings: Record<string, Record<string, string>>;
+  editing_chart?: string;
   sample_mapping: { experiment: string; group: string }[];
   source_options: Record<string, string>;
   design_rows: { column: string; group: string }[];

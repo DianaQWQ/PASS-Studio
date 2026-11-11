@@ -33,7 +33,7 @@ _RECORDS = {
 }
 _SOURCE_NAMES = {"source", "sources", "input", "inputs", "raw", "original", "source_snapshot"}
 _RESERVED = re.compile(r"^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)", re.I)
-_DATASET_LABELS = {"custom":"自定义基因集","protein": "蛋白组", "acetyl": "乙酰化组", "joint": "联合分析",
+_DATASET_LABELS = {"general":"通用绘图","custom":"自定义基因集","protein": "蛋白组", "acetyl": "乙酰化组", "joint": "联合分析",
                    "other": "其他", "batch": "批处理", "site": "乙酰化位点"}
 _DATASET_ALIASES = {label: key for key, label in _DATASET_LABELS.items()}
 _DATASET_ALIASES.update({"蛋白质组": "protein", "proteomics": "protein", "acetylomics": "acetyl",

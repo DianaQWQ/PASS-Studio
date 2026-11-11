@@ -81,7 +81,7 @@ def chart_has_paired_sheets(source: str | Path) -> bool:
     return False
 
 
-def _tables(path: Path, direction: str | None = None):
+def _tables(path: Path, direction: str | None = None, input_sheet: str = ''):
     if path.suffix.lower() == ".xlsx":
         book = _chart_workbook(path)
         try:
@@ -89,7 +89,12 @@ def _tables(path: Path, direction: str | None = None):
             wanted = (direction or "").casefold()
             if paired and wanted not in {"up", "down"}:
                 raise PipelineError("上下调双表请分别选择 Up 或 Down 出图；不能合并两次富集统计。")
+            if input_sheet and input_sheet not in book.sheetnames:
+                raise PipelineError('不存在所选富集工作表：'+input_sheet)
+            if input_sheet and paired and input_sheet.casefold()!=wanted:
+                raise PipelineError('所选工作表与 Up/Down 方向不一致，请明确选择同一方向。')
             for sheet in book:
+                if input_sheet and sheet.title != input_sheet: continue
                 if paired and sheet.title.casefold() != wanted:
                     continue
                 rows = sheet.iter_rows(values_only=True)
@@ -170,7 +175,8 @@ from app.david_timing import timed_step
 def read_david(source: str | Path, kind: str, *, dataset: str, direction: str,
                species: str, background: str,
                id_type: str = "OFFICIAL_GENE_SYMBOL",
-               cancel_event: threading.Event | None = None) -> tuple[list[dict[str, str]], list[Path]]:
+               cancel_event: threading.Event | None = None,
+               input_sheet: str = '') -> tuple[list[dict[str, str]], list[Path]]:
     """Read all matching DAVID chart rows; empty GO subcategories are allowed."""
     if kind not in {"go", "kegg"}:
         raise PipelineError("富集类型必须为 GO 或 KEGG。")
@@ -180,7 +186,7 @@ def read_david(source: str | Path, kind: str, *, dataset: str, direction: str,
     for path in files:
         if cancel_event is not None and cancel_event.is_set():
             raise PipelineError("DAVID 导入已取消。")
-        for sheet, rows in _tables(path, direction):
+        for sheet, rows in _tables(path, direction, input_sheet):
             match = _header(rows)
             if match is None:
                 continue
@@ -296,6 +302,7 @@ def run_enrichment_graph(kind: str, source: str | Path, settings: dict[str, str]
     records, files = read_david(source, kind, dataset=dataset, direction=direction,
                                 species=species, background=background,
                                 id_type=id_type,
+                                input_sheet=settings.get('input_sheet',''),
                                 cancel_event=cancel_event)
     selected = _select(records, settings)
     if cancel_event is not None and cancel_event.is_set():

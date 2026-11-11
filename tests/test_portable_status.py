@@ -6,6 +6,14 @@ from app.desktop_api import DesktopState
 from app.version import APP_VERSION
 
 class PortableStatusTests(unittest.TestCase):
+    def test_current_desktop_has_no_legacy_channel(self):
+        with tempfile.TemporaryDirectory() as folder:
+            state=DesktopState(Path(folder)/'settings.json')
+            with self.assertRaisesRegex(ValueError,'旧窗口入口已移除'):state.open_legacy()
+        root=Path(__file__).resolve().parents[1]
+        self.assertNotIn('api("legacy"',(root/'frontend/src/App.tsx').read_text(encoding='utf-8'))
+        self.assertNotIn("sys.argv[1]=='--legacy'",(root/'packaging/launcher.py').read_text(encoding='utf-8'))
+        self.assertNotIn('-m app.main',(root/'Start-Legacy.cmd').read_text(encoding='utf-8'))
     def test_portable_ignores_old_external_r_without_changing_preferences(self):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder);settings=root/'web.json'

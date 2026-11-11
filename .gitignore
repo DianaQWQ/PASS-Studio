@@ -26,5 +26,8 @@ dist/
 /web-workspace-settings.json
 /web-workspace-settings-analysis.json
 /web-workspace-settings-batch.json
+/web-workspace-settings-custom.json
+/web-workspace-settings-plotting.json
+/draft-backups/
 /项目结果/
 /artifacts/windows/*.zip

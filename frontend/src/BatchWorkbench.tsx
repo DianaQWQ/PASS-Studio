@@ -14,6 +14,8 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { api } from "./api";
+import BatchCustomInputs from "./BatchCustomInputs";
+import { ParameterFields, FileField } from "./CustomInputForm";
 import type { WorkflowConfig } from "./workspace";
 import type {
   BatchCatalog,
@@ -62,52 +64,6 @@ function download(text: string, name: string) {
   a.download = name;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-function JsonEditor({
-  value,
-  onChange,
-  disabled,
-  label,
-}: {
-  value: unknown;
-  onChange: (v: unknown) => void;
-  disabled: boolean;
-  label: string;
-}) {
-  const serialized = JSON.stringify(value, null, 2);
-  const [text, setText] = useState(serialized);
-  const [error, setError] = useState("");
-  useEffect(() => {
-    setText(serialized);
-    setError("");
-  }, [serialized]);
-  return (
-    <div className="batch-json">
-      <textarea
-        aria-label={label}
-        disabled={disabled}
-        value={text}
-        rows={8}
-        onChange={(e) => setText(e.target.value)}
-        onBlur={() => {
-          try {
-            const v = JSON.parse(text);
-            if (!v || typeof v !== "object" || Array.isArray(v))
-              throw new Error("请输入 JSON 对象");
-            onChange(v);
-            setError("");
-          } catch (e) {
-            setError((e as Error).message);
-          }
-        }}
-      />
-      {error && (
-        <p role="alert" className="batch-error">
-          {error}；配置尚未应用。
-        </p>
-      )}
-    </div>
-  );
 }
 function Parameters({
   params,
@@ -212,6 +168,7 @@ export default function BatchWorkbench({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState("");
+  const [draftBlocked, setDraftBlocked] = useState(false);
   const [tab, setTab] = useState("flow");
   const [module, setModule] = useState("preprocess");
   const [rowIndex, setRowIndex] = useState(0);
@@ -272,7 +229,10 @@ export default function BatchWorkbench({
           setHistory(c.history);
           setModule(c.config.preset.stages[0] || "preprocess");
           setDraft("已恢复批处理草稿");
-          if (c.draft_error) setError(c.draft_error);
+          if (c.draft_error) {
+            setError(c.draft_error);
+            setDraftBlocked(true);
+          }
         }
       })
       .catch((e) => setError(e.message));
@@ -281,7 +241,7 @@ export default function BatchWorkbench({
     };
   }, [request]);
   useEffect(() => {
-    if (!config) return;
+    if (!config || draftBlocked) return;
     const current = ++revision.current;
     setDraft("待保存");
     const timer = setTimeout(() => {
@@ -300,7 +260,13 @@ export default function BatchWorkbench({
         });
     }, 450);
     return () => clearTimeout(timer);
-  }, [config, workspace.project, workspace.results_root, request]);
+  }, [
+    config,
+    workspace.project,
+    workspace.results_root,
+    request,
+    draftBlocked,
+  ]);
   useEffect(() => {
     if (!config) return;
     let active = true;
@@ -362,7 +328,7 @@ export default function BatchWorkbench({
       <div className="batch-loading">{error || "正在读取批处理配置…"}</div>
     );
   const preset = config.preset;
-  const locked = running || busy || !!config.resume_id;
+  const locked = running || busy || !!config.resume_id || draftBlocked;
   const structural = locked || !!config.replot_id;
   const selected = catalog.modules.find((m) => m.key === module);
   const row = config.items[rowIndex];
@@ -509,7 +475,15 @@ export default function BatchWorkbench({
     (key, i, a) => a.indexOf(key) === i,
   );
   const visibleFields = catalog.fields.filter(
-    (f) => allFields || activeFields.includes(f.key),
+    (f) =>
+      ![
+        "preparation_overrides",
+        "gene_set_inputs",
+        "matrix_inputs",
+        "matrix_files",
+        "graph_inputs",
+      ].includes(f.key) &&
+      (allFields || activeFields.includes(f.key)),
   );
   const requiredMissing = plan.rows.filter((r) => r.missing.length).length;
   const selectedHistory = history.find((h) => h.id === historyId);
@@ -551,6 +525,23 @@ export default function BatchWorkbench({
   };
   return (
     <section className="batch-workspace" aria-label="新版批处理工作区">
+      {draftBlocked && (
+        <div className="batch-error" role="alert">
+          旧批处理草稿保留，自动保存已停止。
+          <button
+            disabled={running || busy}
+            onClick={() =>
+              void perform(async () => {
+                await request("draft", { workspace, config, reset: true });
+                setDraftBlocked(false);
+                setError("");
+              })
+            }
+          >
+            备份旧批处理草稿并新建
+          </button>
+        </div>
+      )}
       <div className="batch-toolbar" aria-label="批处理预设">
         <label htmlFor="batch-preset">预设</label>
         <select
@@ -968,19 +959,112 @@ export default function BatchWorkbench({
                 </p>
                 <details>
                   <summary>按数据集覆盖整理规则</summary>
-                  <JsonEditor
-                    label="按数据集整理规则 JSON"
-                    value={preset.preparation_by_dataset || {}}
-                    disabled={structural}
-                    onChange={(v) =>
+                  {(["protein", "acetyl"] as const).map((dataset) => {
+                    const own = preset.preparation_by_dataset?.[dataset];
+                    const update = (next: Preparation) =>
                       editPreset({
-                        preparation_by_dataset: v as Record<
-                          string,
-                          Preparation
-                        >,
-                      })
-                    }
-                  />
+                        preparation_by_dataset: {
+                          ...preset.preparation_by_dataset,
+                          [dataset]: next,
+                        },
+                      });
+                    return (
+                      <fieldset className="custom-section" key={dataset}>
+                        <legend>
+                          {dataset === "protein" ? "蛋白组" : "乙酰化组"}
+                        </legend>
+                        <label>
+                          <input
+                            type="checkbox"
+                            checked={!!own}
+                            disabled={structural}
+                            onChange={(e) => {
+                              const next = { ...preset.preparation_by_dataset };
+                              if (e.target.checked)
+                                next[dataset] = {
+                                  ...clone(prep),
+                                  datasets: [dataset],
+                                };
+                              else delete next[dataset];
+                              editPreset({ preparation_by_dataset: next });
+                            }}
+                          />
+                          为此数据集单独配置
+                        </label>
+                        {own && (
+                          <>
+                            <FileField
+                              label={dataset + "覆盖来源目录"}
+                              kind="folder"
+                              value={own.source_dir || ""}
+                              disabled={structural}
+                              onChange={(v) =>
+                                update({ ...own, source_dir: v })
+                              }
+                            />
+                            <ParameterFields
+                              params={catalog.preparation_parameters}
+                              values={own.source_options || {}}
+                              disabled={structural}
+                              onChange={(k, v) =>
+                                update({
+                                  ...own,
+                                  source_options: {
+                                    ...own.source_options,
+                                    [k]: v,
+                                  },
+                                })
+                              }
+                            />
+                            <ParameterFields
+                              params={catalog.dataset_parameters[dataset]}
+                              values={own.dataset_options?.[dataset] || {}}
+                              disabled={structural}
+                              onChange={(k, v) =>
+                                update({
+                                  ...own,
+                                  dataset_options: {
+                                    ...own.dataset_options,
+                                    [dataset]: {
+                                      ...own.dataset_options?.[dataset],
+                                      [k]: v,
+                                    },
+                                  },
+                                })
+                              }
+                            />
+                            {own.sample_mapping?.map((sample, index) => (
+                              <label className="batch-property" key={index}>
+                                <span>{sample.experiment}</span>
+                                <select
+                                  aria-label={
+                                    dataset + "覆盖分组 " + sample.experiment
+                                  }
+                                  value={sample.group}
+                                  disabled={structural}
+                                  onChange={(e) =>
+                                    update({
+                                      ...own,
+                                      sample_mapping: own.sample_mapping.map(
+                                        (row, i) =>
+                                          i === index
+                                            ? { ...row, group: e.target.value }
+                                            : row,
+                                      ),
+                                    })
+                                  }
+                                >
+                                  <option value="case">实验组</option>
+                                  <option value="control">对照组</option>
+                                  <option value="exclude">排除</option>
+                                </select>
+                              </label>
+                            ))}
+                          </>
+                        )}
+                      </fieldset>
+                    );
+                  })}
                 </details>
               </>
             )}
@@ -1111,33 +1195,38 @@ export default function BatchWorkbench({
                   启动包含 DAVID
                   的批次将提交本次输入。邮箱仅用于本次连接或本机偏好。
                 </p>
-                <details>
-                  <summary>自定义基因集导入规则</summary>
-                  <JsonEditor
-                    label="DAVID 自定义规则 JSON"
-                    value={(() => {
-                      try {
-                        return JSON.parse(david.custom_rules || "{}");
-                      } catch {
-                        return {};
-                      }
-                    })()}
-                    disabled={structural}
-                    onChange={(v) =>
-                      editPreset({
-                        david_settings: {
-                          ...david,
-                          custom_rules: JSON.stringify(v),
-                        },
-                      })
-                    }
-                  />
-                </details>
+                <p className="batch-note">
+                  自定义基因集请在“批次数据 →
+                  本组逐图输入与参数”中逐组导入文件或粘贴编号，配置前景和背景并预览实际列表。已有规则保留为缺省值。
+                </p>
               </>
             )}
             {!!selected?.parameters.length && (
               <Parameters
-                params={selected.parameters}
+                params={selected.parameters.filter(
+                  (p) =>
+                    ![
+                      "matrix_import",
+                      "samples",
+                      "label_column",
+                      "x_column",
+                      "y_column",
+                      "input_sheet",
+                      "header_row",
+                      "gene_column",
+                      "id_column",
+                      "fc_column",
+                      "p_column",
+                      "fc_scale",
+                      "sheet_a",
+                      "sheet_b",
+                      "header_row_a",
+                      "header_row_b",
+                      "column_a",
+                      "column_b",
+                      "term_ids",
+                    ].includes(p.key),
+                )}
                 values={graphValues}
                 onChange={setGraph}
                 disabled={locked}
@@ -1374,23 +1463,12 @@ export default function BatchWorkbench({
                       {plan.required.includes(f.key) ? " *" : ""}
                     </span>
                     <div>
-                      {f.kind === "json" ? (
-                        <textarea
-                          aria-label={`批次${f.label}`}
-                          disabled={structural}
-                          rows={3}
-                          value={row[f.key] || ""}
-                          placeholder="{}"
-                          onChange={(e) => editRow({ [f.key]: e.target.value })}
-                        />
-                      ) : (
-                        <input
-                          aria-label={`批次${f.label}`}
-                          disabled={structural}
-                          value={row[f.key] || ""}
-                          onChange={(e) => editRow({ [f.key]: e.target.value })}
-                        />
-                      )}
+                      <input
+                        aria-label={`批次${f.label}`}
+                        disabled={structural}
+                        value={row[f.key] || ""}
+                        onChange={(e) => editRow({ [f.key]: e.target.value })}
+                      />
                       {(f.kind === "file" || f.kind === "folder") && (
                         <button
                           aria-label={`浏览批次${f.label}`}
@@ -1406,6 +1484,13 @@ export default function BatchWorkbench({
                   </label>
                 ))}
               </div>
+              <BatchCustomInputs
+                config={config}
+                rowIndex={rowIndex}
+                disabled={locked}
+                inputsLocked={structural}
+                onChange={setConfig}
+              />
               {preset.stages.includes("maxquant_import") && (
                 <details className="batch-mapping">
                   <summary>本组 MaxQuant 样本分组</summary>
@@ -1501,8 +1586,7 @@ export default function BatchWorkbench({
                     应用到本行
                   </Button>
                   <p className="batch-note">
-                    分组保存在本行整理覆盖配置中；可通过“显示全部字段”查看完整
-                    JSON。
+                    分组保存在本行整理覆盖配置中，原批次 CSV 格式继续兼容。
                   </p>
                 </details>
               )}

@@ -2307,3 +2307,50 @@ select {
   color: var(--ui-muted);
   white-space: nowrap;
 }
+/* Custom inputs share the compact desktop properties and result tables. */
+.custom-page-holder { height:100%; min-height:0; }
+.custom-workspace { display:flex; flex-direction:column; min-height:0; height:100%; color:#26313f; }
+.custom-toolbar { display:flex; align-items:center; gap:8px; padding:10px 0; border-bottom:1px solid #dce1e7; flex-wrap:wrap; }
+.custom-toolbar .draft-state { margin-right:auto; }
+.custom-workspace button,.batch-custom-inputs button { border:1px solid #cbd2db; background:#fff; color:#26313f; border-radius:3px; padding:5px 10px; cursor:pointer; font-size:12px; }
+.custom-workspace button:hover,.batch-custom-inputs button:hover { background:#eef3f8; }
+.custom-workspace button:disabled,.batch-custom-inputs button:disabled { opacity:.45; cursor:default; }
+.custom-layout { display:grid; grid-template-columns:230px minmax(0,1fr); min-height:0; flex:1; }
+.custom-modules { border-right:1px solid #dce1e7; overflow:auto; padding:12px 12px 20px 0; }
+.custom-modules h2 { font-size:11px; color:#687585; margin:14px 5px 5px; font-weight:600; }
+.custom-modules button { display:block; width:100%; text-align:left; margin:1px 0; border-color:transparent; border-radius:2px; padding:6px; line-height:1.5; }
+.custom-modules button.selected { color:#1e4f83; background:#e9f0f7; border-color:#ceddec; }
+.custom-form-area { overflow:auto; min-width:0; padding:16px 20px 30px; background:#fff; }
+.custom-form-area > h2 { margin:0 0 10px; font-size:14px; font-weight:600; }
+.custom-form-area > fieldset { border:0; margin:0; padding:0; min-width:0; }
+.custom-section { margin:14px 0; padding:12px 0; border:0; border-top:1px solid #dce1e7; min-width:0; }
+.custom-section legend,.custom-parameters summary { font-size:12px; font-weight:600; color:#344255; }
+.custom-paste { display:grid; gap:6px; margin:10px 0; font-size:12px; }
+.custom-workspace input,.custom-workspace select,.custom-workspace textarea,.batch-custom-inputs input,.batch-custom-inputs select,.batch-custom-inputs textarea { color:#26313f; border:1px solid #cbd2db; border-radius:3px; background:#fff; padding:5px 7px; font:inherit; min-width:0; max-width:100%; }
+.custom-workspace input[type=checkbox],.batch-custom-inputs input[type=checkbox] { width:auto; }
+.custom-workspace textarea,.batch-custom-inputs textarea { width:100%; resize:vertical; line-height:1.6; }
+.custom-table-scroll { overflow:auto; max-height:340px; margin:10px 0; border:1px solid #e0e5eb; }
+.custom-table-scroll table { width:100%; border-collapse:collapse; font-size:12px; }
+.custom-table-scroll th { position:sticky; top:0; background:#f4f6f8; z-index:1; }
+.custom-table-scroll th,.custom-table-scroll td { padding:5px 8px; white-space:nowrap; text-align:left; border-bottom:1px solid #e5e9ee; max-width:360px; overflow:hidden; text-overflow:ellipsis; }
+.custom-table-scroll .batch-property { display:block; margin:0; min-width:120px; }
+.custom-table-scroll .batch-property > span { display:none; }
+.custom-table-scroll .batch-property > div { display:flex; }
+.custom-table-scroll .batch-property select { width:100%; }
+.custom-details { font-size:12px; }
+.custom-details > div { display:flex; gap:12px; padding:4px; border-bottom:1px solid #edf0f3; }
+.custom-details dt { min-width:140px; color:#687585; }
+.custom-details dd { margin:0; overflow-wrap:anywhere; }
+.custom-parameters { margin-top:14px; border-top:1px solid #dce1e7; padding-top:10px; }
+.custom-check { border-top:1px solid #cbd2db; margin-top:15px; padding-top:8px; }
+.batch-custom-inputs { border-top:1px solid #dce1e7; margin-top:14px; padding-top:14px; min-width:0; }
+.batch-custom-inputs h3 { font-size:13px; font-weight:600; }
+.custom-input-form .batch-error button { margin-left:10px; }
+.custom-input-form .batch-properties { max-width:950px; }
+[hidden].custom-page-holder { display:none; }
+.omics-files-holder[hidden] { display:none; }
+.omics-files-holder { min-height:0; }
+.custom-sample-choices { display:flex; flex-wrap:wrap; gap:6px 18px; margin:10px 0; font-size:12px; }
+.custom-sample-choices label { display:flex; align-items:center; gap:5px; }
+.custom-table-scroll input { max-width:150px; }
+@media (max-width:1180px) { .custom-layout { grid-template-columns:190px minmax(0,1fr); } .custom-form-area { padding:12px; } }

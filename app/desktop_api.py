@@ -20,7 +20,7 @@ from app.proteomics import CONFIG_DIR, PROJECT_DIR, PipelineError, find_rscript,
 from app.results_library import ResultsLibrary, native_path
 from app.runtime_progress import RuntimeMonitor, operation, redact
 from app.desktop_tables import TableStore, sample_preview
-from app.desktop_workspace import recipe, workspace_key, write_json, preset_catalog, load_preset, save_preset
+from app.desktop_workspace import recipe, workspace_key, write_json, preset_catalog, load_preset, save_preset, save_project_draft
 from app.desktop_runtime import probe_runtime, rscript_path
 from app.desktop_batch import BatchWorkspace
 from app.version import APP_VERSION
@@ -57,6 +57,8 @@ class DesktopState:
         self.runtime_report = None
         self.drafts_path = self.settings_path.with_name(self.settings_path.stem + '-analysis.json')
         self.batch = BatchWorkspace(self)
+        from app.desktop_custom import CustomWorkspace
+        self.custom = CustomWorkspace(self)
         self.start_page = None
         self._job_started = None
         if self.settings.get('rscript', ''):
@@ -148,9 +150,7 @@ class DesktopState:
             expected = values.get('workspace', {})
             if expected.get('project') != self.settings['project'] or expected.get('results_root') != self.settings['results_root']:
                 raise ValueError('项目或保存位置已变化，旧草稿未写入当前项目。')
-            projects = self._drafts()
-            projects[workspace_key(self.settings)] = config
-            write_json(self.drafts_path, {'schema_version': 1, 'projects': projects})
+            save_project_draft(self.drafts_path,workspace_key(self.settings),config,recipe,bool(values.get('reset')))
         return {'saved': True}
 
     def preset(self, values):
@@ -255,6 +255,12 @@ class DesktopState:
             task['figures'] = figure_catalog(task)
             task['has_config'] = (native_path(task['folder']) / 'analysis-config.json').is_file()
             task['has_batch_config'] = (native_path(task['folder']) / 'batch-config.json').is_file()
+            task['has_custom_config'] = (native_path(task['folder']) / 'custom-config.json').is_file()
+            if task['has_custom_config']:
+                try:
+                    custom=json.loads((native_path(task['folder'])/'custom-config.json').read_text(encoding='utf-8'))
+                    task['custom_scope']='general' if custom.get('module','').startswith('generic_') else 'omics'
+                except (OSError,ValueError,TypeError): task['custom_scope']='omics'
         return tasks
 
     def _task(self, identifier):
@@ -305,11 +311,7 @@ class DesktopState:
         return inspect_preparation('maxquant', values.get('source', ''))
 
     def open_legacy(self):
-        import subprocess
-        import sys
-        command = [sys.executable,'--legacy'] if getattr(sys,'frozen',False) else [sys.executable, '-m', 'app.main']
-        subprocess.Popen(command, cwd=PROJECT_DIR)
-        return {'opened': True}
+        raise ValueError('新版仅提供 React 界面，旧窗口入口已移除。')
 
     def check(self, values):
         from app.preflight import check_protein, check_acetyl, check_dataset_graphs
@@ -364,6 +366,8 @@ class DesktopState:
         if needs_r: rscript_path(self.settings.get('rscript', ''))
         if payload['mode'] == 'graph' and not payload.get('charts'):
             raise ValueError('请至少选择一种图形。')
+        if payload['mode']=='graph' and (Path(payload['source']).is_file() or any(payload['graph_settings'].get(key,{}).get('matrix_source')=='自定义文件' for key in payload['charts'])):
+            raise ValueError('独立文件配置已保留，请在“自定义数据分析”中核对字段后执行。')
         if payload['mode'] == 'preprocess' or payload['mode'] == 'graph':
             report = self.check(payload)
             if report['errors']:
@@ -443,12 +447,17 @@ class DesktopHandler(BaseHTTPRequestHandler):
 
     def _reply(self, value, status=200):
         data = json.dumps(value, ensure_ascii=False, default=str).encode('utf-8')
-        self.send_response(status)
-        self.send_header('Content-Type', 'application/json; charset=utf-8')
-        self.send_header('Cache-Control', 'no-store')
-        self.send_header('X-Content-Type-Options', 'nosniff')
-        self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.send_response(status)
+            self.send_header('Content-Type', 'application/json; charset=utf-8')
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.end_headers()
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            # A closed page cannot receive an in-flight preview/draft reply.
+            # The operation's own success/failure has already been determined.
+            return
 
     def _authorized(self):
         token = self.headers.get('X-ProMS-Token', '')
@@ -513,7 +522,8 @@ class DesktopHandler(BaseHTTPRequestHandler):
                 raise ValueError('请求需要是对象。')
             state = self.server.state
             path = urlparse(self.path).path
-            if path.startswith('/api/batch/'): result = state.batch.dispatch(path.removeprefix('/api/batch/'), values)
+            if path.startswith('/api/custom/'): result = state.custom.dispatch(path.removeprefix('/api/custom/'), values)
+            elif path.startswith('/api/batch/'): result = state.batch.dispatch(path.removeprefix('/api/batch/'), values)
             elif path == '/api/settings': result = state.save_settings(values)
             elif path == '/api/runtime': result = state.check_runtime(values)
             elif path == '/api/draft': result = state.save_draft(values)
@@ -531,7 +541,6 @@ class DesktopHandler(BaseHTTPRequestHandler):
                 state.cancel_event.set()
                 result = {'requested': True}
             elif path == '/api/open': result = state.open_result(values)
-            elif path == '/api/legacy': result = state.open_legacy()
             else: return self._reply({'error': '未找到接口。'}, 404)
             self._reply(result)
         except (ValueError, KeyError, OSError, PipelineError) as error:

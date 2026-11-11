@@ -50,6 +50,7 @@ class DesktopBatchTests(unittest.TestCase):
         self.assertEqual(self.batch.catalog()['draft_error'],'')
         from app.preset_ui import CSV_FIELDS as legacy
         self.assertEqual(CSV_FIELDS,legacy)
+        self.assertEqual(CSV_FIELDS[-1],'graph_inputs')
         row={k:'value,\n'+str(i) for i,k in enumerate(CSV_FIELDS)}
         c={**self.config,'items':[row]}
         encoded=self.batch.export_csv({'config':c})['text']

@@ -75,6 +75,7 @@ def _volcano_parameters(title: str | None = None) -> tuple[GraphParameter, ...]:
         GraphParameter("fc_column", "自定义表FC列（留空自动）", ""),
         GraphParameter("p_column", "自定义表P值列（留空自动）", ""),
         GraphParameter("fc_scale", "自定义表FC数值类型", "自动", ("自动", "FC", "log2FC")),
+        GraphParameter("fc_comparison", "输入 FC 比较方向", "实验组/对照组", ("实验组/对照组", "对照组/实验组")),
         GraphParameter("custom_up_fc", "自定义表上调FC阈值", "1.5"),
         GraphParameter("custom_down_fc", "自定义表下调FC阈值", "0.667"),
         GraphParameter("custom_p_threshold", "自定义表P值阈值", "0.05"),
@@ -138,6 +139,7 @@ def catalog() -> tuple[GraphSpec, ...]:
     specs.extend((
         GraphSpec("go_bubble", "GO 富集气泡图", "enrichment",
                   "导入 DAVID GO Chart（单个导出表或 BP/CC/MF 文件夹），保存完整结果并使用 R 原版样式绘图。", (
+                      GraphParameter("input_sheet", "富集表工作表（留空读取原有分类表）", ""),
                       GraphParameter("species", "本次分析物种", ""),
                       GraphParameter("id_type", "原分析编号类型", "", ("", "OFFICIAL_GENE_SYMBOL", "ENTREZ_GENE_ID", "REFSEQ_PROTEIN")),
                       GraphParameter("dataset", "数据类型", "", ("", "蛋白组", "乙酰化组", "联合", "其他", "自定义基因集")),
@@ -156,6 +158,7 @@ def catalog() -> tuple[GraphSpec, ...]:
                   ), "富集分析"),
         GraphSpec("kegg_bubble", "KEGG 富集气泡图", "enrichment",
                   "导入 DAVID KEGG Chart，保存完整结果并使用 R 原版样式绘图。", (
+                      GraphParameter("input_sheet", "富集表工作表（留空读取原有分类表）", ""),
                       GraphParameter("species", "本次分析物种", ""),
                       GraphParameter("id_type", "原分析编号类型", "", ("", "OFFICIAL_GENE_SYMBOL", "ENTREZ_GENE_ID", "REFSEQ_PROTEIN")),
                       GraphParameter("dataset", "数据类型", "", ("", "蛋白组", "乙酰化组", "联合", "其他", "自定义基因集")),

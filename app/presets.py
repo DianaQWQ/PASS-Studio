@@ -98,6 +98,7 @@ class BatchItem:
     acetyl_matrix_file: str = ""
     matrix_inputs: str = ""
     matrix_files: str = ""
+    graph_inputs: str = ""
 
 
 @dataclass(frozen=True)
@@ -403,6 +404,18 @@ for _graph in graph_catalog():
         lambda context, key=_graph.key: _run_catalog_graph(context, key),
     )
 
+def _run_generic_graph(context, key):
+    from app.generic_plots import run
+    return run(key,context.inputs,context.preset.graph_settings.get(key,{}),context.cancel_event)
+
+
+from app.generic_plots import catalog as generic_plot_catalog
+for _graph in generic_plot_catalog():
+    STAGES[_graph.key] = StageSpec(_graph.key,_graph.label,
+        _graph_required_inputs(_graph.key,_graph.source_kind),{},
+        lambda context,key=_graph.key:_run_generic_graph(context,key))
+
+
 INPUT_LABELS = {
     "maxquant_dir": "旧版MaxQuant结果目录",
     "preparation_source": "原始结果位置",
@@ -430,7 +443,7 @@ def _validate_stage_inputs(context: _StageContext, spec: StageSpec) -> None:
         warning=removed_input_message(batch_inputs(context.preset.david_settings,context.inputs))
         if warning:raise PipelineError(warning)
         from app.workflow_config import compile_workflow
-        missing=compile_workflow(context.preset).missing(context.inputs)
+        missing=compile_workflow(replace(context.preset,stages=(spec.key,))).missing(context.inputs)
         if missing:raise PipelineError('该行缺少：'+'、'.join(INPUT_LABELS.get(k,k) for k in missing))
         return
     if spec.key=="maxquant_import":context.inputs["preparation_source"]=context.inputs.get("preparation_source") or context.inputs.get("maxquant_dir", "")
@@ -551,7 +564,7 @@ def _validate_preset(
             raise PipelineError("DAVID EASE 阈值和最小基因数须填写数字。") from exc
         if not 0 < ease_threshold <= 1 or not 1 <= min_count <= 100000:
             raise PipelineError("DAVID EASE 阈值须在 (0,1]，最小基因数须在 1–100000。")
-    graph_specs = {spec.key: spec for spec in graph_catalog()}
+    graph_specs = {spec.key: spec for spec in (*graph_catalog(),*generic_plot_catalog())}
     graph_settings: dict[str, dict[str, str]] = {}
     for graph_key, values in preset.graph_settings.items():
         if graph_key not in graph_specs or not isinstance(values, dict):
@@ -723,7 +736,7 @@ SUMMARY_FIELDS = (
     *(f"{stage}_run_dir" for stage in STAGES),
     "preprocess_summary_run_dir", "acetyl_summary_run_dir",
     "gene_set_name","foreground_file","background_file","gene_set_inputs",
-    "protein_matrix_file","acetyl_matrix_file","matrix_inputs","matrix_files",
+    "protein_matrix_file","acetyl_matrix_file","matrix_inputs","matrix_files","graph_inputs",
     "protein_maxquant_dir", "acetyl_maxquant_dir", "protein_result_dir", "sample_map_file",
 )
 
@@ -737,7 +750,7 @@ def _safe_message(value: object, david_email: str) -> str:
 
 def _summary_row(item: BatchItem, result: BatchItemResult) -> dict[str, str]:
     row = {
-        **{key:getattr(item,key) for key in ("gene_set_name","foreground_file","background_file","gene_set_inputs","protein_matrix_file","acetyl_matrix_file","matrix_inputs","matrix_files")},
+        **{key:getattr(item,key) for key in ("gene_set_name","foreground_file","background_file","gene_set_inputs","protein_matrix_file","acetyl_matrix_file","matrix_inputs","matrix_files","graph_inputs")},
         "index": str(result.index),
         "label": result.label,
         "status": result.status,
@@ -851,14 +864,20 @@ def run_batch(
                             failures.append((stage, "批量运行已取消。"))
                             break
                         spec = STAGES[stage]
+                        # Resolve this graph's own bindings without mutating another
+                        # graph or the shared upstream outputs.
+                        from app.custom_inputs import effective, bindings
+                        own_preset, own_inputs = effective(preset, inputs, stage)
+                        context = _StageContext(item, own_preset, design, own_inputs, completed, cancel_event, david_email.strip())
                         if replot_from and stage=="maxquant_import":
                             reason="沿用原任务已完成的整理记录；本次仅补图，不读取原始 MaxQuant 文件。"
                             steps.append({"stage":stage,"status":"complete","reason":reason})
                             if progress is not None:progress(BatchProgress(index,len(rows),label,stage,"completed",reason))
                             continue
                         unavailable = blocked_inputs.intersection(
-                            stage_required_inputs(spec, preset)
+                            stage_required_inputs(spec, own_preset)
                         )
+                        unavailable.difference_update(k for k,v in bindings(inputs).get(stage,{}).get('inputs',{}).items() if v)
                         if replot_from and f"{index}:{stage}" in checkpoint.data["steps"]:unavailable=set()
                         if unavailable:
                             reason = (
@@ -1032,12 +1051,14 @@ def _seed_replot(checkpoint, source, preset, rows):
         return json.loads(json.dumps(values))
     if calculation(old_preset)!=calculation(preset): raise PipelineError("只允许修改绘图参数后补图；分析模块、整理规则或统计参数已改变，请另开分析。")
     from app.workflow_config import active_row
-    if any(asdict(row)!=asdict(BatchItem(**active_row(preset,BatchItem(**active)))) for row,active in zip(rows,old["config"]["items"])) or len(rows)!=len(old["config"]["items"]):
+    from app.custom_inputs import row_calculation, bindings
+    if any(row_calculation(asdict(row))!=row_calculation(asdict(BatchItem(**active_row(preset,BatchItem(**active))))) for row,active in zip(rows,old["config"]["items"])) or len(rows)!=len(old["config"]["items"]):
         raise PipelineError("补图批次行与原任务不同；请先载入原任务配置。")
     for key,record in old["steps"].items():
         stage=key.partition(":")[2]
         if stage=="maxquant_import":continue
         graph_changed=(preset.graph_settings.get(stage,{})!=old_preset.graph_settings.get(stage,{}) or
+                       bindings(asdict(rows[int(key.partition(':')[0])-1])).get(stage,{}).get('settings',{}) != bindings(old['config']['items'][int(key.partition(':')[0])-1]).get(stage,{}).get('settings',{}) or
                        (stage=="volcano" and preset.plot!=old_preset.plot) or
                        (stage=="acetyl_volcano" and preset.acetyl_plot!=old_preset.acetyl_plot))
         if stage in STAGES and graph_changed:continue

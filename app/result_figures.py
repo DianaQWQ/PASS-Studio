@@ -11,7 +11,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 FORMATS = ('.png', '.pdf', '.svg')
-DATASETS = {'custom':'自定义基因集','protein': '蛋白组', 'acetyl': '乙酰化组', 'joint': '联合分析',
+DATASETS = {'general':'通用绘图','custom':'自定义基因集','protein': '蛋白组', 'acetyl': '乙酰化组', 'joint': '联合分析',
             'site': '乙酰化位点', 'other': '其他', 'batch': '批处理'}
 ALIASES = {value: key for key, value in DATASETS.items()}
 ALIASES.update({'蛋白质组': 'protein', '联合': 'joint'})
@@ -49,6 +49,12 @@ def _identity(value):
 
 def describe_metrics(metrics):
     """Use declared module/type information; never infer biology from an image."""
+    token=str(metrics.get('module_key',''))
+    if token.startswith('generic_'):
+        from app.generic_plots import LABELS
+        if token in LABELS:
+            return {'kind':token,'category':'通用绘图','title':LABELS[token],
+                    'description':str(metrics.get('summary','')),'dataset':'general','direction':'','comparison':''}
     dataset = ALIASES.get(str(metrics.get('dataset', '')), str(metrics.get('dataset', '')))
     kind = str(metrics.get('kind') or metrics.get('graph') or '')
     tokens = [str(metrics.get(key) or '') for key in ('module_key', 'module', 'stage')]

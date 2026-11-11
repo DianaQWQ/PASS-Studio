@@ -14,7 +14,7 @@ import threading
 import time
 
 from app import presets, preset_management as manager
-from app.desktop_workspace import workspace_key, write_json
+from app.desktop_workspace import workspace_key, write_json, save_project_draft
 from app.proteomics import PipelineError
 from app.workflow_config import FIELD_LABELS, compile_workflow
 
@@ -105,11 +105,13 @@ class BatchWorkspace:
         from app.preparation_builtins import legacy_plan
         from app.david_analysis import SPECIES_TAXIDS, CONNECTION_MODES
         from app.david_email_settings import load_email
-        graphs = {g.key:g for g in catalog()}
+        from app.generic_plots import catalog as generic_catalog
+        graphs = {g.key:g for g in (*catalog(),*generic_catalog())}
         modules = []
         for key, spec in presets.STAGES.items():
             graph = graphs.get(key)
             group = '数据处理' if key in {'maxquant_import','preprocess','acetyl'} else 'DAVID' if key == 'david_enrichment' else '蛋白组图形' if key == 'volcano' or key.startswith('protein_') else '乙酰化组图形' if key.startswith('acetyl_') else '联合与专项图'
+            if key.startswith('generic_'): group='通用绘图'
             modules.append({'key':key,'label':spec.label,'group':group,'parameters':[parameter(p) for p in graph.parameters] if graph else []})
         config = {'schema_version':1, 'preset':{'schema_version':presets.PRESET_SCHEMA_VERSION, **asdict(presets.built_in_presets()[0])},'items':[], 'resume_id':'','replot_id':''}
         error = ''
@@ -132,8 +134,7 @@ class BatchWorkspace:
             workspace = values.get('workspace',{})
             if workspace.get('project') != self.state.settings['project'] or workspace.get('results_root') != self.state.settings['results_root']:
                 raise PipelineError('项目已切换，旧批处理草稿未写入当前项目。')
-            projects = self._drafts(); projects[workspace_key(self.state.settings)] = config
-            write_json(self.draft_path,{'schema_version':1,'projects':projects})
+            save_project_draft(self.draft_path,workspace_key(self.state.settings),config,config_shape,bool(values.get('reset')))
         return {'saved':True}
 
     def plan(self, values):
@@ -247,6 +248,10 @@ class BatchWorkspace:
         if workspace.get('project') != state.settings['project'] or workspace.get('results_root') != state.settings['results_root']:
             raise PipelineError('项目已切换，请重新载入批处理页面后运行。')
         config = config_shape(values['config']); resume_from = replot_from = None
+        custom_config=None
+        if values.get('custom_config'):
+            from app.desktop_custom import shape
+            custom_config=shape(values['custom_config'])
         if config['resume_id']:
             metadata,resume_from,saved = self._source(config['resume_id'])
             if not metadata['resumable']: raise PipelineError('此批次已经完成。')
@@ -255,6 +260,16 @@ class BatchWorkspace:
             _,replot_from,_ = self._source(config['replot_id'])
         preset = normalized(config['preset']); manager._payload(preset)
         if not config['items']: raise PipelineError('请至少添加一组批次数据。')
+        if 'david_enrichment' in preset.stages and not resume_from and not replot_from:
+            from app.custom_inputs import effective
+            from app.david_custom import batch_inputs, preview_inputs, require_valid
+            for row in config['items']:
+                own,inputs=effective(preset,row,'david_enrichment')
+                if own.david_settings.get('analysis_mode')!='custom': continue
+                prepared=batch_inputs(own.david_settings,inputs)
+                if not prepared.get('expected_selection_signature'):
+                    raise PipelineError('请先在批次数据中检查本组 DAVID 实际提交列表：'+row['label'])
+                require_valid(preview_inputs(prepared,own.david_settings.get('id_type','REFSEQ_PROTEIN'),own.david_settings.get('species','')))
         email = str(values.get('email','')).strip() if 'david_enrichment' in preset.stages else ''
         if 'david_enrichment' in preset.stages and not replot_from and not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+',email):
             raise PipelineError('请填写已注册的 DAVID Web Service 邮箱。邮箱不会写入批次配置。')
@@ -270,12 +285,14 @@ class BatchWorkspace:
             self.started = time.monotonic()
             started = self.started
             state._job_started = started
-            state.job = {'id':hashlib.sha256(str(time.time_ns()).encode()).hexdigest()[:16], 'kind':'batch','title':preset.name,
+            state.job = {'id':hashlib.sha256(str(time.time_ns()).encode()).hexdigest()[:16], 'kind':'custom' if values.get('custom_config') else 'batch','title':preset.name,
                          'project':project,'results_root':state.settings['results_root'],'status':'running','phase':'准备批处理',
                          'started':datetime.now().astimezone().isoformat(),'elapsed':0,'error':'','task_id':None,
                          'batch':{'total':len(items),'modules':len(preset.stages),'completed_steps':0,
                                   'rows':[{'index':i+1,'label':row.label or f'第 {i+1} 行','status':'queued','stage':'','error':'','steps':[]} for i,row in enumerate(items)],'run_dir':'','summary':''}}
             job = state.job
+            if custom_config:
+                job['custom_scope']='general' if custom_config['module'].startswith('generic_') else 'omics'
             def progress(event):
                 with state.lock:
                     row = job['batch']['rows'][event.item_index-1]
@@ -293,8 +310,11 @@ class BatchWorkspace:
                 execution = None
                 try:
                     with operation(state.monitor,preset.name,state.cancel_event):
-                        with library.execution_scope(project=project,dataset='batch',title='批处理 · '+preset.name) as execution:
+                        general=bool(custom_config and custom_config['module'].startswith('generic_'))
+                        with library.execution_scope(project=project,dataset='general' if general else 'batch',title=preset.name if general else '批处理 · '+preset.name) as execution:
                             write_json(execution.folder/'batch-config.json',config)
+                            if custom_config:
+                                write_json(execution.folder/'custom-config.json',custom_config)
                             result = presets.run_batch(preset,items,cancel_event=state.cancel_event,progress=progress,david_email=email,
                                                        **({'resume_from':resume_from} if resume_from else {}),**({'replot_from':replot_from} if replot_from else {}))
                     with state.lock:
@@ -302,6 +322,7 @@ class BatchWorkspace:
                             job['batch']['rows'][item.index-1].update(status=item.status,error=presets._safe_message(item.error,email),steps=list(item.steps))
                         job['batch'].update(run_dir=str(result.run_dir),summary=str(result.summary_file))
                         job.update(status=result.status,phase={'complete':'批次全部完成','partial':'批次部分完成','failed':'批次未完成','cancelled':'批次已取消'}.get(result.status,result.status))
+                        if job.get('custom_scope')=='general': job['phase']={'complete':'绘图完成','partial':'绘图部分完成','failed':'绘图未完成','cancelled':'绘图已取消'}.get(result.status,result.status)
                 except Exception as exc:
                     with state.lock:
                         job.update(status='cancelled' if state.cancel_event.is_set() else 'failed',phase='批处理未完成',error=presets._safe_message(redact(exc),email))

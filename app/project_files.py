@@ -51,7 +51,7 @@ def _strings(value):
     if isinstance(value,str): yield value
     elif isinstance(value,dict):
         for key,item in value.items():
-            if key in {'gene_set_inputs','matrix_files'} and isinstance(item,str):
+            if key in {'gene_set_inputs','matrix_files','graph_inputs'} and isinstance(item,str):
                 try:yield from _strings(json.loads(item))
                 except ValueError:pass
             elif "email" not in key.lower(): yield from _strings(item)
@@ -237,7 +237,7 @@ def import_project(archive: Path,parent: Path,cancel_event=None) -> tuple[Path,d
                 return value
             if isinstance(value,dict):
                 return {k:json.dumps(relocate(json.loads(v)),ensure_ascii=False,sort_keys=True)
-                        if k=='matrix_files' and isinstance(v,str) and v else relocate(v) for k,v in value.items()}
+                        if k in {'matrix_files','graph_inputs','gene_set_inputs'} and isinstance(v,str) and v else relocate(v) for k,v in value.items()}
             if isinstance(value,list): return [relocate(v) for v in value]
             return value
         state=relocate(state)

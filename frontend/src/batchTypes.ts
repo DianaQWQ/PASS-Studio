@@ -87,6 +87,7 @@ export type BatchRowProgress = {
 export type BatchJob = {
   id: string;
   kind?: string;
+  custom_scope?: string;
   title: string;
   status: string;
   phase: string;

@@ -195,9 +195,9 @@ if __name__ == "__main__":
         elif len(sys.argv)>1 and sys.argv[1]=='--portable-self-test':
             from app.portable_runtime import self_test
             self_test(sys.argv[2])
-        elif len(sys.argv)>1 and sys.argv[1]=='--legacy':
-            from app.main import main
-            main()
+        elif len(sys.argv)>1 and sys.argv[1]=='--verify-general-server':
+            from app.release_verify import general_server
+            general_server(sys.argv[2])
         elif len(sys.argv) > 1 and sys.argv[1] == "--verify-pathway-excel":
             import json
             from pathlib import Path
@@ -235,7 +235,7 @@ if __name__ == "__main__":
             show_dialog=not any(
                 flag in sys.argv for flag in
                 ("--verify-package", "--verify-acetyl", "--verify-batch",
-                 "--verify-graphs", "--verify-workflow", "--verify-pathway-excel", "--portable-self-test", "--verify-portable", "--verify-portable-ui")
+                 "--verify-graphs", "--verify-workflow", "--verify-pathway-excel", "--portable-self-test", "--verify-portable", "--verify-portable-ui", "--verify-general-server")
             ),
         )
         raise SystemExit(1) from exc

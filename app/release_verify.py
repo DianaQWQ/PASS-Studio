@@ -123,10 +123,10 @@ def gui(output):
                 time.sleep(.1)
             no_diagnostics=window.evaluate_js("document.querySelector('.runtime-inspector') === null")
             tools=window.evaluate_js("Array.from(document.querySelectorAll('button')).some(b => b.textContent.includes('更多分析工具'))")
-            passed=valid and version=='v'+APP_VERSION and no_runtime and settings and no_diagnostics and tools
+            passed=valid and version=='v'+APP_VERSION and no_runtime and settings and no_diagnostics and not tools
             report.update(status='passed' if passed else 'failed',react_batch=bool(valid),version=version,
                           runtime_entry_removed=bool(no_runtime),settings_diagnostics_removed=bool(no_diagnostics and settings),
-                          legacy_tools_available=bool(tools),body=window.evaluate_js('document.body.innerText').replace(server.token,'[session]'))
+                          legacy_tools_removed=not bool(tools),body=window.evaluate_js('document.body.innerText').replace(server.token,'[session]'))
         except Exception as error:report.update(status='failed',error=str(error))
         finally:
             Path(output).write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8');window.destroy()
@@ -134,3 +134,32 @@ def gui(output):
     try:webview.start(gui='edgechromium',storage_path=str(data_dir()/'webview'))
     finally:server.shutdown();server.server_close()
     if report['status']!='passed':raise RuntimeError('Portable GUI acceptance failed')
+
+
+def general_server(manifest):
+    """Explicit release acceptance only: frozen runners, synthetic local fixture."""
+    import importlib.util
+    from app.desktop_api import DesktopState, DesktopServer
+    from app import presets, david_email_settings
+    request=json.loads(Path(manifest).read_text(encoding='utf-8'))
+    root=Path(request['output']).resolve()
+    if not request.get('synthetic_only') or not (root/'input-sha256-before.json').is_file():
+        raise RuntimeError('Only explicitly prepared synthetic acceptance directories are supported')
+    state=DesktopState(root/'preferences.json')
+    state.settings={'project':'通用绘图合成验收','results_root':str(root/'results'),'rscript':''}
+    presets.PRESETS_DIR=root/'presets';david_email_settings.load_email=lambda:''
+    original=presets.STAGES['generic_pca']
+    def controlled(context):
+        failure=root/'fail-next-pca.flag'
+        if failure.is_file():failure.unlink();raise RuntimeError('Synthetic one-step failure')
+        while (root/'hold-pca.flag').is_file() and not context.cancel_event.is_set():time.sleep(.05)
+        return original.executor(context)
+    presets.STAGES['generic_pca']=replace(original,executor=controlled)
+    server=DesktopServer(state)
+    old=[name for name in ('app.main','app.graph_ui','app.preset_ui','tkinter','_tkinter') if importlib.util.find_spec(name) is not None]
+    if old: raise RuntimeError('Historical UI unexpectedly bundled: '+', '.join(old))
+    connection={'url':server.url,'output':str(root),'fixtures':request['fixtures'],
+                'version':state.bootstrap()['version'],'scope':'synthetic frozen EXE, React forms and actual Python rendering; no Tk modules; controlled batch failure/cancel',
+                'legacy_modules_absent':True,'clean_windows':'NOT_RUN'}
+    (root/'connection.json').write_text(json.dumps(connection,ensure_ascii=False,indent=2),encoding='utf-8')
+    server.serve_forever()
