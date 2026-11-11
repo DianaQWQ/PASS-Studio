@@ -7,6 +7,30 @@ from pathlib import Path
 import subprocess
 import sys
 
+def r_temp_dir() -> Path:
+    """R for Windows requires a writable temp path without literal spaces.
+
+    Prefer the active private temp directory (using its NTFS short name when
+    available), otherwise use an application-owned directory in LocalAppData.
+    Only the R child receives this override; result destinations never change.
+    """
+    candidates=[Path(os.environ.get('TMPDIR') or os.environ.get('TEMP') or os.environ.get('TMP') or data_dir()/'tmp'),
+                Path(os.environ.get('LOCALAPPDATA') or Path.home()/'AppData/Local')/'ProMS-PASS-Runtime'/'r-temp']
+    from uuid import uuid4
+    for candidate in candidates:
+        try:
+            candidate=candidate.expanduser().resolve();candidate.mkdir(parents=True,exist_ok=True)
+            name=str(candidate)
+            if sys.platform=='win32' and ' ' in name:
+                buffer=ctypes.create_unicode_buffer(32768)
+                if ctypes.windll.kernel32.GetShortPathNameW(name,buffer,len(buffer)):name=buffer.value
+            if ' ' in name:continue
+            selected=Path(name);probe=selected/('.proms-write-'+uuid4().hex)
+            probe.write_bytes(b'');probe.unlink()
+            return selected
+        except OSError:continue
+    raise RuntimeError('R 无法创建可写临时目录；请检查当前用户 LocalAppData 的写入权限。')
+
 def data_dir() -> Path:
     override = os.environ.get('PROMS_PASS_DATA_DIR')
     if override:
@@ -39,6 +63,9 @@ def configure() -> None:
         PYTHONNET_RUNTIME='coreclr',WEBVIEW2_BROWSER_EXECUTABLE_FOLDER=str(root/'runtime/WebView2'),
         WEBVIEW2_USER_DATA_FOLDER=str(writable/'webview'),
         WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--disable-background-networking --disable-component-update --no-first-run --disable-sync')
+    if sys.platform=='win32':
+        os.environ.pop('R_TempDir',None)
+        os.environ['TMPDIR']=str(r_temp_dir())
     # Microsoft requires read/execute ACLs for fixed runtimes >=120 on Windows 10.
     # These grants apply only to this unpacked runtime; no administrator rights or system install.
     if sys.platform=='win32':

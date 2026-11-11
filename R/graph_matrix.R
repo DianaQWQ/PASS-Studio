@@ -250,22 +250,7 @@ gm_heatmap <- function(source, settings, kind) {
     source_value = source_values[cbind(table$row, table$column)],
     plot_value = values[cbind(table$row, table$column)],
     check.names = FALSE)
-  heat <- pheatmap::pheatmap(
-    display,
-    main = settings$title,
-    fontsize = 10 * settings$font_size / 11,
-    color = grDevices::colorRampPalette(c("blue", "white", "red"))(100),
-    cluster_rows = row_cluster,
-    cluster_cols = column_cluster,
-    show_rownames = TRUE, show_colnames = TRUE,
-    border_color = NA,
-    cellwidth = if (paper_active()) NA else 14,
-    cellheight = if (kind == "heatmap_six") 24 else 30,
-    fontsize_row = (if (kind == "heatmap_six") 14 else 16) *
-      settings$font_size / 11,
-    fontsize_col = 9 * settings$font_size / 11,
-    angle_col = if (kind == "heatmap_six") 90 else 270,
-    silent = TRUE)
+  heat <- gm_render_heatmap(display, settings, kind, row_cluster, column_cluster)
   gt <- heat$gtable
   if (kind == "heatmap_mean" && ncol(display) > 0L) {
     ord <- if (inherits(heat$tree_col, "hclust")) heat$tree_col$order else seq_len(ncol(display))
@@ -319,4 +304,24 @@ gm_save <- function(result, settings, run_dir) {
       grid::grid.draw(paper_grob(result$gtable))
     }, finally = grDevices::dev.off())
   }
+}
+
+# Shared visual template; selection, scaling, clustering choices stay with the caller.
+gm_render_heatmap <- function(display, settings, kind, row_cluster, column_cluster) {
+  pheatmap::pheatmap(
+    display,
+    main = settings$title,
+    fontsize = 10 * settings$font_size / 11,
+    color = grDevices::colorRampPalette(c("blue", "white", "red"))(100),
+    cluster_rows = row_cluster,
+    cluster_cols = column_cluster,
+    show_rownames = TRUE, show_colnames = TRUE,
+    border_color = NA,
+    cellwidth = if (paper_active() || isTRUE(settings$fit_cells)) NA else 14,
+    cellheight = if (isTRUE(settings$fit_cells) && nrow(display)*24 > settings$height*72*0.7) NA else if (kind == "heatmap_six") 24 else 30,
+    fontsize_row = (if (kind == "heatmap_six") 14 else 16) *
+      settings$font_size / 11,
+    fontsize_col = 9 * settings$font_size / 11,
+    angle_col = if (kind == "heatmap_six") 90 else 270,
+    silent = TRUE)
 }

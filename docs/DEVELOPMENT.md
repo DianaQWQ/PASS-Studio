@@ -12,6 +12,20 @@
 
 ## 版本与本地位置
 
+## 旁侧预览与原绘图样式（v2026.11.11.4）
+
+CustomInlineResults 在新版表单右侧自动展示本模块结果，复用已登记的 PNG/SVG 和 PlotPreview；从 tasks API 按项目、结果目录、scope、custom_module 精确匹配，不用文件夹扫描猜测。开始新运行时清除旧图片，完成后按 task_id 加载；失败/取消显示本次空结果，不把前次成功图当作本次结果。模块切换和刷新可恢复各自最后任务，支持图形切换、缩放及可选图集/文件入口，无需先点开结果页。紧凑窗口将预览放到同页下方，未增加独立窗口。
+
+generic_plot_style 只适配已准备的数据，火山图直接调用原 scripts/run_custom_volcano.R（make_split_volcano → make_protein_volcano），保留 theme_bw、颜色、阈值线、图例、ggrepel 标签及原 P=0 显示下限。PCA、RSD、Pearson 调用原 Python render_*_style；增加可选 group_order 扩展到通用任意分组，原调用默认参数和两组输出不变。热图抽取原 gm_render_heatmap 样式给两个入口共享，通用模式仍不筛选/聚类或重算数据，按原样式横向显示条目；Venn 调用原 draw_external_venn，但继续使用通用精确编号集合。普通散点/柱状图采用原 R 专项图的 theme_classic、尺寸和配色体系。
+
+原 R 绘制器记录保留在 renderer-run-info.tsv，通用 run_info 单独记录实际 style_renderer；输入快照、参数、图形导出、输出登记与取消仍使用原任务机制。单组均值的行 Z-score 因自由度不足明确拒绝，不输出无定义的空白图。tests/test_generic_plot_style.py 对火山图与原 R 运行器逐像素比较，并逐字节比较 volcano_data.csv；原 Python 两组模板的默认调用与通用调用逐像素一致。general_desktop_e2e 在进入结果图集之前，逐图断言右侧图片已自动加载且 task_id 与本次执行一致，并核对刷新、切换和取消清图。
+
+Windows R 的临时目录不能含字面空格。_run_cli 仅为 R 子进程选择可写的无空格临时路径：优先当前私有临时目录的 NTFS 短路径，无法使用时采用 LocalAppData 下 ProMS-PASS-Runtime/r-temp；不改全局 TEMP、PATH、用户配置或结果位置。冻结验收将整个测试 profile 放在中文/空格目录，实际运行九类图以覆盖此问题。此项为运行环境适配，不涉及筛选或统计。
+
+本轮备份在 `.work/backups/inline-preview-reference-style-20261111`。构建、验收与新便携包使用新的独立目录，已有包和原输入不覆盖。当前单元/回归检查见本轮日志；历史版本的测试数量不作为本轮新检查。源码和便携版继续同步至原 `codex/react-general-v2026.11.11.3` 工作分支，main 不变；后续章节的 v2026.11.11.3 为此前版本记录。
+
+本轮最终回归 **182 项通过**，前端构建通过；原 R 火山图 PNG 逐像素、绘图 CSV 逐字节对照及三个原 Python 模板的两组 PNG 对照通过。最终便携候选在 `D:\xukaiqi\output\ProMS-PASS-portable-20261111-v4`；之前 inline-v4/inline-v4-final 是保留的中间构建，不作为交付入口。最终 EXE 的九类表单、旁侧自动显示、刷新/切换恢复、取消清图、批处理续跑补图与 1080 像素布局均通过；仅系统 PATH、中文空格 profile 下的原生 GUI、原 Python/R 全流程及 writexl 两接口读回通过，输入哈希保持不变。确切状态见随包 verification；干净 Windows 和真实在线 DAVID 本轮未执行。
+
 当前源码和便携候选版为 `2026.11.11.3`，本次修改与前端构建在 `D:\xukaiqi\ProMS-PASS` 完成。按用户后续授权构建新的独立便携包，并将源码及 ZIP 一并上传 `codex/react-general-v2026.11.11.3` 分支，不修改 main。下文 `2026.11.11.1` 为此前便携候选版，旧安装位置和发布记录继续留存。
 
 ## 通用绘图（源码 v2026.11.11.3）

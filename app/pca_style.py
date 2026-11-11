@@ -277,6 +277,7 @@ def render_pca_style(
     ellipse_scale: float = 1.5,
     flip_pc1: bool = False,
     font_size: float = 8.0,
+    group_order: tuple[str, ...] | None = None,
 ) -> dict[str, Path]:
     """Read computed PCA scores and create PNG, PDF and SVG without overwriting.
 
@@ -305,15 +306,21 @@ def render_pca_style(
         raise ValueError("PCA 字体大小必须为 4–24 pt 的数字。")
 
     scores, pc1_pct, pc2_pct = _read_scores(source)
-    case_group, control_group = _resolve_groups(
-        scores, case_group, control_group)
+    if group_order is None:
+        case_group, control_group = _resolve_groups(scores, case_group, control_group)
+        display_groups = (case_group, control_group)
+    else:
+        display_groups = tuple(group_order)
+        if not display_groups or len(set(display_groups)) != len(display_groups) or set(display_groups) != {s.group for s in scores}:
+            raise ValueError('PCA 显示分组与得分表不一致。')
     display_pc1_flipped = flip_pc1
     if display_pc1_flipped:
         scores = [_Score(score.sample, score.group, -score.x, score.y)
                   for score in scores]
-    colors = {case_group: BLUE, control_group: RED}
+    palette = (BLUE, RED, '#59A14F', '#B07AA1', '#F28E2B', '#76B7B2', '#EDC949', '#9C755F')
+    colors = {g:palette[i % len(palette)] for i,g in enumerate(display_groups)}
     ellipses = {group: _ellipse([s for s in scores if s.group == group],
-                                ellipse_scale) for group in (case_group, control_group)}
+                                ellipse_scale) for group in display_groups}
     all_xy = [(score.x, score.y) for score in scores]
     for polygon in ellipses.values():
         all_xy.extend(polygon)
@@ -341,12 +348,12 @@ def render_pca_style(
     x_label = "PC1" if pc1_pct is None else f"PC1 ({pc1_pct:.1f}%)"
     y_label = "PC2" if pc2_pct is None else f"PC2 ({pc2_pct:.1f}%)"
 
-    legend_rows = [(case_group, BLUE), (control_group, RED)]
+    legend_rows = [(g, colors[g]) for g in display_groups]
     legend_font = {name: _font(max(1,round(size("legend",font_size)*dpi/72)), name) for name, _ in legend_rows}
     legend_text_width = max(draw.textbbox((0, 0), name, font=legend_font[name])[2]
                             for name, _ in legend_rows)
     legend_w = max(245 * sx, legend_text_width + 105 * sx)
-    legend_h = 100 * sy
+    legend_h = max(100, 50 * len(display_groups)) * sy
     legend = (right - legend_w - 5 * sx, 115 * sy,
               right - 5 * sx, 115 * sy + legend_h)
     labels = _place_labels(scores, pixels, draw, font_px,
@@ -505,7 +512,7 @@ def render_pca_style(
     png_data = io.BytesIO()
     image.save(png_data, format="PNG", dpi=(dpi, dpi), optimize=True)
     from app.pca_vector import finish_svg, pdf_from_svg
-    svg_text=finish_svg("\n".join(svg),dpi,font_size,title,(case_group,control_group))
+    svg_text=finish_svg("\n".join(svg),dpi,font_size,title,display_groups)
     if current(): svg_text=svg_text.replace(f'fill="{BACKGROUND}"','fill="#ffffff"')
     payloads = {"png": png_data.getvalue(), "pdf": pdf_from_svg(svg_text,width_in,height_in,dpi),
                 "svg": svg_text.encode("utf-8")}

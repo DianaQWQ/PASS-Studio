@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv
 import io
 import math
+import numpy as np
 from pathlib import Path
 
 import matplotlib
@@ -31,7 +32,7 @@ CELL_BORDER = "#D0D0D0"
 
 
 def _read_matrix(
-    source: Path, case_group: str, control_group: str
+    source: Path, case_group: str, control_group: str, group_order=None
 ) -> tuple[list[str], list[str], list[list[float]]]:
     """Reconstruct the square table in source sample order, with no sorting."""
     required = {"sample_y", "sample_x", "group_y", "group_x", "pearson_r", "complete_pairs"}
@@ -52,7 +53,7 @@ def _read_matrix(
             group_y = (row["group_y"] or "").strip()
             if not sample_x or not sample_y:
                 raise ValueError(f"Pearson 数据表第 {row_number} 行缺少样本名。")
-            if group_x not in (case_group, control_group) or group_y not in (case_group, control_group):
+            if group_x not in (group_order or (case_group, control_group)) or group_y not in (group_order or (case_group, control_group)):
                 raise ValueError(f"Pearson 数据表第 {row_number} 行分组无效。")
             for sample, group in ((sample_x, group_x), (sample_y, group_y)):
                 previous = groups.setdefault(sample, group)
@@ -79,7 +80,7 @@ def _read_matrix(
         raise ValueError("Pearson 数据表的行列样本不一致或为空。")
     if len(cells) != len(x_order) ** 2:
         raise ValueError("Pearson 数据表缺少样本配对，无法组成完整矩阵。")
-    if case_group not in groups.values() or control_group not in groups.values():
+    if any(g not in groups.values() for g in (group_order or (case_group, control_group))):
         raise ValueError("Pearson 实验组和对照组都至少需要一个样本。")
     # The original script uses the same order for rows and columns.
     samples = x_order
@@ -115,6 +116,7 @@ def render_pearson_style(
     control_group: str = "Con",
     output_stem: str = "graph",
     font_size: float = 8.0,
+    group_order: tuple[str, ...] | None = None,
 ) -> dict[str, Path]:
     """Save PNG, PDF and SVG versions of the reference Pearson heatmap.
 
@@ -140,11 +142,15 @@ def render_pearson_style(
             or not math.isfinite(font_size) or not 4 <= font_size <= 24):
         raise ValueError("Pearson 字体大小必须为 4–24 pt 的数字。")
 
-    samples, groups, matrix = _read_matrix(source, case_group, control_group)
+    if group_order is not None and (not group_order or len(set(group_order))!=len(group_order)):
+        raise ValueError('Pearson 显示分组无效。')
+    display_groups=group_order or (case_group, control_group)
+    samples, groups, matrix = _read_matrix(source, case_group, control_group, group_order)
     number = len(samples)
     values = [value for row in matrix for value in row]
     minimum, maximum = min(values), max(values)
-    color_by_group = {case_group: CASE_COLOR, control_group: CONTROL_COLOR}
+    palette=(CASE_COLOR, CONTROL_COLOR, '#59A14F', '#B07AA1', '#F28E2B')
+    color_by_group = {g:palette[i % len(palette)] for i,g in enumerate(display_groups)}
 
     # All positions mirror the grid::npc coordinates of the source R figure.
     mat_left, mat_bottom, mat_size = 0.35, 0.23, 0.49
@@ -154,7 +160,7 @@ def render_pearson_style(
     fontsize = size("tick", min(8.0, max(4.0, 8.0 * 6 / number)) * font_scale)
     number_fontsize = size("label", min(8.0, max(3.0, 8.0 * 6 / number)) * font_scale)
     legend_fontsize = (min(8.0, 8.0 * 6 /
-                           max(6, len(case_group), len(control_group))) * font_scale)
+                           max(6, *map(len,display_groups))) * font_scale)
     legend_fontsize = size("legend", legend_fontsize)
     text_color = "#222222"
     with rc_context({
@@ -210,9 +216,10 @@ def render_pearson_style(
                             ha="left", va="center", fontsize=fontsize, color=text_color)
 
             legend_y = 0.90 if not title else 0.86
-            figure.text(0.56, legend_y, "Group", ha="left", va="center",
+            figure.text(0.56 if len(display_groups)==2 else 0.35, legend_y, "Group", ha="left", va="center",
                         fontsize=legend_fontsize, fontweight="bold", color=text_color)
-            for x, group in ((0.70, case_group), (0.86, control_group)):
+            positions=(0.70,0.86) if len(display_groups)==2 else np.linspace(.53,.90,len(display_groups))
+            for x, group in zip(positions,display_groups):
                 rectangle(x - 0.009, legend_y - 0.012, 0.018, 0.024,
                           color_by_group[group])
                 figure.text(x + 0.014, legend_y, group, ha="left", va="center",

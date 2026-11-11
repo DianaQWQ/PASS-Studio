@@ -83,7 +83,7 @@ class GeneralPlotTests(unittest.TestCase):
             if g.key=='generic_venn':inputs={'external_file':self.f['a'],'external_file_2':self.f['b']};s.update(column_a='ID',column_b='ID')
             if g.key in {'generic_scatter','generic_bar'}:inputs={'external_file':self.f['xy']};s.update(x_column='X' if g.key=='generic_scatter' else 'Category',y_column='Y')
             with scoped_run_root(self.root/'results'): result=run(g.key,inputs,s)
-            self.assertTrue(all(p.is_file() for p in result.files.values()))
+            self.assertTrue(all(p.is_file() for p in result.files.values()), (g.key,result.files))
             for ext in ('png','pdf','svg'): self.assertGreater((result.run_dir/('plot.'+ext)).stat().st_size,100)
             self.assertEqual(result.metrics['dataset'],'general')
             from app.result_figures import describe_metrics

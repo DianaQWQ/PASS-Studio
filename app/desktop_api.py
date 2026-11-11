@@ -259,6 +259,7 @@ class DesktopState:
             if task['has_custom_config']:
                 try:
                     custom=json.loads((native_path(task['folder'])/'custom-config.json').read_text(encoding='utf-8'))
+                    task['custom_module']=custom.get('module','')
                     task['custom_scope']='general' if custom.get('module','').startswith('generic_') else 'omics'
                 except (OSError,ValueError,TypeError): task['custom_scope']='omics'
         return tasks

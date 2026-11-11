@@ -292,6 +292,7 @@ class BatchWorkspace:
                                   'rows':[{'index':i+1,'label':row.label or f'第 {i+1} 行','status':'queued','stage':'','error':'','steps':[]} for i,row in enumerate(items)],'run_dir':'','summary':''}}
             job = state.job
             if custom_config:
+                job['custom_module']=custom_config['module']
                 job['custom_scope']='general' if custom_config['module'].startswith('generic_') else 'omics'
             def progress(event):
                 with state.lock:

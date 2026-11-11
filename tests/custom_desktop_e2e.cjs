@@ -114,10 +114,10 @@ async function run(key, prepared = false) {
   await page.getByRole("heading", { name: "结果图集", exact: true }).waitFor();
   await page.getByRole("table", { name: "结果数据", exact: true }).waitFor();
   if (task.figures.length) {
-    await page.locator(".page-results img").first().waitFor();
+    await page.locator(".results-layout img").first().waitFor();
     assert(
       await page
-        .locator(".page-results img")
+        .locator(".results-layout img")
         .first()
         .evaluate((img) => img.complete && img.naturalWidth > 0),
     );

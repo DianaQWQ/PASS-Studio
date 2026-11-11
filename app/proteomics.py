@@ -258,6 +258,11 @@ def _run_cli(
                "--runs-dir", str(RUNS_DIR)]
     from app.paper_style import r_environment
     child_env = r_environment(os.environ)
+    if os.name == 'nt':
+        from app.portable_runtime import r_temp_dir
+        r_temp=str(r_temp_dir())
+        child_env.update(TMPDIR=r_temp,TEMP=r_temp,TMP=r_temp)
+        child_env.pop('R_TempDir',None)
     from app.output_paths import cli_run_dir
     child_env['PROMS_PASS_RUN_DIR']=str(cli_run_dir(script_name,options,expected_stage,dataset))
     for key in ("LC_ALL", "LC_COLLATE", "LC_CTYPE", "LC_MONETARY", "LC_TIME"):

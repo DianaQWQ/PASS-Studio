@@ -1,0 +1,117 @@
+{
+  "version": "2026.11.11.4",
+  "status": "passed_local_checks",
+  "clean_windows": "NOT_RUN",
+  "clean_windows_reason": "No clean Windows VM/Sandbox or external clean host available; restricted PATH is only local isolation.",
+  "unit_tests": {
+    "tests": 182,
+    "errors": 0,
+    "failures": 0
+  },
+  "portable_ui": {
+    "status": "passed",
+    "version": "v2026.11.11.4",
+    "runtime_entry_removed": true,
+    "settings_diagnostics_removed": true,
+    "legacy_tools_removed": true
+  },
+  "general_forms": {
+    "modules": [
+      "generic_pca",
+      "generic_pearson",
+      "generic_rsd",
+      "generic_heatmap",
+      "generic_mean_heatmap",
+      "generic_volcano",
+      "generic_venn",
+      "generic_scatter",
+      "generic_bar"
+    ],
+    "checks": [
+      "Nine modules selected, files/sheets/header/columns mapped, matrices with 4 and 8 samples and 3 groups, checked and rendered through visible React forms; neutral result figures and data viewed",
+      "All nine newly generated figures automatically displayed in the adjacent panel before any result-page click; image task IDs match the current run",
+      "General, omics workflow and specialist drafts remain separate across navigation and refresh; old specialist configuration remains accessible",
+      "Independent batch uses the same general forms; explicit per-graph/per-group copy; injected one-step failure resumed; style replot preserves unchanged RSD",
+      "Active task cancelled through the shared cancellation event (test-only checkpoint delay)",
+      "All input SHA256 hashes unchanged; no legacy request/window and no browser exception; no JSON editor"
+    ],
+    "legacy_modules_absent": true
+  },
+  "bundled_r_ready": true,
+  "writexl_interfaces": {
+    "status": "passed",
+    "r": "4.6.1",
+    "writexl": "2.0.1",
+    "interfaces": [
+      "xl_sheet",
+      "xl_col_spec"
+    ],
+    "test": "actual UTF-8 and numeric write/read round trip"
+  },
+  "reference_style": {
+    "status": "passed",
+    "tests": 3,
+    "r_volcano": "PNG pixel equality and volcano_data.csv byte equality against original run_custom_volcano.R",
+    "python_templates": "PCA/Pearson/RSD two-group template PNG pixel equality",
+    "scope": "Synthetic local reference comparison; numeric preprocessing unchanged"
+  },
+  "synthetic_checks": [
+    "Real R protein/acetyl preprocessing, R volcano/heatmap and Python plotting execute",
+    "Both R preprocessing branches completed",
+    "R volcano and heatmap branches completed",
+    "Python acetyl PCA completed",
+    "Resume completes failed Python PCA",
+    "Resume reuses original successful R output",
+    "Original checkpoint files remain byte-identical",
+    "Replot completes using changed plot parameters",
+    "Replot preserves R analysis while regenerating PCA",
+    "Cancel interrupts a real bundled R child",
+    "Original synthetic input SHA256 unchanged"
+  ],
+  "exe_bytes": 12647117,
+  "exe_sha256": "1f1f5df5b2817ebac4cc4468e21e189ac5eb987eec935af4d3b978ca1c1a8306",
+  "frontend_sha256": {
+    "HEROUI-LICENSE.txt": "bd087c1ebd511adbab74705ec2b31d63d175e8d422f58c1af54754da02b1d329",
+    "index.html": "a1596f3a1b08669e2ff84946a00c71226db8570340a60a71612f23f703f1ff7e",
+    "THIRD-PARTY-NOTICES.txt": "4e56b91ce419f30a3b629303d6e93de02dbaa50af21b4fde77d1bcdfdc6e41df",
+    "assets/index-BfWvpaLy.js": "dd5e22b0603f9066e1ee2bc86248a8e0180ffca486414fb16369e3358488aa91",
+    "assets/index-CrE3Kwqr.css": "10a1628148d5ec457be5d56b7938afd8cd7c7dd27b0e198f2bd5f39c8aa5306f"
+  },
+  "limitations": [
+    "Clean Windows not tested",
+    "Real online DAVID submission not repeated",
+    "Unsigned executable",
+    "Historical project-package migration UI not ported; no legacy UI fallback"
+  ],
+  "zip": {
+    "filename": "ProMS-PASS-2026.11.11.4-win64-portable.zip",
+    "bytes": 654217970,
+    "sha256": "1faaf63294965e9dde4827b77c6a9b7790cee2723da45c3670e8f2b6cb718c88",
+    "storage": "Git LFS"
+  },
+  "runtime_versions": {
+    "python": "3.13.17",
+    "r": "4.6.1",
+    "writexl": "2.0.1",
+    "dotnet": "8.0.34",
+    "webview2": "157.0.4341.46"
+  },
+  "inline_preview": {
+    "status": "passed",
+    "modules": 9,
+    "automatic_before_result_click": true,
+    "refresh_switch_cancel": true,
+    "viewport_1080": true
+  },
+  "relocation": {
+    "status": "passed",
+    "method": "Real ZIP extraction; every manifest hash; EXE runtime, native GUI, Python/R analysis, cancel/resume/replot; both executable and profile contain Chinese/spaces",
+    "clean_windows": "NOT_RUN",
+    "elevated": false,
+    "files": 8761,
+    "zip_bytes": 654217970,
+    "zip_sha256": "1faaf63294965e9dde4827b77c6a9b7790cee2723da45c3670e8f2b6cb718c88",
+    "exe_bytes": 12647117,
+    "exe_sha256": "1f1f5df5b2817ebac4cc4468e21e189ac5eb987eec935af4d3b978ca1c1a8306"
+  }
+}

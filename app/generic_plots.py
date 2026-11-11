@@ -27,7 +27,8 @@ LABELS = {'generic_pca':'PCA 主成分图', 'generic_pearson':'Pearson 相关图
 def catalog():
     common = (P('title','图标题',''), P('width_in','宽度（英寸）','7',kind='number',minimum=2,maximum=30),
               P('height_in','高度（英寸）','5',kind='number',minimum=2,maximum=30),
-              P('dpi','PNG 分辨率','200',kind='integer',minimum=72,maximum=600))
+              P('dpi','PNG 分辨率','200',kind='integer',minimum=72,maximum=600),
+              P('font_size','字体大小（pt）','11',kind='number',minimum=4,maximum=24))
     table = (P('input_sheet','工作表',''),P('header_row','表头行','1',kind='integer',minimum=1,maximum=100),
              P('id_column','编号列',''),P('label_column','标签列',''))
     result=[]
@@ -57,6 +58,10 @@ def catalog():
             params=table+(P('x_column','X 列',''),P('y_column','Y 列',''),)
             description='选择普通表格的坐标和标签列；直接绘制输入数值，不进行检验或汇总。'
             group='表格'
+        if key=='generic_volcano':
+            from app.graphs import _volcano_parameters, VOLCANO_FIELDS
+            params+=tuple(p for p in _volcano_parameters() if p.key in {x[0] for x in VOLCANO_FIELDS}-{'title','dpi','width_in','height_in'})
+        if key=='generic_pca': params+=(P('ellipse_level','椭圆范围（标准差）','0.85',kind='number',minimum=.5,maximum=3),)
         result.append(GraphSpec(key,label,'external_pair' if key=='generic_venn' else 'external',
                                 description,params+common,group))
     return tuple(result)
@@ -183,6 +188,7 @@ def prepare(key, inputs, supplied, cancel_event=None):
             if key=='generic_mean_heatmap':
                 a=np.column_stack([a[:,[i for i,x in enumerate(samples) if x['group'].strip()==g]].mean(axis=1) for g in groups]);names=groups
             if s['row_scale']=='Z-score':
+                if a.shape[1]<2: raise PipelineError('行 Z-score 至少需要两个样本列或两个分组。')
                 sd=a.std(axis=1,ddof=1)
                 if np.any(sd==0): raise PipelineError('存在恒定行，无法做行 Z-score；请关闭标准化或修正输入。')
                 a=(a-a.mean(axis=1)[:,None])/sd[:,None]
@@ -236,80 +242,33 @@ def preview(key, value):
 
 @output_session
 def run(key, inputs, settings, cancel_event=None):
-    from app.paper_style import apply_mpl, attach_export_record
-    import matplotlib
-    matplotlib.use('Agg')
-    import matplotlib.pyplot as plt
-    from matplotlib.patches import Circle
+    from app.paper_style import attach_export_record
+    from app.generic_plot_style import render
     s,data,hashes=prepare(key,inputs,settings,cancel_event)
-    folder=new_run_dir(key,label=LABELS[key]);files={}
-    fig=None
-    try:
-        with plt.rc_context({'font.family':['DejaVu Sans','Microsoft YaHei'],'font.size':9,'svg.fonttype':'none'}):
-            fig,ax=plt.subplots(figsize=(float(s['width_in']),float(s['height_in'])))
-            if key=='generic_pca':
-                points=data['plot'];groups=list(dict.fromkeys(x.get('group','').strip() or 'Samples' for x in data['samples']))
-                for group in groups:
-                    indices=[i for i,x in enumerate(data['samples']) if (x.get('group','').strip() or 'Samples')==group]
-                    ax.scatter(points[indices,0],points[indices,1],label=group,s=28)
-                for i,sample in enumerate(data['samples']): ax.annotate(sample['sample'],points[i],xytext=(4,3),textcoords='offset points',fontsize=8)
-                ax.set(xlabel=f"PC1 ({data['variance'][0]*100:.1f}%)",ylabel=f"PC2 ({data['variance'][1]*100:.1f}%)");ax.legend(frameon=False)
-            elif key in {'generic_pearson','generic_heatmap','generic_mean_heatmap'}:
-                a=data['plot'];correlation=key=='generic_pearson'
-                im=ax.imshow(a,aspect='auto',cmap='RdBu_r' if correlation or s['row_scale']=='Z-score' else 'viridis',**({'vmin':-1,'vmax':1} if correlation else {}))
-                names=[x['sample'] for x in data['samples']] if correlation else data['plot_columns']
-                ax.set_xticks(range(len(names)),names,rotation=55,ha='right')
-                ynames=names if correlation else data['labels']
-                if len(ynames)<=50: ax.set_yticks(range(len(ynames)),ynames)
-                else: ax.set_yticks([]);ax.set_ylabel(f'{len(ynames)} rows (input order)')
-                fig.colorbar(im,ax=ax,label='Pearson r' if correlation else s['row_scale'] if s['row_scale']!='无' else 'Value')
-            elif key=='generic_rsd':
-                ax.boxplot(data['plot'],tick_labels=data['groups'],showfliers=False);ax.set_ylabel('RSD (%)')
-            elif key=='generic_volcano':
-                rows=data['parsed']['data'];up=float(data['thresholds']['up_fc']);down=float(data['thresholds']['down_fc']);p=float(data['thresholds']['p_threshold'])
-                x=np.log2([r['fc'] for r in rows]);y=-np.log10(np.maximum([r['p_value'] for r in rows],np.finfo(float).tiny))
-                colors=['#bb4649' if r['fc']>=up and r['p_value']<p else '#3478b6' if r['fc']<=down and r['p_value']<p else '#b9bdc3' for r in rows]
-                ax.scatter(x,y,c=colors,s=14,alpha=.8);ax.axhline(-math.log10(p),ls='--',lw=.7,color='gray')
-                for v in (up,down): ax.axvline(math.log2(v),ls='--',lw=.7,color='gray')
-                ax.set(xlabel='log2(FC), forward direction',ylabel='−log10(P)')
-            elif key=='generic_venn':
-                a,b=data['sets']
-                for center,color in (((.4,.5),'#6b91b5'),((.65,.5),'#c19b71')): ax.add_patch(Circle(center,.25,color=color,alpha=.45))
-                for x,n in ((.3,len(a-b)),(.525,len(a&b)),(.75,len(b-a))): ax.text(x,.5,str(n),ha='center',va='center',fontsize=14)
-                ax.text(.3,.82,s['label_a'],ha='center');ax.text(.75,.82,s['label_b'],ha='center');ax.set(xlim=(0,1.05),ylim=(.12,.95),aspect='equal');ax.axis('off')
-            elif key=='generic_scatter':
-                rows=data['rows'];ax.scatter([r[0] for r in rows],[r[1] for r in rows],s=24,color='#447ba3')
-                for x,y,label in rows:
-                    if label: ax.annotate(label,(x,y),xytext=(3,3),textcoords='offset points',fontsize=8)
-                ax.set(xlabel=s['x_column'],ylabel=s['y_column'])
-            else:
-                rows=data['rows'];ax.bar(range(len(rows)),[r[1] for r in rows],color='#6892ad');ax.set_xticks(range(len(rows)),[r[0] for r in rows],rotation=55,ha='right');ax.set_ylabel(s['y_column'])
-            ax.set_title(s['title']);apply_mpl(fig);fig.tight_layout()
-            for suffix in ('png','pdf','svg'):
-                checkpoint(cancel_event);target=folder/('plot.'+suffix);fig.savefig(target,dpi=int(s['dpi']),facecolor='white');files['图形 '+suffix.upper()]=target
-        checkpoint(cancel_event)
-        if any(digest(p)!=h for p,h in hashes.items()): raise PipelineError('输入文件在绘图过程中发生变化。')
-        def write_csv(name,headers,rows):
-            target=folder/name
-            with target.open('x',encoding='utf-8-sig',newline='') as stream:
-                writer=csv.writer(stream);writer.writerow(headers);writer.writerows(rows)
-            files[name]=target
-        write_csv('selected-input.csv',data['columns'],data['rows'])
-        if key in {'generic_heatmap','generic_mean_heatmap','generic_pearson'}:
-            names=[x['sample'] for x in data['samples']] if key=='generic_pearson' else data['plot_columns']
-            write_csv('plot-data.csv',['Label',*names],[[label,*row] for label,row in zip(names if key=='generic_pearson' else data['labels'],data['plot'])])
-        if key=='generic_pca': write_csv('pca-scores.csv',['Sample','Group','PC1','PC2'],[[x['sample'],x.get('group',''),*row] for x,row in zip(data['samples'],data['plot'])])
-        if key=='generic_rsd': write_csv('rsd-values.csv',['Group','RSD'],[[g,float(v)] for g,values in zip(data['groups'],data['plot']) for v in values])
-        if key=='generic_volcano': write_csv('input-audit.csv',['Source row','ID','Label','Decision'],[[r['source_row'],r['protein_accession'],r['gene'],r['decision']] for r in data['parsed']['audit']])
-        metadata={'module_key':key,'dataset':'general','status':'complete','summary':data['summary'],'input_sha256':json.dumps(hashes,ensure_ascii=False)}
-        manifest=folder/'run_info.tsv'
-        with manifest.open('x',encoding='utf-8-sig',newline='') as stream:
-            writer=csv.writer(stream,delimiter='\t');writer.writerow(['key','value']);writer.writerows(metadata.items())
-        config=folder/'plot-settings.json';config.write_text(json.dumps({'module':key,'settings':s,'input_sha256':hashes},ensure_ascii=False,indent=2),encoding='utf-8')
-        details=folder/'processing-details.json'
-        details.write_text(json.dumps({k:data[k] for k in ('retained','imputed','omitted','counts') if k in data},ensure_ascii=False,indent=2),encoding='utf-8')
-        files.update({'运行记录':manifest,'绘图参数':config})
-        files['处理明细']=details
-        return attach_export_record(RunResult(folder,metadata,files,data['summary']),s)
-    finally:
-        if fig is not None: plt.close(fig)
+    folder=new_run_dir(key,label=LABELS[key],defer_timing=True);files={}
+    rendered,renderer=render(key,data,s,folder,cancel_event)
+    files.update(rendered)
+    checkpoint(cancel_event)
+    if any(digest(p)!=h for p,h in hashes.items()): raise PipelineError('输入文件在绘图过程中发生变化。')
+    def write_csv(name,headers,rows):
+        target=folder/name
+        with target.open('x',encoding='utf-8-sig',newline='') as stream:
+            writer=csv.writer(stream);writer.writerow(headers);writer.writerows(rows)
+        files[name]=target
+    write_csv('selected-input.csv',data['columns'],data['rows'])
+    if key in {'generic_heatmap','generic_mean_heatmap','generic_pearson'}:
+        names=[x['sample'] for x in data['samples']] if key=='generic_pearson' else data['plot_columns']
+        write_csv('plot-data.csv',['Label',*names],[[label,*row] for label,row in zip(names if key=='generic_pearson' else data['labels'],data['plot'])])
+    if key=='generic_pca': write_csv('pca-scores.csv',['Sample','Group','PC1','PC2'],[[x['sample'],x.get('group',''),*row] for x,row in zip(data['samples'],data['plot'])])
+    if key=='generic_rsd': write_csv('rsd-values.csv',['Group','RSD'],[[g,float(v)] for g,values in zip(data['groups'],data['plot']) for v in values])
+    if key=='generic_volcano': write_csv('input-audit.csv',['Source row','ID','Label','Decision'],[[r['source_row'],r['protein_accession'],r['gene'],r['decision']] for r in data['parsed']['audit']])
+    metadata={'module_key':key,'dataset':'general','status':'complete','summary':data['summary'],'style_renderer':renderer,'input_sha256':json.dumps(hashes,ensure_ascii=False)}
+    manifest=folder/'run_info.tsv'
+    with manifest.open('x',encoding='utf-8-sig',newline='') as stream:
+        writer=csv.writer(stream,delimiter='\t');writer.writerow(['key','value']);writer.writerows(metadata.items())
+    config=folder/'plot-settings.json';config.write_text(json.dumps({'module':key,'settings':s,'input_sha256':hashes},ensure_ascii=False,indent=2),encoding='utf-8')
+    details=folder/'processing-details.json'
+    details.write_text(json.dumps({k:data[k] for k in ('retained','imputed','omitted','counts') if k in data},ensure_ascii=False,indent=2),encoding='utf-8')
+    files.update({'运行记录':manifest,'绘图参数':config})
+    files['处理明细']=details
+    return attach_export_record(RunResult(folder,metadata,files,data['summary']),s)

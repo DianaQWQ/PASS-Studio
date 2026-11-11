@@ -43,6 +43,9 @@ def finalize_general(root):
         shutil.copy2(root/name,verification/name)
     if (root/'gui-check-final.json').is_file():shutil.copy2(root/'gui-check-final.json',verification/'gui-check.json')
     if (root/'legacy-channel-check.json').is_file():shutil.copy2(root/'legacy-channel-check.json',verification/'legacy-channel-check.json')
+    if (root/'style-parity.json').is_file():
+        shutil.copy2(root/'style-parity.json',verification/'style-parity.json')
+        shutil.copy2(root/'style-parity.log',verification/'style-parity.log')
     shutil.copy2(forms/'general-verification.json',verification/'general-forms.json')
     shutil.copy2(root/'frozen R scientific check/verification.json',verification/'synthetic-workflow.json')
     for name in ('runtime-lock.json','python-windows-lock.json','r-packages.lock.csv','requirements-windows.lock'):
@@ -55,6 +58,7 @@ def finalize_general(root):
         'portable_ui':{k:gui[k] for k in ('status','version','runtime_entry_removed','settings_diagnostics_removed','legacy_tools_removed')},
         'general_forms':{'modules':list(general['modules']),'checks':general['checks'],'legacy_modules_absent':True},
         'bundled_r_ready':True,'writexl_interfaces':read(root/'writexl-check.json'),
+        'reference_style':read(root/'style-parity.json') if (root/'style-parity.json').is_file() else 'Not recorded for this older build',
         'synthetic_checks':science['checks'],'exe_bytes':exe.stat().st_size,'exe_sha256':hashlib.sha256(exe.read_bytes()).hexdigest(),
         'frontend_sha256':{str(p.relative_to(source)).replace('\\','/'):hashlib.sha256(p.read_bytes()).hexdigest() for p in source.rglob('*') if p.is_file()},
         'limitations':['Clean Windows not tested','Real online DAVID submission not repeated','Unsigned executable','Historical project-package migration UI not ported; no legacy UI fallback']}

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import type { BatchProgress } from "./batchTypes";
+import CustomInlineResults from "./CustomInlineResults";
 import CustomInputForm, {
   CheckView,
   defaultValue,
@@ -43,12 +44,27 @@ export default function CustomWorkbench({
   const [email, setEmail] = useState("");
   const [online, setOnline] = useState(false);
   const [copyTarget, setCopyTarget] = useState("");
+  const [previewJob, setPreviewJob] = useState("");
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const seq = useRef(0);
   const latestCheck = useRef(0);
+  useEffect(() => {
+    if (
+      progress.job?.id === previewJob &&
+      progress.job.status !== "running" &&
+      progress.job.task_id
+    )
+      setPreviewJob("");
+  }, [
+    previewJob,
+    progress.job?.id,
+    progress.job?.status,
+    progress.job?.task_id,
+  ]);
   const formArea = useRef<HTMLDivElement>(null);
   useEffect(() => {
     formArea.current?.scrollTo({ top: 0 });
+    setPreviewJob("");
   }, [config?.module]);
   useEffect(() => {
     let live = true;
@@ -178,17 +194,24 @@ export default function CustomWorkbench({
           }
           onClick={() =>
             void perform(async () => {
-              await api("custom/run", {
-                scope,
-                workspace,
-                config: {
-                  ...config,
-                  modules: { ...config.modules, [module.key]: value },
-                },
-                email: module.kind === "david" ? email : "",
-                confirm_online: online,
-                selection_signature: check?.david?.selection_signature,
-              });
+              setPreviewJob("starting");
+              try {
+                const started = await api<{ id: string }>("custom/run", {
+                  scope,
+                  workspace,
+                  config: {
+                    ...config,
+                    modules: { ...config.modules, [module.key]: value },
+                  },
+                  email: module.kind === "david" ? email : "",
+                  confirm_online: online,
+                  selection_signature: check?.david?.selection_signature,
+                });
+                setPreviewJob(started.id);
+              } catch (e) {
+                setPreviewJob("failed");
+                throw e;
+              }
             })
           }
         >
@@ -417,6 +440,15 @@ export default function CustomWorkbench({
             </section>
           )}
         </div>
+        <CustomInlineResults
+          key={scope + "|" + module.key}
+          workspace={workspace}
+          scope={scope}
+          module={module.key}
+          progress={progress}
+          expectedJob={previewJob}
+          onResults={onResults}
+        />
       </div>
     </section>
   );

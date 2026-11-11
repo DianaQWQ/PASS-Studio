@@ -88,6 +88,7 @@ export type BatchJob = {
   id: string;
   kind?: string;
   custom_scope?: string;
+  custom_module?: string;
   title: string;
   status: string;
   phase: string;

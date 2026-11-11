@@ -27,9 +27,9 @@ CONTROL_COLOR = "#D6604D"
 
 
 def _read_values(
-    source: Path, case_group: str, control_group: str
+    source: Path, case_group: str, control_group: str, group_order=None
 ) -> dict[str, np.ndarray]:
-    values: dict[str, list[float]] = {case_group: [], control_group: []}
+    values: dict[str, list[float]] = {g:[] for g in (group_order or (case_group, control_group))}
     with source.open("r", encoding="utf-8-sig", newline="") as handle:
         reader = csv.DictReader(handle)
         required = {"feature_id", "gene", "group", "RSD_percent"}
@@ -88,6 +88,7 @@ def render_rsd_style(
     control_group: str = "Con",
     output_stem: str = "graph",
     font_size: float = 10.0,
+    group_order: tuple[str, ...] | None = None,
 ) -> dict[str, Path]:
     """Create PNG, PDF and SVG RSD boxplots without overwriting any file."""
     source = Path(data_csv).expanduser().resolve()
@@ -110,8 +111,11 @@ def render_rsd_style(
         raise ValueError("RSD 字体大小必须为 4–24 pt 的数字。")
     font_scale = font_size / 10.0
 
-    groups = _read_values(source, case_group, control_group)
-    all_values = np.concatenate((groups[case_group], groups[control_group]))
+    if group_order is not None and (not group_order or len(set(group_order))!=len(group_order) or any(not g for g in group_order)):
+        raise ValueError('RSD 显示分组无效。')
+    groups = _read_values(source, case_group, control_group, group_order)
+    display_groups = tuple(groups)
+    all_values = np.concatenate(tuple(groups.values()))
     # The source plot clips the top 2% from the visible panel, while retaining
     # every observation in the sample count and summary statistics.
     ymax = float(np.quantile(all_values, 0.98) * 1.05)
@@ -130,16 +134,14 @@ def render_rsd_style(
         try:
             top = 0.928 if not title else 0.86
             bottom = 0.076
-            axes = [
-                figure.add_axes((0.102, bottom, 0.365, top - bottom)),
-                figure.add_axes((0.602, bottom, 0.365, top - bottom)),
-            ]
+            number=len(display_groups)
+            axes = [figure.add_axes(((0.102*2+i)/number, bottom, 0.365*2/number, top-bottom)) for i in range(number)]
             if title:
                 figure.text(0.5, 0.975, title, ha="center", va="top",
                             fontsize=10 * font_scale, weight="bold", gid="paper-title")
             for ax, group, panel, color in zip(
-                axes, (case_group, control_group), ("A", "B"),
-                (CASE_COLOR, CONTROL_COLOR),
+                axes, display_groups, (chr(65+i) if i<26 else str(i+1) for i in range(number)),
+                ((CASE_COLOR, CONTROL_COLOR, '#59A14F', '#B07AA1', '#F28E2B')[i % 5] for i in range(number)),
             ):
                 values = groups[group]
                 q1, median, q3, whisker_low, whisker_high, outliers = _summary(values)

@@ -86,21 +86,42 @@ async function run(key) {
   const task = (await read("tasks")).find((t) => t.id === done.task_id);
   assert(task?.figures.length > 0);
   assert.equal(task.custom_scope, "general");
+  const inline = view.getByRole("complementary", {
+    name: "绘图结果预览",
+    exact: true,
+  });
+  await inline.locator("img").waitFor();
+  await page.waitForFunction(() =>
+    [
+      ...document.querySelectorAll(
+        ".custom-page-holder .custom-inline-results img",
+      ),
+    ].some((img) => img.complete && img.naturalWidth > 0),
+  );
+  const shown = await inline.locator("img").getAttribute("src");
+  assert(
+    new URL(shown, c.url).searchParams.get("task") === task.id,
+    "Inline preview must show this new task",
+  );
+  assert(!/(蛋白|乙酰|DAVID|富集)/.test(await inline.innerText()));
+  if (key === "generic_pca" || key === "generic_volcano")
+    await page.screenshot({ path: path.join(root, "inline-" + key + ".png") });
   assert(
     task.figures.every(
       (x) => !/(蛋白|乙酰|DAVID|富集)/.test(x.display_title || x.title),
     ),
   );
   await view.getByRole("button", { name: "查看结果", exact: true }).click();
-  await page.locator(".page-results img").first().waitFor();
+  await page.locator(".results-layout img").first().waitFor();
   await page.waitForFunction(() =>
-    [...document.querySelectorAll(".page-results img")].some(
+    [...document.querySelectorAll(".results-layout img")].some(
       (img) => img.complete && img.naturalWidth > 0,
     ),
   );
   await page.getByRole("table", { name: "结果数据", exact: true }).waitFor();
   report.modules[key] = {
     status: "passed",
+    inline_preview: "automatically shown without opening results",
     task: task.id,
     figures: task.figures.length,
     folder: task.folder,
@@ -188,6 +209,7 @@ async function main() {
   }
   report.checks.push(
     "Nine modules selected, files/sheets/header/columns mapped, matrices with 4 and 8 samples and 3 groups, checked and rendered through visible React forms; neutral result figures and data viewed",
+    "All nine newly generated figures automatically displayed in the adjacent panel before any result-page click; image task IDs match the current run",
   );
   await page.screenshot({ path: path.join(root, "general-plotting.png") });
   await page.waitForTimeout(800);
@@ -213,6 +235,34 @@ async function main() {
   );
   await page.reload();
   await view.locator(".custom-form-area h2").waitFor();
+  await page.waitForFunction(() =>
+    [
+      ...document.querySelectorAll(
+        ".custom-page-holder .custom-inline-results img",
+      ),
+    ].some((img) => img.complete && img.naturalWidth > 0),
+  );
+  const restoredImage = await view
+    .locator(".custom-inline-results img")
+    .getAttribute("src");
+  assert.equal(
+    new URL(restoredImage, c.url).searchParams.get("task"),
+    report.modules.generic_bar.task,
+  );
+  await view.getByRole("button", { name: "PCA 主成分图", exact: true }).click();
+  await page.waitForFunction(
+    (task) =>
+      [
+        ...document.querySelectorAll(
+          ".custom-page-holder .custom-inline-results img",
+        ),
+      ].some(
+        (img) =>
+          new URL(img.src).searchParams.get("task") === task && img.complete,
+      ),
+    report.modules.generic_pca.task,
+  );
+  await view.getByRole("button", { name: "柱状图", exact: true }).click();
   assert.deepEqual(
     (await read("custom/catalog", { scope: "general" })).draft,
     generalDraft,
@@ -293,6 +343,12 @@ async function main() {
   await view.getByRole("button", { name: "取消", exact: true }).click();
   const cancelled = await job(started.id);
   assert.equal(cancelled.status, "cancelled", JSON.stringify(cancelled));
+  await page.waitForTimeout(500);
+  assert.equal(
+    await view.locator(".custom-inline-results img").count(),
+    0,
+    "Cancelled job must not display an earlier successful image",
+  );
   fs.unlinkSync(path.join(root, "hold-pca.flag"));
   report.cancelled = cancelled;
   report.checks.push(
@@ -311,6 +367,14 @@ async function main() {
   report.checks.push(
     "All input SHA256 hashes unchanged; no legacy request/window and no browser exception; no JSON editor",
   );
+  await page.setViewportSize({ width: 1080, height: 800 });
+  assert.equal(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth > innerWidth + 2,
+    ),
+    false,
+  );
+  await page.screenshot({ path: path.join(root, "inline-1080.png") });
   report.status = "passed";
   console.log("GENERAL REACT ACCEPTANCE PASSED");
 }

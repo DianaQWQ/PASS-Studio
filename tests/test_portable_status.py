@@ -6,6 +6,14 @@ from app.desktop_api import DesktopState
 from app.version import APP_VERSION
 
 class PortableStatusTests(unittest.TestCase):
+    def test_r_child_temp_has_no_spaces_with_spaced_profile(self):
+        from app.portable_runtime import r_temp_dir
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);private=root/'中文 空格 profile'/'tmp'
+            with patch.dict(os.environ,{'TEMP':str(private),'TMP':str(private),'TMPDIR':str(private),'LOCALAPPDATA':str(root/'LocalAppData')}):
+                selected=r_temp_dir()
+                self.assertNotIn(' ',str(selected));self.assertTrue(selected.is_dir())
+                self.assertEqual(os.environ['TEMP'],str(private))
     def test_current_desktop_has_no_legacy_channel(self):
         with tempfile.TemporaryDirectory() as folder:
             state=DesktopState(Path(folder)/'settings.json')

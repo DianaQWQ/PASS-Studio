@@ -21,7 +21,22 @@ const matrixKeys = new Set([
   "generic_heatmap",
   "generic_mean_heatmap",
 ]);
-const styleKeys = new Set(["title", "width_in", "height_in", "dpi"]);
+const styleKeys = new Set([
+  "title",
+  "width_in",
+  "height_in",
+  "dpi",
+  "font_size",
+  "ellipse_level",
+  "up_color",
+  "down_color",
+  "unchanged_color",
+  "point_size",
+  "point_alpha",
+  "label_top_each",
+  "font_family",
+  "legend_position",
+]);
 
 function TableInput({
   value,
