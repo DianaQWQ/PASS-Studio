@@ -2,13 +2,15 @@
 
 面向蛋白质组和乙酰化组的 Windows 桌面分析与批量出图软件。流程为：MaxQuant 结果整理 → 数据预处理 → 可选 DAVID GO/KEGG 分析 → 图形绘制。处理阶段、数据类型和图形可分别选择、自由组合。
 
-本分支为 **2026.11.11.1 Windows x64 便携候选版**。在 [ZIP 文件页](artifacts/windows/ProMS-PASS-2026.11.11.1-win64-portable.zip) 点击 **Download raw file** 下载便携包，完整解压后双击 `ProMS PASS.exe`。保留同级 `_internal`，不需要安装 Python、R、Node.js、.NET 或 WebView2。默认打开新版 React 界面；左侧“批处理”和 `启动批处理.cmd` 进入新版批处理页，“更多分析工具.cmd”保留原工作台。配置、缓存、用户预设和默认结果位于 `%LOCALAPPDATA%\ProMS PASS Portable`，可在界面选择其他可写结果目录。DAVID 仍需网络和自己的注册信息。
+本分支提供 **2026.11.11.1 Windows x64 便携候选版的源码、构建配置和本机验证摘要**，不分发便携 ZIP。源码启动与前端构建步骤见[开发文档](docs/DEVELOPMENT.md#heroui-桌面界面未发布)。
 
-ZIP 通过 Git LFS 保存，大小为 **657,783,167 字节**；SHA256 为 `c6c8f44580d68fd7d48f204902f154d72fadc4a5a04ac6b1afc5cc5a3f47e6c2`。源码克隆需安装 Git LFS 并运行 `git lfs pull` 才能取得 ZIP 实体；普通使用者直接下载上述单独 ZIP 文件。GitHub 的 **Code → Download ZIP** 是源码压缩包，不作为便携软件的下载入口。校验文件及本机验收摘要位于 [artifacts/windows](artifacts/windows)。
+已在本地构建的便携包使用方式：完整解压 `ProMS-PASS-2026.11.11.1-win64-portable.zip` 后双击 `ProMS PASS.exe`。保留同级 `_internal`，不需要安装 Python、R、Node.js、.NET 或 WebView2。默认打开新版 React 界面；左侧“批处理”和 `启动批处理.cmd` 进入新版批处理页，“更多分析工具.cmd”保留原工作台。配置、缓存、用户预设和默认结果位于 `%LOCALAPPDATA%\ProMS PASS Portable`，可在界面选择其他可写结果目录。DAVID 仍需网络和自己的注册信息。
+
+本地 ZIP 大小为 **657,783,167 字节**；SHA256 为 `c6c8f44580d68fd7d48f204902f154d72fadc4a5a04ac6b1afc5cc5a3f47e6c2`。校验文件及本机验收摘要位于 [artifacts/windows](artifacts/windows)，该目录不含 ZIP 实体。GitHub 的 **Code → Download ZIP** 是源码压缩包。
 
 本地便携版界面更新为 **v2026.11.11.1**：右下角显示软件版本号，便携界面不再显示 R 路径、环境检查或诊断入口，自动使用随包 R；源代码开发模式保留环境配置工具。版本号由同一来源写入界面、EXE 文件属性和 `RELEASE.json`。
 
-随包环境：Python 3.13.17、R 4.6.1、writexl 2.0.1 及 33 个 R 包、pywebview 6.2.1、.NET Desktop 8.0.34、WebView2 Fixed 157.0.4341.46。使用微软官方 .NET Core WebView2 SDK 1.0.4314.35；pywebview 目录选择采用公开 .NET 8 API 适配。确切依赖、源码校验与验证状态见包内 `RELEASE.json`。已在本机隔离环境验证合成分析和实际 GUI；**干净 Windows 环境验收尚未执行**，不能将这些检查等同于干净系统通过。第三方许可及 R 对应源码随包携带；候选包仅保存在本分支，尚未创建新的 GitHub Release。
+随包环境：Python 3.13.17、R 4.6.1、writexl 2.0.1 及 33 个 R 包、pywebview 6.2.1、.NET Desktop 8.0.34、WebView2 Fixed 157.0.4341.46。使用微软官方 .NET Core WebView2 SDK 1.0.4314.35；pywebview 目录选择采用公开 .NET 8 API 适配。确切依赖、源码校验与验证状态见本地包内 `RELEASE.json`。已在本机隔离环境验证合成分析和实际 GUI；**干净 Windows 环境验收尚未执行**，不能将这些检查等同于干净系统通过。第三方许可及 R 对应源码随本地包携带；本分支仅保存源码和验证摘要，尚未创建新的 GitHub Release。
 
 当前源码新增尚未发布的 **HeroUI / React 桌面界面**，通过 pywebview 连接现有 Python/R 运行器。包含工作台、原始结果整理、两组学预处理、通用绘图、独立批处理页、结果图集和设置；支持输入检查、运行状态、取消、结果缩放及 PNG/PDF/SVG 文件打开。`Start-ProMS-PASS.cmd` 在已构建前端时启动新界面，也可直接运行 `Start-HeroUI.cmd`。左侧“批处理”进入同一新版界面中的独立工作区，分为流程与参数、批次数据、运行与结果；`Start-Batch.cmd` 可直接打开此页，两者均需前端构建。原预设、全部批次 CSV 字段、29 个处理/绘图模块、失败续跑与补图接入原批处理引擎，草稿与单任务配置分开保存。单次 DAVID、复杂输入预览及完整项目包迁移仍可从“工作区设置 → 更多分析工具”或 `Start-Legacy.cmd` 打开。此轮尚未替换已发布的便携版。
 

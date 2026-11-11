@@ -12,7 +12,7 @@
 
 ## 版本与本地位置
 
-当前便携候选源码为 `2026.11.11.1`，本次工作目录为 `D:\xukaiqi\ProMS-PASS`，GitHub 分支为 `codex/portable-v2026.11.11.1`。`artifacts/windows/` 保存 Git LFS 便携 ZIP、SHA256 和经过脱敏的本机验收摘要；不保存开发环境、用户偏好、实验输入或历史任务。源码克隆者先安装 Git LFS，再执行 `git lfs pull` 获取 ZIP 实体。用户下载入口及完整解压方式见 README。本次分支上传不修改 main，不创建 Release；下面的固定安装路径和 `v2026.11.09.3` 记录属于此前正式发布版。
+当前便携候选源码为 `2026.11.11.1`，本次工作目录为 `D:\xukaiqi\ProMS-PASS`，GitHub 分支为 `codex/portable-v2026.11.11.1`。`artifacts/windows/` 仅保存本地便携 ZIP 的 SHA256 和经过脱敏的本机验收摘要，不含 ZIP 实体、开发环境、用户偏好、实验输入或历史任务。便携候选包保留在本地，分支只上传源码、构建配置和验证记录；`.gitattributes` 保留未来便携 ZIP 的 Git LFS 规则，当前不需要拉取 LFS 资产。本次分支上传不修改 main，不创建 Release；下面的固定安装路径和 `v2026.11.09.3` 记录属于此前正式发布版。
 
 本版为 `v2026.11.09.3`，目录 `2026-11-09-enrichment-sources`；验证后才切换固定入口。源码基线与工作区逐文件校验见随包 `RELEASE.json`、`verification/source-sha256.json`，未提交改动如实记录。版本以 `current-release.txt` 和验证证据为准。
 
