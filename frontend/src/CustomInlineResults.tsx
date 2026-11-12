@@ -14,6 +14,7 @@ type Task = {
   status: string;
   created_at: string;
   custom_module?: string;
+  custom_variant?: string;
   custom_scope?: string;
   figures: Figure[];
 };
@@ -21,6 +22,7 @@ export default function CustomInlineResults({
   workspace,
   scope,
   module,
+  variant,
   progress,
   expectedJob,
   onResults,
@@ -28,6 +30,7 @@ export default function CustomInlineResults({
   workspace: { project: string; results_root: string };
   scope: string;
   module: string;
+  variant?: string;
   progress: BatchProgress;
   expectedJob: string;
   onResults: (task: string) => void;
@@ -42,6 +45,7 @@ export default function CustomInlineResults({
     job?.kind === "custom" &&
     job.custom_scope === scope &&
     job.custom_module === module &&
+    (!variant || (job.custom_variant || module) === variant) &&
     job.project === workspace.project &&
     job.results_root === workspace.results_root;
   const waiting =
@@ -65,7 +69,12 @@ export default function CustomInlineResults({
       .then((tasks) => {
         if (!live) return;
         const found = tasks
-          .filter((t) => t.custom_module === module && t.custom_scope === scope)
+          .filter(
+            (t) =>
+              t.custom_module === module &&
+              t.custom_scope === scope &&
+              (!variant || (t.custom_variant || t.custom_module) === variant),
+          )
           .sort((a, b) => b.created_at.localeCompare(a.created_at));
         setTask(
           current && job.task_id
@@ -87,6 +96,7 @@ export default function CustomInlineResults({
     workspace.results_root,
     scope,
     module,
+    variant,
     identity,
     expectedJob,
     waiting,

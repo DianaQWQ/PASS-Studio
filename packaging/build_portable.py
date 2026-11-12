@@ -32,7 +32,7 @@ def frontend_licenses(root, package):
     shutil.copy2(root/'frontend/package-lock.json',verification/'frontend-package-lock.json')
     return len(rows)
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--root',required=True);parser.add_argument('--output-root');parser.add_argument('--frontend')
+    parser=argparse.ArgumentParser();parser.add_argument('--root',required=True);parser.add_argument('--output-root');parser.add_argument('--frontend');parser.add_argument('--frontend-info')
     args=parser.parse_args();root=Path(args.root).resolve();output=Path(args.output_root).resolve() if args.output_root else root;package=output/'release'/'ProMS PASS'
     if package.exists():raise SystemExit('Existing release preserved: '+str(package))
     if sys.prefix==sys.base_prefix:raise SystemExit('Use the isolated build-env Python.')
@@ -113,6 +113,11 @@ def main():
             if file.is_file() and '__pycache__' not in file.parts and file.suffix!='.pyc':code[str(file.relative_to(PROJECT)).replace('\\','/')]=sha(file)
     release={'schema_version':1,'version':version,'entry':'ProMS PASS.exe','ui':'React only; Tk and historical window modules excluded','runtime':manifest,'source_sha256':code,
              'validation':{'clean_windows':'NOT_RUN','status':'pending'},'network':'Offline startup and local analysis; DAVID requires network.'}
+    if args.frontend_info:
+        info=json.loads(Path(args.frontend_info).read_text(encoding='utf-8'))
+        actual={str(p.relative_to(frontend)).replace('\\','/'):sha(p) for p in frontend.rglob('*') if p.is_file()}
+        if info.get('assets_sha256')!=actual:raise RuntimeError('Frontend build evidence does not match the packaged assets')
+        release['frontend_build']=info
     (package/'RELEASE.json').write_text(json.dumps(release,ensure_ascii=False,indent=2),encoding='utf-8')
     print('Portable folder built: '+str(package),flush=True)
 if __name__=='__main__':main()

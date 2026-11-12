@@ -85,10 +85,18 @@ export type BatchRowProgress = {
   }[];
 };
 export type BatchJob = {
+  phase_elapsed?: number;
+  cancel_requested?: boolean;
+  network_wait?: { method: string; seconds: number } | null;
+  step_current?: number | null;
+  step_total?: number | null;
+  resources?: { python: Resource; r: Resource; scope: string };
   id: string;
   kind?: string;
   custom_scope?: string;
   custom_module?: string;
+  custom_variant?: string;
+  workflow_module?: string;
   title: string;
   status: string;
   phase: string;
@@ -105,6 +113,12 @@ export type BatchJob = {
     run_dir: string;
     summary: string;
   };
+};
+type Resource = {
+  processes: number;
+  cpu_percent: number | null;
+  rss_bytes: number | null;
+  peak_rss_bytes: number | null;
 };
 export type BatchProgress = {
   job: BatchJob | null;

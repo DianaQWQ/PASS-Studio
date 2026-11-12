@@ -49,6 +49,10 @@ class DesktopState:
             self.settings['rscript'] = ''
         self.lock = threading.RLock()
         self.monitor = RuntimeMonitor()
+        from app.desktop_resources import ResourceSampler
+        self.resources = ResourceSampler()
+        self.phase_started = None
+        self.active_request = None
         self.job = None
         self.cancel_event = threading.Event()
         self.window = None
@@ -84,7 +88,9 @@ class DesktopState:
             if draft is not None: draft = recipe(draft)
         except (ValueError, OSError, PipelineError, KeyError, TypeError) as exc:
             draft, draft_error = None, '分析草稿未能读取，原文件已保留：' + str(exc)
+        workflow_drafts, workflow_error = self.workflow_modules()
         return {'version':APP_VERSION, 'portable':self.portable, 'settings': dict(self.settings), 'runtime': runtime,
+                'workflow_drafts':workflow_drafts,'workflow_draft_error':workflow_error,
                 'draft': draft, 'draft_error': draft_error, 'presets': preset_catalog(),
                 'analysis_defaults': read_settings(CONFIG_DIR / 'analysis-defaults.csv'),
                 'datasets': [asdict(x) for x in dataset_catalog()],
@@ -153,6 +159,55 @@ class DesktopState:
             save_project_draft(self.drafts_path,workspace_key(self.settings),config,recipe,bool(values.get('reset')))
         return {'saved': True}
 
+    def workflow_modules(self):
+        path=self.settings_path.with_name(self.settings_path.stem+'-workflow-modules.json')
+        default={'selected':'protein','modules':{}}
+        try:
+            if path.is_file():
+                raw=path.read_bytes();saved=json.loads(raw.decode('utf-8'))['projects'].get(workspace_key(self.settings),default)
+                migrated=self.validate_workflows(saved)
+                if migrated!=saved:
+                    import hashlib
+                    backup=path.parent/'draft-backups'/(path.name+'.migration-'+hashlib.sha256(raw).hexdigest()[:16]+'.bak')
+                    backup.parent.mkdir(parents=True,exist_ok=True)
+                    if not backup.exists():backup.write_bytes(raw)
+                return migrated,''
+            old=self._drafts().get(workspace_key(self.settings))
+            if old:
+                old=recipe(old)
+                if old['mode']!='graph':
+                    key='maxquant' if old['mode']=='prepare' else old['dataset']
+                    return {'selected':key,'modules':{key:old}},''
+            return default,''
+        except (OSError,ValueError,KeyError,TypeError,PipelineError) as exc:
+            return default,'分析模块草稿无法转换，原文保留：'+str(exc)
+
+    @staticmethod
+    def validate_workflows(value):
+        if not isinstance(value,dict) or set(value)-{'selected','modules','results'} or value.get('selected') not in {'maxquant','protein','acetyl','david_enrichment','site_count'}:
+            raise PipelineError('未知分析模块草稿，原文保留。')
+        if set(value.get('modules',{}))-{'maxquant','protein','acetyl'}:raise PipelineError('未知分析模块设置。')
+        modules={};selected=value['selected']
+        for key,raw in value.get('modules',{}).items():
+            config=recipe(raw)
+            if config['mode']=='graph':raise PipelineError('旧绘图配置须在绘图页迁移；原文保留。')
+            actual='maxquant' if config['mode']=='prepare' else config['dataset']
+            if actual in modules and modules[actual]!=config:raise PipelineError('分析模块草稿存在不同的有效配置，不能自动合并；原文保留。')
+            modules[actual]=config
+            if selected==key and actual!=key:selected=actual
+        result={'selected':selected,'modules':modules}
+        if 'results' in value:
+            from app.desktop_workspace import attempt_records
+            result['results']=attempt_records(value['results'])
+        return result
+
+    def save_workflow_modules(self,values):
+        with self.lock:
+            if any(values.get('workspace',{}).get(k)!=self.settings[k] for k in ('project','results_root')):raise PipelineError('项目已切换，未保存旧草稿。')
+            path=self.settings_path.with_name(self.settings_path.stem+'-workflow-modules.json')
+            save_project_draft(path,workspace_key(self.settings),self.validate_workflows(values['config']),self.validate_workflows,bool(values.get('reset')))
+        return {'saved':True}
+
     def preset(self, values):
         if values.get('action') == 'save': return save_preset(values.get('name', ''), values['config'])
         if values.get('action') == 'load': return load_preset(values.get('name', ''))
@@ -205,7 +260,7 @@ class DesktopState:
         if values.get('dataset') not in {'protein', 'acetyl'}: raise ValueError('数据类型无效。')
         dataset = values['dataset']
         preview = self.input_preview({**values, 'mode': 'preprocess'})
-        if len({x for x in preview['columns']}) != len(preview['columns']): raise ValueError('输入列名重复，请先在原工作台完成映射。')
+        if len({x for x in preview['columns']}) != len(preview['columns']): raise ValueError('标准预处理输入不接受重复样本列名，请修正输入表后重新导入；原文件未修改。')
         allowed = {x['column'] for x in preview['samples']}
         rows = values.get('design_rows', [])
         if not isinstance(rows, list) or len(rows) > 1000: raise ValueError('样本分组格式无效。')
@@ -254,12 +309,22 @@ class DesktopState:
         for task in tasks:
             task['figures'] = figure_catalog(task)
             task['has_config'] = (native_path(task['folder']) / 'analysis-config.json').is_file()
+            if task['has_config']:
+                try:
+                    config=json.loads((native_path(task['folder'])/'analysis-config.json').read_text(encoding='utf-8'))
+                    task['workflow_module']='maxquant' if config.get('mode')=='prepare' else config.get('dataset','protein') if config.get('mode')=='preprocess' else 'historical-graph'
+                    identity=native_path(task['folder'])/'analysis-job.json'
+                    if identity.is_file():task['workflow_job_id']=json.loads(identity.read_text(encoding='utf-8')).get('job_id','')
+                except (ValueError,OSError,TypeError):pass
             task['has_batch_config'] = (native_path(task['folder']) / 'batch-config.json').is_file()
             task['has_custom_config'] = (native_path(task['folder']) / 'custom-config.json').is_file()
             if task['has_custom_config']:
                 try:
                     custom=json.loads((native_path(task['folder'])/'custom-config.json').read_text(encoding='utf-8'))
                     task['custom_module']=custom.get('module','')
+                    task['custom_variant']=custom.get('source_variant',custom.get('module',''))
+                    identity=native_path(task['folder'])/'custom-job.json'
+                    if identity.is_file():task['custom_job_id']=json.loads(identity.read_text(encoding='utf-8')).get('job_id','')
                     task['custom_scope']='general' if custom.get('module','').startswith('generic_') else 'omics'
                 except (OSError,ValueError,TypeError): task['custom_scope']='omics'
         return tasks
@@ -308,8 +373,12 @@ class DesktopState:
         return {'path': str(paths[0]) if paths else ''}
 
     def inspect(self, values):
-        from app.preparation import inspect_preparation
-        return inspect_preparation('maxquant', values.get('source', ''))
+        from app.preparation import inspect_preparation,default_registry
+        info=inspect_preparation('maxquant', values.get('source', ''))
+        allowed={p.key for p in default_registry().source('maxquant').parameters}
+        suggestions=info.get('suggested_options',{})
+        return {**info,'suggested_options':{k:v for k,v in suggestions.items() if k in allowed},
+                'source_metadata':{k:v for k,v in suggestions.items() if k not in allowed}}
 
     def open_legacy(self):
         raise ValueError('新版仅提供 React 界面，旧窗口入口已移除。')
@@ -368,7 +437,7 @@ class DesktopState:
         if payload['mode'] == 'graph' and not payload.get('charts'):
             raise ValueError('请至少选择一种图形。')
         if payload['mode']=='graph' and (Path(payload['source']).is_file() or any(payload['graph_settings'].get(key,{}).get('matrix_source')=='自定义文件' for key in payload['charts'])):
-            raise ValueError('独立文件配置已保留，请在“自定义数据分析”中核对字段后执行。')
+            raise ValueError('独立文件配置已保留，请在“绘图”中核对字段后执行。')
         if payload['mode'] == 'preprocess' or payload['mode'] == 'graph':
             report = self.check(payload)
             if report['errors']:
@@ -381,6 +450,7 @@ class DesktopState:
             self.events.clear()
             label = {'prepare': '原始结果整理', 'preprocess': '数据预处理', 'graph': '绘图'}[payload['mode']]
             self.job = {'id': secrets.token_hex(8), 'kind':'single', 'project':self.settings['project'], 'results_root':self.settings['results_root'], 'title': label, 'status': 'running',
+                        'workflow_module':'maxquant' if payload['mode']=='prepare' else payload['dataset'],
                         'started': datetime.now().astimezone().isoformat(), 'elapsed': 0,
                         'phase': '正在检查输入', 'task_id': None, 'error': ''}
             library = self.library
@@ -394,6 +464,7 @@ class DesktopState:
                     with operation(self.monitor, label, self.cancel_event):
                         with library.execution_scope(project=project, dataset=payload['dataset'], title=label) as execution:
                             write_json(execution.folder / 'analysis-config.json', recipe(payload))
+                            write_json(execution.folder/'analysis-job.json',{'job_id':self.job['id']})
                             result = self._execute(payload)
                     result_status = result.metrics.get('status', 'complete')
                     state = 'cancelled' if self.cancel_event.is_set() else result_status if result_status in {'partial', 'failed', 'cancelled'} else 'complete'
@@ -422,6 +493,20 @@ class DesktopState:
                     self.events.append({'message': event['message'], 'time': datetime.now().strftime('%H:%M:%S')})
                     if self.job and self.job['status'] == 'running':
                         self.job['phase'] = event['message']
+                        self.phase_started = event['time']
+                        self.job['step_current'] = event.get('current')
+                        self.job['step_total'] = event.get('total')
+                if event['kind'] == 'request_start':
+                    self.active_request = {'method':event['method'], 'started':event['started']}
+                elif event['kind'] in {'request_end', 'finish'}:
+                    self.active_request = None
+            if self.job:
+                active = self.job['status'] == 'running'
+                self.job['resources'] = self.resources.sample(self.job['id'], active)
+                if active:
+                    self.job['phase_elapsed'] = max(0, time.monotonic() - (self.phase_started or self._job_started or time.monotonic()))
+                self.job['cancel_requested'] = self.cancel_event.is_set()
+                self.job['network_wait'] = ({'method':self.active_request['method'], 'seconds':max(0,time.monotonic()-self.active_request['started'])} if self.active_request and active else None)
             return {'job': copy.deepcopy(self.job) if self.job else None, 'events': list(self.events)}
 
 
@@ -528,6 +613,7 @@ class DesktopHandler(BaseHTTPRequestHandler):
             elif path == '/api/settings': result = state.save_settings(values)
             elif path == '/api/runtime': result = state.check_runtime(values)
             elif path == '/api/draft': result = state.save_draft(values)
+            elif path == '/api/workflow-draft': result = state.save_workflow_modules(values)
             elif path == '/api/presets': result = state.preset(values)
             elif path == '/api/task-config': result = state.task_config(values)
             elif path == '/api/input-preview': result = state.input_preview(values)

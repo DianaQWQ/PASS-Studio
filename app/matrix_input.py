@@ -120,12 +120,11 @@ def load_matrix(path, rules, kind, cancel_event=None):
     sheet=table['sheet'];names=[c.split(': ',1)[1] for c in table['columns']]
     def fail(message,column='未选择',row=None):
         raise PipelineError(f'{file}；工作表 {sheet}；列 {column}；原始行 {row if row is not None else rules.get("header_row",1)}：{message}')
-    duplicate=[n for i,n in enumerate(names) if n in names[:i]]
-    if duplicate:fail('重复列名：'+'、'.join(duplicate),'、'.join(duplicate))
     def column(name,optional=False):
         if optional and not name:return None
-        if not name or name not in names:fail('缺少或未选择所需列',str(name or '未选择'))
-        return names.index(name)
+        from app.column_bindings import resolve_column
+        try:return resolve_column(names, name)
+        except PipelineError as exc:fail(str(exc),str(name or '未选择'))
     id_index=column(rules.get('id_column'));label_index=column(rules.get('label_column'),True)
     case=str(rules.get('case_group','')).strip();control=str(rules.get('control_group','')).strip()
     if not case or not control or case==control:fail('实验组与对照组名称必须明确、非空且不同')

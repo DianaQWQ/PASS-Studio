@@ -37,12 +37,11 @@ def read_custom_volcano(path,dataset,settings=None,cancel_event=None,*,explicit_
     if len(rows)<header_row:raise PipelineError('指定表头行超过文件行数。')
     headers=[str(v or '').strip() for v in rows[header_row-1]]
     named=[v for v in headers if v]
-    if len(named)!=len(set(named)):raise PipelineError('表头包含重复列名，请先明确列。')
     def column(setting,aliases,required=False,prefix=False):
         chosen=str(settings.get(setting,'')).strip()
         if chosen:
-            if chosen not in headers:raise PipelineError('输入表缺少指定列：'+chosen)
-            return headers.index(chosen)
+            from app.column_bindings import resolve_column
+            return resolve_column(headers, chosen)
         if explicit_columns and setting in {'gene_column','id_column'}: return None
         for alias in aliases:
             found=[i for i,v in enumerate(headers) if _key(v)==alias]

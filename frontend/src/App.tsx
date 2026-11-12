@@ -11,12 +11,10 @@ import {
 import {
   ArrowDownToLine,
   ArrowRight,
-  ArrowUpRight,
   BarChart3,
   Check,
   CheckCheck,
   CheckCircle2,
-  ChevronDown,
   ChevronRight,
   Command,
   Database,
@@ -36,7 +34,6 @@ import {
   Search,
   Settings2,
   ShieldCheck,
-  Square,
   X,
   XCircle,
   ZoomIn,
@@ -44,7 +41,10 @@ import {
 } from "lucide-react";
 import { api, imageUrl, initialPage } from "./api";
 import BatchWorkbench from "./BatchWorkbench";
-import CustomWorkbench from "./CustomWorkbench";
+import SeparatedWorkspace from "./SeparatedWorkspace";
+import PerformancePanel from "./PerformancePanel";
+import { PreviewTabs, WorkspacePanes } from "./WorkspacePanes";
+import ModuleRail from "./ModuleRail";
 import type { BatchJob } from "./batchTypes";
 import PlotPreview from "./PlotPreview";
 import RuntimePanel from "./RuntimePanel";
@@ -80,6 +80,9 @@ type Figure = {
   description?: string;
 };
 type Task = {
+  custom_module?: string;
+  workflow_module?: string;
+  workflow_job_id?: string;
   has_config?: boolean;
   has_batch_config?: boolean;
   has_custom_config?: boolean;
@@ -92,10 +95,19 @@ type Task = {
   created_at: string;
   folder: string;
   figures: Figure[];
-  records: { metrics: Record<string, string> }[];
+  records: {
+    metrics: Record<string, string>;
+    files?: { path: string; label: string }[];
+  }[];
   warnings: string[];
 };
 type Bootstrap = {
+  workflow_drafts: {
+    selected: string;
+    modules: Record<string, WorkflowConfig>;
+    results?: Record<string, Attempt>;
+  };
+  workflow_draft_error?: string;
   version: string;
   portable: boolean;
   settings: { project: string; results_root: string; rscript?: string };
@@ -120,6 +132,7 @@ type Report = {
   warnings: string[];
   metrics: Record<string, unknown>;
 };
+type Attempt = { job_id: string; task_id: string; status: string };
 const labels: Record<string, string> = {
   protein: "蛋白组",
   acetyl: "乙酰化组",
@@ -251,6 +264,7 @@ export default function App() {
   const [error, setError] = useState("");
   const [toast, setToast] = useState("");
   const [busy, setBusy] = useState(false);
+  const [singleExpected, setSingleExpected] = useState("");
   const [mode, setMode] = useState<Mode>("preprocess");
   const [dataset, setDataset] = useState("protein");
   const [source, setSource] = useState("");
@@ -280,7 +294,16 @@ export default function App() {
   const draftRevision = useRef(0);
   const [selectedTask, setSelectedTask] = useState("");
   const [batchRestoreTask, setBatchRestoreTask] = useState("");
+  const [plotTransfer, setPlotTransfer] = useState<{
+    task: string;
+    graph: string;
+  }>();
+  const [activeAnalysis, setActiveAnalysis] = useState("protein");
+  const workflowModules = useRef<Record<string, WorkflowConfig>>({});
+  const workflowResults = useRef<Record<string, Attempt>>({});
+  const [resultRevision, setResultRevision] = useState(0);
   const [customRestoreTask, setCustomRestoreTask] = useState("");
+  const [plotRestoreRevision, setPlotRestoreRevision] = useState(0);
   const [omicsRestoreTask, setOmicsRestoreTask] = useState("");
   const [omicsFiles, setOmicsFiles] = useState(false);
   const omicsRestored = useCallback(() => setOmicsRestoreTask(""), []);
@@ -293,7 +316,6 @@ export default function App() {
   const [zoom, setZoom] = useState(1);
   const [projectDraft, setProjectDraft] = useState("");
   const [rootDraft, setRootDraft] = useState("");
-  const [showLog, setShowLog] = useState(true);
   const [searchOpen, setSearchOpen] = useState(false);
   const searchDialog = useRef<HTMLDialogElement>(null);
   const previousStatus = useRef("");
@@ -316,6 +338,10 @@ export default function App() {
   const applyConfig = useCallback(
     (config: WorkflowConfig, defaults: Record<string, string>) => {
       setMode(config.mode);
+      setActiveAnalysis(
+        config.mode === "prepare" ? "maxquant" : config.dataset,
+      );
+      setOmicsFiles(false);
       setDataset(config.dataset);
       setSource(config.source || "");
       setDesign(config.design || "");
@@ -340,6 +366,8 @@ export default function App() {
     try {
       const b = await api<Bootstrap>("bootstrap");
       setBoot(b);
+      workflowModules.current = b.workflow_drafts?.modules || {};
+      workflowResults.current = b.workflow_drafts?.results || {};
       setAnalysis(b.analysis_defaults);
       setProjectDraft(b.settings.project);
       setRootDraft(b.settings.results_root);
@@ -391,6 +419,30 @@ export default function App() {
       )
         setPage(savedPage as Page);
       if (initialPage === "batch") setPage("batch");
+      const selected = b.workflow_drafts?.selected || "protein";
+      if (workflowModules.current[selected])
+        applyConfig(workflowModules.current[selected], b.analysis_defaults);
+      else if (["maxquant", "protein", "acetyl"].includes(selected))
+        applyConfig(
+          {
+            mode: selected === "maxquant" ? "prepare" : "preprocess",
+            dataset: selected === "acetyl" ? "acetyl" : "protein",
+            source: "",
+            design: "",
+            protein: "",
+            analysis: b.analysis_defaults,
+            charts: ["pca"],
+            graph_settings: {},
+            sample_mapping: [],
+            source_options: {},
+            design_rows: [],
+            design_dirty: false,
+          },
+          b.analysis_defaults,
+        );
+      setActiveAnalysis(selected);
+      setOmicsFiles(["david_enrichment", "site_count"].includes(selected));
+      if (savedPage) setPage(savedPage as Page);
       if (b.draft_error) notify(b.draft_error);
       setError("");
       setDraftReady(true);
@@ -537,13 +589,113 @@ export default function App() {
     setQuery("");
   };
   const startAnalysis = (nextMode: Mode) => {
-    setMode(nextMode);
-    setSource("");
-    setDesignRows([]);
-    setDesignDirty(false);
-    setReport(null);
+    if (nextMode === "graph") {
+      navigate("custom");
+      return;
+    }
+    selectAnalysis(
+      nextMode === "prepare"
+        ? "maxquant"
+        : dataset === "acetyl"
+          ? "acetyl"
+          : "protein",
+    );
     navigate("analysis");
   };
+  useEffect(() => {
+    const j = progress.job;
+    if (
+      j?.kind !== "single" ||
+      !j.workflow_module ||
+      j.project !== boot?.settings.project ||
+      j.results_root !== boot?.settings.results_root
+    )
+      return;
+    const value = { job_id: j.id, task_id: j.task_id || "", status: j.status };
+    if (
+      JSON.stringify(workflowResults.current[j.workflow_module]) !==
+      JSON.stringify(value)
+    ) {
+      workflowResults.current[j.workflow_module] = value;
+      setResultRevision((n) => n + 1);
+    }
+  }, [progress.job?.id, progress.job?.status, progress.job?.task_id, boot]);
+  useEffect(() => {
+    let changed = false;
+    for (const [module, attempt] of Object.entries(workflowResults.current)) {
+      const task = tasks.find((t) => t.workflow_job_id === attempt.job_id);
+      if (
+        task &&
+        task.status !== "running" &&
+        (attempt.status !== task.status || attempt.task_id !== task.id)
+      ) {
+        workflowResults.current[module] = {
+          job_id: attempt.job_id,
+          task_id: task.id,
+          status: task.status,
+        };
+        changed = true;
+      }
+    }
+    if (changed) setResultRevision((n) => n + 1);
+  }, [tasks]);
+  const selectAnalysis = (key: string) => {
+    if (!boot) return;
+    setSingleExpected("");
+    if (!omicsFiles && mode !== "graph")
+      workflowModules.current[activeAnalysis] = workflow;
+    if (!["david_enrichment", "site_count"].includes(key)) {
+      const next = workflowModules.current[key] || {
+        ...workflow,
+        mode: key === "maxquant" ? "prepare" : "preprocess",
+        dataset: key === "acetyl" ? "acetyl" : "protein",
+        source: "",
+        design: "",
+        protein: "",
+        sample_mapping: [],
+        source_options: {},
+        design_rows: [],
+        design_dirty: false,
+      };
+      applyConfig(next as WorkflowConfig, boot.analysis_defaults);
+    }
+    setActiveAnalysis(key);
+    setOmicsFiles(["david_enrichment", "site_count"].includes(key));
+    void api("workflow-draft", {
+      workspace: boot.settings,
+      config: {
+        selected: key,
+        modules: workflowModules.current,
+        results: workflowResults.current,
+      },
+    }).catch((e) => notify(e.message));
+  };
+  useEffect(() => {
+    if (!boot || !draftReady || boot.workflow_draft_error) return;
+    if (!omicsFiles && mode !== "graph")
+      workflowModules.current[activeAnalysis] = workflow;
+    const timer = setTimeout(
+      () =>
+        void api("workflow-draft", {
+          workspace: boot.settings,
+          config: {
+            selected: activeAnalysis,
+            modules: workflowModules.current,
+            results: workflowResults.current,
+          },
+        }).catch((e) => notify(e.message)),
+      500,
+    );
+    return () => clearTimeout(timer);
+  }, [
+    workflow,
+    activeAnalysis,
+    boot,
+    draftReady,
+    omicsFiles,
+    notify,
+    resultRevision,
+  ]);
   const openTask = (task: Task) => {
     setResultFilter("all");
     setSelectedTask(task.id);
@@ -561,6 +713,51 @@ export default function App() {
     }
   };
   const payload = () => workflow;
+  const restoreWorkflow = async (config: WorkflowConfig) => {
+    if (!boot) return;
+    if (config.mode === "graph") {
+      await api("custom/separated-restore-workflow", {
+        page: "plot",
+        workspace: boot.settings,
+        config,
+      });
+      setPlotRestoreRevision((n) => n + 1);
+      navigate("custom");
+    } else applyConfig(config, boot.analysis_defaults);
+  };
+  const handoffPreparation = (id: string) => {
+    if (!boot) return;
+    const task = tasks.find((t) => t.id === id);
+    if (!task) return;
+    const dataset = task.dataset === "acetyl" ? "acetyl" : "protein";
+    const files = task.records.flatMap((r) => r.files || []);
+    const input = files.find((f) =>
+      new RegExp(
+        dataset === "acetyl" ? "ace\\.xlsx$" : "pro\\.xlsx$",
+        "i",
+      ).test(f.path),
+    );
+    if (!input) {
+      notify("未登记可直接预处理的标准输入，请在结果库核对文件。");
+      return;
+    }
+    const design = files.find((f) => /sample[-_]design\.csv$/i.test(f.path));
+    selectAnalysis(dataset);
+    applyConfig(
+      {
+        ...workflow,
+        ...workflowModules.current[dataset],
+        mode: "preprocess",
+        dataset,
+        source: input.path,
+        design: dataset === "protein" ? design?.path || "" : "",
+        protein: "",
+        design_rows: [],
+        design_dirty: false,
+      },
+      boot.analysis_defaults,
+    );
+  };
   const check = () =>
     action(async () => {
       if (mode === "prepare") {
@@ -588,10 +785,34 @@ export default function App() {
     });
   const run = () =>
     action(async () => {
-      await api<Job>("run", payload());
+      setSingleExpected("starting");
+      const module = activeAnalysis;
+      workflowResults.current[module] = {
+        job_id: "starting",
+        task_id: "",
+        status: "running",
+      };
+      setResultRevision((n) => n + 1);
+      try {
+        const j = await api<Job>("run", payload());
+        setSingleExpected(j.id);
+        workflowResults.current[module] = {
+          job_id: j.id,
+          task_id: "",
+          status: "running",
+        };
+      } catch (e) {
+        setSingleExpected("failed");
+        workflowResults.current[module] = {
+          job_id: "failed",
+          task_id: "",
+          status: "failed",
+        };
+        setResultRevision((n) => n + 1);
+        throw e;
+      }
       const p = await api<Progress>("progress");
       setProgress(p);
-      setShowLog(true);
     });
   const filteredTasks = tasks.filter(
     (t) =>
@@ -600,6 +821,26 @@ export default function App() {
         .toLowerCase()
         .includes(query.toLowerCase()),
   );
+  const singleCurrent =
+    progress.job?.kind === "single" &&
+    progress.job.workflow_module === activeAnalysis;
+  const attempt = workflowResults.current[activeAnalysis];
+  const latestSingle = tasks
+    .filter((t) => t.workflow_module === activeAnalysis)
+    .sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+  const singleResult = attempt
+    ? attempt.status === "complete"
+      ? attempt.task_id
+      : ""
+    : singleExpected === "starting" || singleExpected === "failed"
+      ? ""
+      : singleCurrent
+        ? progress.job!.status === "complete"
+          ? progress.job!.task_id || ""
+          : ""
+        : latestSingle?.status === "complete"
+          ? latestSingle.id
+          : "";
   const currentTask =
     filteredTasks.find((t) => t.id === selectedTask) || filteredTasks[0];
   const actualFigureIndex = currentTask?.figures[selectedFigure]
@@ -659,10 +900,10 @@ export default function App() {
           {(
             [
               { key: "overview", name: "工作台", icon: Files },
-              { key: "analysis", name: "组学数据分析", icon: FlaskConical },
-              { key: "custom", name: "自定义数据分析", icon: BarChart3 },
+              { key: "analysis", name: "数据分析", icon: FlaskConical },
+              { key: "custom", name: "绘图", icon: BarChart3 },
               { key: "batch", name: "批处理", icon: ListTodo },
-              { key: "results", name: "结果图集", icon: ImageIcon },
+              { key: "results", name: "结果库", icon: ImageIcon },
             ] as const
           ).map((item) => (
             <Button
@@ -688,7 +929,7 @@ export default function App() {
             onPress={() => navigate("settings")}
           >
             <Settings2 size={15} />
-            <span>工作区设置</span>
+            <span>设置</span>
           </Button>
         </div>
       </aside>
@@ -701,10 +942,10 @@ export default function App() {
               {
                 {
                   overview: "工作台",
-                  analysis: "组学数据分析",
-                  custom: "自定义数据分析",
+                  analysis: "数据分析",
+                  custom: "绘图",
                   batch: "批处理",
-                  results: "结果图集",
+                  results: "结果库",
                   settings: "设置",
                 }[page]
               }
@@ -741,45 +982,64 @@ export default function App() {
             />
           </div>
           <div hidden={page !== "custom"} className="custom-page-holder">
-            <CustomWorkbench
+            <SeparatedWorkspace
+              restoreTask={customRestoreTask}
+              onRestored={customRestored}
+              page="plot"
               key={
-                "custom|" +
+                "plot|" +
                 boot.settings.project +
-                "|" +
-                boot.settings.results_root
+                boot.settings.results_root +
+                plotRestoreRevision
               }
               workspace={boot.settings}
               running={running}
               progress={progress}
-              restoreTask={customRestoreTask}
-              onRestored={customRestored}
+              transfer={plotTransfer}
+              onTransferConsumed={() => setPlotTransfer(undefined)}
+              onTransfer={() => {}}
               onBatch={() => navigate("batch")}
               onResults={(task) => {
                 setSelectedTask(task);
-                setSelectedFigure(0);
                 navigate("results");
               }}
             />
           </div>
           {page === "analysis" && (
-            <div
-              className="batch-toolbar"
-              role="tablist"
-              aria-label="组学分析入口"
-            >
+            <ModuleRail
+              items={[
+                ["maxquant", "MaxQuant 数据整理"],
+                ["protein", "蛋白组预处理"],
+                ["acetyl", "乙酰化组预处理"],
+                ["site_count", "位点数量统计"],
+                ["david_enrichment", "DAVID 富集分析"],
+              ].map(([key, label]) => ({ key, label }))}
+              value={activeAnalysis}
+              onChange={selectAnalysis}
+              className="analysis-module-nav"
+              label="分析模块"
+            />
+          )}
+          {boot.workflow_draft_error && page === "analysis" && (
+            <div role="alert" className="workflow-draft-error">
+              {boot.workflow_draft_error}
               <button
-                role="tab"
-                aria-selected={!omicsFiles}
-                onClick={() => setOmicsFiles(false)}
+                onClick={() =>
+                  void action(async () => {
+                    await api("workflow-draft", {
+                      workspace: boot.settings,
+                      config: {
+                        selected: activeAnalysis,
+                        modules: workflowModules.current,
+                        results: workflowResults.current,
+                      },
+                      reset: true,
+                    });
+                    setBoot({ ...boot, workflow_draft_error: "" });
+                  })
+                }
               >
-                整理与分析流程
-              </button>
-              <button
-                role="tab"
-                aria-selected={omicsFiles}
-                onClick={() => setOmicsFiles(true)}
-              >
-                文件与专项绘图
+                备份旧分析模块草稿并保存当前配置
               </button>
             </div>
           )}
@@ -787,23 +1047,21 @@ export default function App() {
             hidden={page !== "analysis" || !omicsFiles}
             className="omics-files-holder"
           >
-            <CustomWorkbench
-              scope="omics"
-              key={
-                "omics-files|" +
-                boot.settings.project +
-                "|" +
-                boot.settings.results_root
-              }
+            <SeparatedWorkspace
+              restoreTask={omicsRestoreTask}
+              onRestored={omicsRestored}
+              page="analysis"
+              activeModule={omicsFiles ? activeAnalysis : undefined}
               workspace={boot.settings}
               running={running}
               progress={progress}
-              restoreTask={omicsRestoreTask}
-              onRestored={omicsRestored}
+              onTransfer={(task, graph) => {
+                setPlotTransfer({ task, graph });
+                navigate("custom");
+              }}
               onBatch={() => navigate("batch")}
               onResults={(task) => {
                 setSelectedTask(task);
-                setSelectedFigure(0);
                 navigate("results");
               }}
             />
@@ -887,7 +1145,7 @@ export default function App() {
           )}
 
           {page === "analysis" && !omicsFiles && (
-            <>
+            <div className={"analysis-flow mode-" + mode}>
               {boot.draft_error && (
                 <div className="batch-error" role="alert">
                   {boot.draft_error} 自动保存已停止。
@@ -919,8 +1177,8 @@ export default function App() {
                   setBoot((prev) => (prev ? { ...prev, presets } : prev))
                 }
                 onApply={(config) =>
-                  applyConfig(
-                    {
+                  void action(() =>
+                    restoreWorkflow({
                       ...config,
                       source:
                         config.mode === mode && config.dataset === dataset
@@ -928,8 +1186,7 @@ export default function App() {
                           : "",
                       protein: config.dataset === dataset ? protein : "",
                       design_dirty: !!config.design_rows.length,
-                    },
-                    boot.analysis_defaults,
+                    }),
                   )
                 }
               />
@@ -939,7 +1196,7 @@ export default function App() {
                     (key) => graphSettings[key]?.matrix_source === "自定义文件",
                   )) && (
                   <div role="alert" className="batch-error">
-                    此草稿含独立文件输入，原值已保留。请在自定义数据分析中核对字段后执行。
+                    此草稿含独立文件输入，原值已保留。请在绘图页核对字段后执行。
                     <button
                       disabled={running || busy}
                       onClick={() =>
@@ -999,113 +1256,389 @@ export default function App() {
                         })
                       }
                     >
-                      在自定义数据分析中恢复这些设置
+                      在绘图页恢复这些设置
                     </button>
                   </div>
                 )}
-              <div className="mode-tabs">
-                {modes.map((item) => (
-                  <Button
-                    key={item.key}
-                    variant="ghost"
-                    isDisabled={running}
-                    className={mode === item.key ? "active" : ""}
-                    onPress={() => {
-                      setMode(item.key);
-                      setSource("");
-                      setMapping([]);
-                      setDesignRows([]);
-                      setDesignDirty(false);
-                      setInspectNote("");
-                    }}
-                  >
-                    {item.name}
-                  </Button>
-                ))}
-              </div>
-              <div className="analysis-layout">
-                <div className="analysis-form">
-                  <Card className="form-panel">
-                    <Card.Header>
-                      <div className="panel-heading">
-                        <div>
-                          <Card.Title>输入数据</Card.Title>
+              <WorkspacePanes
+                storageKey="analysis-workflow"
+                config={
+                  <div className="analysis-form">
+                    <Card className="form-panel">
+                      <Card.Header>
+                        <div className="panel-heading">
+                          <div>
+                            <Card.Title>输入数据</Card.Title>
+                          </div>
                         </div>
-                      </div>
-                    </Card.Header>
-                    <Card.Content>
-                      <Tabs
-                        className="dataset-tabs"
-                        selectedKey={dataset}
-                        onSelectionChange={(key) => {
-                          setDataset(String(key));
-                          setMapping([]);
-                          setSource("");
-                          setDesignRows([]);
-                          setDesignDirty(false);
-                        }}
-                      >
-                        <Tabs.List aria-label="数据类型">
-                          <Tabs.Tab id="protein">
-                            蛋白组
-                            <Tabs.Indicator />
-                          </Tabs.Tab>
-                          <Tabs.Tab id="acetyl">
-                            乙酰化组
-                            <Tabs.Indicator />
-                          </Tabs.Tab>
-                        </Tabs.List>
-                      </Tabs>
-                      <fieldset disabled={running}>
-                        <PathField
-                          label={
-                            mode === "prepare"
-                              ? "MaxQuant 输出目录"
-                              : mode === "graph"
-                                ? "已有预处理结果目录"
-                                : dataset === "protein"
-                                  ? "蛋白组 Excel"
-                                  : "乙酰化位点 Excel"
-                          }
-                          value={source}
-                          onChange={(v) => {
-                            setSource(v);
+                      </Card.Header>
+                      <Card.Content>
+                        <Tabs
+                          className="dataset-tabs"
+                          selectedKey={dataset}
+                          onSelectionChange={(key) => {
+                            setDataset(String(key));
                             setMapping([]);
-                            setSourceOptions({});
-                            setInspectNote("");
+                            setSource("");
                             setDesignRows([]);
                             setDesignDirty(false);
                           }}
-                          kind={
-                            mode === "prepare" || mode === "graph"
-                              ? "folder"
-                              : "file"
-                          }
-                          notify={notify}
-                        />
-                        {mode === "preprocess" && dataset === "protein" && (
+                        >
+                          <Tabs.List aria-label="数据类型">
+                            <Tabs.Tab id="protein">
+                              蛋白组
+                              <Tabs.Indicator />
+                            </Tabs.Tab>
+                            <Tabs.Tab id="acetyl">
+                              乙酰化组
+                              <Tabs.Indicator />
+                            </Tabs.Tab>
+                          </Tabs.List>
+                        </Tabs>
+                        <fieldset disabled={running}>
                           <PathField
-                            label="样本设计 CSV"
-                            value={design}
-                            onChange={(value) => {
-                              setDesign(value);
+                            label={
+                              mode === "prepare"
+                                ? "MaxQuant 输出目录"
+                                : mode === "graph"
+                                  ? "已有预处理结果目录"
+                                  : dataset === "protein"
+                                    ? "蛋白组 Excel"
+                                    : "乙酰化位点 Excel"
+                            }
+                            value={source}
+                            onChange={(v) => {
+                              setSource(v);
+                              setMapping([]);
+                              setSourceOptions({});
+                              setInspectNote("");
                               setDesignRows([]);
                               setDesignDirty(false);
                             }}
+                            kind={
+                              mode === "prepare" || mode === "graph"
+                                ? "folder"
+                                : "file"
+                            }
                             notify={notify}
-                            hint="使用 column、group 两列定义样本和分组。"
                           />
+                          {mode === "preprocess" && dataset === "protein" && (
+                            <PathField
+                              label="样本设计 CSV"
+                              value={design}
+                              onChange={(value) => {
+                                setDesign(value);
+                                setDesignRows([]);
+                                setDesignDirty(false);
+                              }}
+                              notify={notify}
+                              hint="使用 column、group 两列定义样本和分组。"
+                            />
+                          )}
+                          {mode === "preprocess" && dataset === "acetyl" && (
+                            <PathField
+                              label="对应蛋白组中心化结果"
+                              value={protein}
+                              onChange={setProtein}
+                              notify={notify}
+                              hint="选择 pro_centered.xlsx，样本身份需与乙酰化输入一致。"
+                            />
+                          )}
+                        </fieldset>
+                        {mode === "prepare" && (
+                          <>
+                            <p className="form-note">
+                              支持选择工程根目录、combined 或 txt 目录。
+                            </p>
+                            <details className="source-settings">
+                              <summary>参考文件与整理规则</summary>
+                              {boot.preparation.map((p) =>
+                                p.kind === "file" ? (
+                                  <PathField
+                                    key={p.key}
+                                    label={p.label}
+                                    hint={p.description}
+                                    value={sourceOptions[p.key] ?? p.default}
+                                    onChange={(v) =>
+                                      setSourceOptions((prev) => ({
+                                        ...prev,
+                                        [p.key]: v,
+                                      }))
+                                    }
+                                    notify={notify}
+                                  />
+                                ) : (
+                                  <div className="field" key={p.key}>
+                                    <Label>{p.label}</Label>
+                                    <select
+                                      value={sourceOptions[p.key] ?? p.default}
+                                      onChange={(e) =>
+                                        setSourceOptions((prev) => ({
+                                          ...prev,
+                                          [p.key]: e.target.value,
+                                        }))
+                                      }
+                                    >
+                                      {p.choices.map((c) => (
+                                        <option key={c} value={c}>
+                                          {c === "true"
+                                            ? "是"
+                                            : c === "false"
+                                              ? "否"
+                                              : c}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                ),
+                              )}
+                            </details>
+                            {inspectNote && (
+                              <p className="success-note">
+                                <CheckCircle2 size={14} />
+                                {inspectNote}
+                              </p>
+                            )}
+                            {mapping.length > 0 && (
+                              <div className="sample-table">
+                                <div>
+                                  <span>样本名称</span>
+                                  <span>分组</span>
+                                </div>
+                                {mapping.map((m, i) => (
+                                  <div key={m.experiment}>
+                                    <span title={m.experiment}>
+                                      {m.experiment}
+                                    </span>
+                                    <select
+                                      aria-label={m.experiment + "分组"}
+                                      value={m.group}
+                                      onChange={(e) =>
+                                        setMapping((prev) =>
+                                          prev.map((x, n) =>
+                                            n === i
+                                              ? { ...x, group: e.target.value }
+                                              : x,
+                                          ),
+                                        )
+                                      }
+                                    >
+                                      <option value="case">实验组</option>
+                                      <option value="control">对照组</option>
+                                      <option value="exclude">不使用</option>
+                                    </select>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </>
                         )}
-                        {mode === "preprocess" && dataset === "acetyl" && (
-                          <PathField
-                            label="对应蛋白组中心化结果"
-                            value={protein}
-                            onChange={setProtein}
-                            notify={notify}
-                            hint="选择 pro_centered.xlsx，样本身份需与乙酰化输入一致。"
-                          />
+                      </Card.Content>
+                    </Card>
+                    {mode === "preprocess" && (
+                      <Card className="form-panel">
+                        <Card.Header>
+                          <div className="panel-heading">
+                            <div>
+                              <Card.Title>分析参数</Card.Title>
+                            </div>
+                          </div>
+                        </Card.Header>
+                        <Card.Content>
+                          {dataset === "protein" ? (
+                            <div className="parameter-grid">
+                              {[
+                                ["case_group", "实验组名称"],
+                                ["control_group", "对照组名称"],
+                                ["up_fc", "上调 FC 阈值"],
+                                ["down_fc", "下调 FC 阈值"],
+                                ["p_threshold", "原始 P 值阈值"],
+                                ["min_nonzero_per_group", "每组最少非零样本"],
+                              ].map(([k, l]) => (
+                                <Field
+                                  key={k}
+                                  label={l}
+                                  value={analysis[k] || ""}
+                                  onChange={(v) =>
+                                    setAnalysis((prev) => ({ ...prev, [k]: v }))
+                                  }
+                                />
+                              ))}
+                            </div>
+                          ) : (
+                            <div className="method-note">
+                              <ShieldCheck size={20} />
+                              <div>
+                                <strong>固定参数</strong>
+                                <p>
+                                  两组各 3 个重复，每组至少 2 个有效矫正值。
+                                  <br />
+                                  上调 FC ≥ 1.5，下调 FC ≤ 0.667，原始 P &lt;
+                                  0.05。
+                                </p>
+                              </div>
+                            </div>
+                          )}
+                        </Card.Content>
+                      </Card>
+                    )}
+                    {mode === "graph" && (
+                      <Card className="form-panel">
+                        <Card.Header>
+                          <div className="panel-heading">
+                            <div>
+                              <Card.Title>图形</Card.Title>
+                            </div>
+                          </div>
+                        </Card.Header>
+                        <Card.Content className="graph-editor">
+                          <div className="chart-grid">
+                            {(boot.charts[dataset] || []).map((chart) => (
+                              <div
+                                className={
+                                  "chart-option " +
+                                  (chosen.includes(chart.key)
+                                    ? "chosen "
+                                    : "") +
+                                  (editingChart === chart.key ? "editing" : "")
+                                }
+                                key={chart.key}
+                              >
+                                <button
+                                  className="chart-toggle"
+                                  aria-pressed={chosen.includes(chart.key)}
+                                  onClick={() =>
+                                    setChosen((prev) =>
+                                      prev.includes(chart.key)
+                                        ? prev.filter((x) => x !== chart.key)
+                                        : [...prev, chart.key],
+                                    )
+                                  }
+                                >
+                                  <span className="check-box">
+                                    {chosen.includes(chart.key) && (
+                                      <Check size={12} />
+                                    )}
+                                  </span>
+                                  <span>{chart.label}</span>
+                                </button>
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  isIconOnly
+                                  aria-label={chart.label + "参数"}
+                                  aria-pressed={editingChart === chart.key}
+                                  onPress={() => setEditingChart(chart.key)}
+                                >
+                                  <Settings2 size={14} />
+                                </Button>
+                              </div>
+                            ))}
+                          </div>
+                          {selectedChart && (
+                            <details className="chart-settings" open>
+                              <summary>
+                                <Settings2 size={14} />
+                                {selectedChart.label} · 图形参数
+                              </summary>
+                              <div className="parameter-grid">
+                                {selectedChart.parameters
+                                  .filter(
+                                    (p) =>
+                                      ![
+                                        "matrix_import",
+                                        "matrix_source",
+                                        "input_sheet",
+                                        "header_row",
+                                        "gene_column",
+                                        "id_column",
+                                        "fc_column",
+                                        "p_column",
+                                        "fc_scale",
+                                        "fc_comparison",
+                                        "custom_up_fc",
+                                        "custom_down_fc",
+                                        "custom_p_threshold",
+                                      ].includes(p.key),
+                                  )
+                                  .map((p) =>
+                                    p.choices.length ? (
+                                      <div className="field" key={p.key}>
+                                        <Label>{p.label}</Label>
+                                        <select
+                                          value={
+                                            graphSettings[editingChart]?.[
+                                              p.key
+                                            ] ?? p.default
+                                          }
+                                          onChange={(e) =>
+                                            chartSetting(p.key, e.target.value)
+                                          }
+                                        >
+                                          {p.choices.map((c) => (
+                                            <option key={c}>{c}</option>
+                                          ))}
+                                        </select>
+                                      </div>
+                                    ) : (
+                                      <Field
+                                        key={p.key}
+                                        label={p.label}
+                                        fullWidth={p.key === "title"}
+                                        value={
+                                          graphSettings[editingChart]?.[
+                                            p.key
+                                          ] ?? p.default
+                                        }
+                                        onChange={(v) => chartSetting(p.key, v)}
+                                      />
+                                    ),
+                                  )}
+                              </div>
+                            </details>
+                          )}
+                        </Card.Content>
+                      </Card>
+                    )}
+                    <div className="form-actions">
+                      <Button
+                        variant="secondary"
+                        isDisabled={busy || running || !source || designDirty}
+                        onPress={() => void check()}
+                      >
+                        {busy ? (
+                          <Spinner size="sm" />
+                        ) : (
+                          <ShieldCheck size={16} />
                         )}
-                      </fieldset>
+                        检查输入
+                      </Button>
+                      <Button
+                        className="start-button"
+                        isDisabled={
+                          busy ||
+                          running ||
+                          !source ||
+                          designDirty ||
+                          (mode === "prepare" && !mapping.length)
+                        }
+                        onPress={() => void run()}
+                      >
+                        {running ? <Spinner size="sm" /> : <Play size={15} />}
+                        开始
+                        {mode === "graph"
+                          ? "绘图"
+                          : mode === "prepare"
+                            ? "整理"
+                            : "分析"}
+                      </Button>
+                    </div>
+                  </div>
+                }
+                preview={
+                  <PreviewTabs
+                    inputIdentity={source + "|" + dataset + "|" + design}
+                    input={
                       <InputPreview
                         config={workflow}
                         running={running || busy}
@@ -1121,429 +1654,122 @@ export default function App() {
                           setDesignDirty(false);
                         }}
                       />
-                      {mode === "prepare" && (
-                        <>
-                          <p className="form-note">
-                            支持选择工程根目录、combined 或 txt 目录。
-                          </p>
-                          <details className="source-settings">
-                            <summary>参考文件与整理规则</summary>
-                            {boot.preparation.map((p) =>
-                              p.kind === "file" ? (
-                                <PathField
-                                  key={p.key}
-                                  label={p.label}
-                                  hint={p.description}
-                                  value={sourceOptions[p.key] ?? p.default}
-                                  onChange={(v) =>
-                                    setSourceOptions((prev) => ({
-                                      ...prev,
-                                      [p.key]: v,
-                                    }))
-                                  }
-                                  notify={notify}
-                                />
-                              ) : (
-                                <div className="field" key={p.key}>
-                                  <Label>{p.label}</Label>
-                                  <select
-                                    value={sourceOptions[p.key] ?? p.default}
-                                    onChange={(e) =>
-                                      setSourceOptions((prev) => ({
-                                        ...prev,
-                                        [p.key]: e.target.value,
-                                      }))
-                                    }
-                                  >
-                                    {p.choices.map((c) => (
-                                      <option key={c} value={c}>
-                                        {c === "true"
-                                          ? "是"
-                                          : c === "false"
-                                            ? "否"
-                                            : c}
-                                      </option>
-                                    ))}
-                                  </select>
-                                </div>
-                              ),
-                            )}
-                          </details>
-                          {inspectNote && (
-                            <p className="success-note">
-                              <CheckCircle2 size={14} />
-                              {inspectNote}
-                            </p>
-                          )}
-                          {mapping.length > 0 && (
-                            <div className="sample-table">
-                              <div>
-                                <span>样本名称</span>
-                                <span>分组</span>
-                              </div>
-                              {mapping.map((m, i) => (
-                                <div key={m.experiment}>
-                                  <span title={m.experiment}>
-                                    {m.experiment}
-                                  </span>
-                                  <select
-                                    aria-label={m.experiment + "分组"}
-                                    value={m.group}
-                                    onChange={(e) =>
-                                      setMapping((prev) =>
-                                        prev.map((x, n) =>
-                                          n === i
-                                            ? { ...x, group: e.target.value }
-                                            : x,
-                                        ),
-                                      )
-                                    }
-                                  >
-                                    <option value="case">实验组</option>
-                                    <option value="control">对照组</option>
-                                    <option value="exclude">不使用</option>
-                                  </select>
-                                </div>
-                              ))}
-                            </div>
-                          )}
-                        </>
-                      )}
-                    </Card.Content>
-                  </Card>
-                  {mode === "preprocess" && (
-                    <Card className="form-panel">
-                      <Card.Header>
-                        <div className="panel-heading">
-                          <div>
-                            <Card.Title>分析参数</Card.Title>
-                          </div>
-                        </div>
-                      </Card.Header>
-                      <Card.Content>
-                        {dataset === "protein" ? (
-                          <div className="parameter-grid">
-                            {[
-                              ["case_group", "实验组名称"],
-                              ["control_group", "对照组名称"],
-                              ["up_fc", "上调 FC 阈值"],
-                              ["down_fc", "下调 FC 阈值"],
-                              ["p_threshold", "原始 P 值阈值"],
-                              ["min_nonzero_per_group", "每组最少非零样本"],
-                            ].map(([k, l]) => (
-                              <Field
-                                key={k}
-                                label={l}
-                                value={analysis[k] || ""}
-                                onChange={(v) =>
-                                  setAnalysis((prev) => ({ ...prev, [k]: v }))
-                                }
-                              />
-                            ))}
-                          </div>
-                        ) : (
-                          <div className="method-note">
-                            <ShieldCheck size={20} />
-                            <div>
-                              <strong>固定参数</strong>
-                              <p>
-                                两组各 3 个重复，每组至少 2 个有效矫正值。
-                                <br />
-                                上调 FC ≥ 1.5，下调 FC ≤ 0.667，原始 P &lt;
-                                0.05。
-                              </p>
-                            </div>
-                          </div>
-                        )}
-                      </Card.Content>
-                    </Card>
-                  )}
-                  {mode === "graph" && (
-                    <Card className="form-panel">
-                      <Card.Header>
-                        <div className="panel-heading">
-                          <div>
-                            <Card.Title>图形</Card.Title>
-                          </div>
-                        </div>
-                      </Card.Header>
-                      <Card.Content className="graph-editor">
-                        <div className="chart-grid">
-                          {(boot.charts[dataset] || []).map((chart) => (
-                            <div
-                              className={
-                                "chart-option " +
-                                (chosen.includes(chart.key) ? "chosen " : "") +
-                                (editingChart === chart.key ? "editing" : "")
-                              }
-                              key={chart.key}
-                            >
-                              <button
-                                className="chart-toggle"
-                                aria-pressed={chosen.includes(chart.key)}
-                                onClick={() =>
-                                  setChosen((prev) =>
-                                    prev.includes(chart.key)
-                                      ? prev.filter((x) => x !== chart.key)
-                                      : [...prev, chart.key],
-                                  )
-                                }
-                              >
-                                <span className="check-box">
-                                  {chosen.includes(chart.key) && (
-                                    <Check size={12} />
-                                  )}
-                                </span>
-                                <span>{chart.label}</span>
-                              </button>
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                isIconOnly
-                                aria-label={chart.label + "参数"}
-                                aria-pressed={editingChart === chart.key}
-                                onPress={() => setEditingChart(chart.key)}
-                              >
-                                <Settings2 size={14} />
-                              </Button>
-                            </div>
-                          ))}
-                        </div>
-                        {selectedChart && (
-                          <details className="chart-settings" open>
-                            <summary>
-                              <Settings2 size={14} />
-                              {selectedChart.label} · 图形参数
-                            </summary>
-                            <div className="parameter-grid">
-                              {selectedChart.parameters
-                                .filter(
-                                  (p) =>
-                                    ![
-                                      "matrix_import",
-                                      "matrix_source",
-                                      "input_sheet",
-                                      "header_row",
-                                      "gene_column",
-                                      "id_column",
-                                      "fc_column",
-                                      "p_column",
-                                      "fc_scale",
-                                      "fc_comparison",
-                                      "custom_up_fc",
-                                      "custom_down_fc",
-                                      "custom_p_threshold",
-                                    ].includes(p.key),
-                                )
-                                .map((p) =>
-                                  p.choices.length ? (
-                                    <div className="field" key={p.key}>
-                                      <Label>{p.label}</Label>
-                                      <select
-                                        value={
-                                          graphSettings[editingChart]?.[
-                                            p.key
-                                          ] ?? p.default
-                                        }
-                                        onChange={(e) =>
-                                          chartSetting(p.key, e.target.value)
-                                        }
-                                      >
-                                        {p.choices.map((c) => (
-                                          <option key={c}>{c}</option>
-                                        ))}
-                                      </select>
-                                    </div>
-                                  ) : (
-                                    <Field
-                                      key={p.key}
-                                      label={p.label}
-                                      fullWidth={p.key === "title"}
-                                      value={
-                                        graphSettings[editingChart]?.[p.key] ??
-                                        p.default
-                                      }
-                                      onChange={(v) => chartSetting(p.key, v)}
-                                    />
-                                  ),
-                                )}
-                            </div>
-                          </details>
-                        )}
-                      </Card.Content>
-                    </Card>
-                  )}
-                  {report && (
-                    <Card
-                      className={
-                        "check-report " +
-                        (report.errors.length ? "has-errors" : "")
-                      }
-                    >
-                      <Card.Content>
-                        <h3>
-                          {report.errors.length ? (
-                            <XCircle size={17} />
-                          ) : (
-                            <CheckCheck size={17} />
-                          )}{" "}
-                          {report.errors.length
-                            ? "输入需要调整"
-                            : "输入检查通过"}
-                        </h3>
-                        {report.errors.map((s, i) => (
-                          <p className="error-text" key={i}>
-                            {s}
-                          </p>
-                        ))}
-                        {report.warnings.map((s, i) => (
-                          <p key={i}>{s}</p>
-                        ))}
-                        {Object.entries(report.metrics)
-                          .filter(
-                            ([, v]) =>
-                              typeof v === "string" || typeof v === "number",
-                          )
-                          .slice(0, 7)
-                          .map(([k, v]) => (
-                            <p className="report-metric" key={k}>
-                              <span>{k}</span>
-                              <strong>{String(v)}</strong>
-                            </p>
-                          ))}
-                        <SampleQuality samples={report.metrics.samples} />
-                      </Card.Content>
-                    </Card>
-                  )}
-                  <div className="form-actions">
-                    <Button
-                      variant="secondary"
-                      isDisabled={busy || running || !source || designDirty}
-                      onPress={() => void check()}
-                    >
-                      {busy ? <Spinner size="sm" /> : <ShieldCheck size={16} />}
-                      检查输入
-                    </Button>
-                    <Button
-                      className="start-button"
-                      isDisabled={
-                        busy ||
-                        running ||
-                        !source ||
-                        designDirty ||
-                        (mode === "prepare" && !mapping.length)
-                      }
-                      onPress={() => void run()}
-                    >
-                      {running ? <Spinner size="sm" /> : <Play size={15} />}开始
-                      {mode === "graph"
-                        ? "绘图"
-                        : mode === "prepare"
-                          ? "整理"
-                          : "分析"}
-                    </Button>
-                  </div>
-                </div>
-                <aside className="analysis-aside">
-                  <Card className="run-panel">
-                    <Card.Header>
-                      <div className="panel-heading">
-                        <Card.Title>运行状态</Card.Title>
-                        <span
-                          className={"state-dot " + (running ? "pulsing" : "")}
-                        />
-                      </div>
-                    </Card.Header>
-                    <Card.Content>
-                      <h3>{progress.job ? progress.job.phase : "未运行"}</h3>
-                      {progress.job?.error && (
-                        <p className="error-text">{progress.job.error}</p>
-                      )}
-                      {running && (
-                        <>
-                          <div className="indeterminate">
-                            <span />
-                          </div>
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            onPress={() =>
-                              void action(async () => {
-                                await api("cancel", {});
-                                notify("已请求取消，等待当前步骤结束。");
-                              })
+                    }
+                    check={
+                      <>
+                        {report && (
+                          <Card
+                            className={
+                              "check-report " +
+                              (report.errors.length ? "has-errors" : "")
                             }
                           >
-                            <Square size={12} />
-                            取消任务
-                          </Button>
-                        </>
-                      )}
-                      {progress.job?.task_id && !running && (
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          onPress={() => {
-                            setResultFilter("all");
-                            setSelectedTask(progress.job!.task_id!);
-                            navigate("results");
-                          }}
-                        >
-                          查看本次结果
-                          <ArrowUpRight size={14} />
-                        </Button>
-                      )}
-
-                      {progress.job && (
-                        <div className="run-detail">
-                          <span>任务状态</span>
-                          <strong>
-                            {running
-                              ? "运行中"
-                              : progress.job
-                                ? labels[progress.job.status] ||
-                                  progress.job.status
-                                : "等待开始"}
-                          </strong>
-                        </div>
-                      )}
-                      {progress.job && (
-                        <div className="run-detail">
-                          <span>用时</span>
-                          <strong>{Math.round(progress.job.elapsed)} s</strong>
-                        </div>
-                      )}
-                    </Card.Content>
-                  </Card>
-
-                  <section className="log-panel" aria-label="执行记录">
-                    <Button
-                      variant="ghost"
-                      className="log-toggle"
-                      aria-expanded={showLog}
-                      onPress={() => setShowLog((v) => !v)}
-                    >
-                      执行记录
-                      <ChevronDown size={14} />
-                    </Button>
-                    {showLog && (
-                      <div className="event-log">
-                        {progress.events.length ? (
-                          progress.events.map((e, i) => (
-                            <div key={i}>
-                              <time>{e.time}</time>
-                              <span>{e.message}</span>
-                            </div>
-                          ))
+                            <Card.Content>
+                              <h3>
+                                {report.errors.length ? (
+                                  <XCircle size={17} />
+                                ) : (
+                                  <CheckCheck size={17} />
+                                )}{" "}
+                                {report.errors.length
+                                  ? "输入需要调整"
+                                  : "输入检查通过"}
+                              </h3>
+                              {report.errors.map((s, i) => (
+                                <p className="error-text" key={i}>
+                                  {s}
+                                </p>
+                              ))}
+                              {report.warnings.map((s, i) => (
+                                <p key={i}>{s}</p>
+                              ))}
+                              {Object.entries(report.metrics)
+                                .filter(
+                                  ([, v]) =>
+                                    typeof v === "string" ||
+                                    typeof v === "number",
+                                )
+                                .slice(0, 7)
+                                .map(([k, v]) => (
+                                  <p className="report-metric" key={k}>
+                                    <span>{k}</span>
+                                    <strong>{String(v)}</strong>
+                                  </p>
+                                ))}
+                              <SampleQuality samples={report.metrics.samples} />
+                            </Card.Content>
+                          </Card>
+                        )}
+                      </>
+                    }
+                    checkIdentity={report}
+                    resultIdentity={
+                      singleCurrent
+                        ? progress.job!.id + "|" + progress.job!.status
+                        : singleResult || ""
+                    }
+                    result={
+                      <div className="analysis-result-panel">
+                        {singleCurrent && progress.job?.status === "running" ? (
+                          <p>{progress.job.phase}</p>
+                        ) : singleResult ? (
+                          <>
+                            <ResultData task={singleResult} />
+                            {mode === "prepare" && (
+                              <Button
+                                onPress={() => handoffPreparation(singleResult)}
+                              >
+                                用此结果进行预处理
+                              </Button>
+                            )}
+                            {mode === "preprocess" && (
+                              <div className="handoff-actions">
+                                <Button
+                                  onPress={() => {
+                                    setPlotTransfer({
+                                      task: singleResult,
+                                      graph: "pca",
+                                    });
+                                    navigate("custom");
+                                  }}
+                                >
+                                  用此结果绘制 PCA
+                                </Button>
+                                <Button
+                                  onPress={() => {
+                                    setPlotTransfer({
+                                      task: singleResult,
+                                      graph: "volcano",
+                                    });
+                                    navigate("custom");
+                                  }}
+                                >
+                                  用此结果绘制火山图
+                                </Button>
+                              </div>
+                            )}
+                            <Button
+                              onPress={() => {
+                                setSelectedTask(singleResult);
+                                navigate("results");
+                              }}
+                            >
+                              结果文件与详情
+                            </Button>
+                          </>
                         ) : (
-                          <p>暂无记录</p>
+                          <p>
+                            {singleCurrent
+                              ? progress.job?.error || progress.job?.phase
+                              : "尚无本模块的成功结果。"}
+                          </p>
                         )}
                       </div>
-                    )}
-                  </section>
-                </aside>
-              </div>
-            </>
+                    }
+                  />
+                }
+              />
+            </div>
           )}
 
           {page === "results" && (
@@ -1642,7 +1868,17 @@ export default function App() {
                               onPress={() =>
                                 void action(async () => {
                                   if (currentTask.has_custom_config) {
-                                    if (currentTask.custom_scope === "omics") {
+                                    if (
+                                      [
+                                        "david_enrichment",
+                                        "site_count",
+                                      ].includes(
+                                        currentTask.custom_module || "",
+                                      )
+                                    ) {
+                                      setActiveAnalysis(
+                                        currentTask.custom_module!,
+                                      );
                                       setOmicsRestoreTask(currentTask.id);
                                       setOmicsFiles(true);
                                       navigate("analysis");
@@ -1661,7 +1897,7 @@ export default function App() {
                                     "task-config",
                                     { task: currentTask.id },
                                   );
-                                  applyConfig(config, boot.analysis_defaults);
+                                  await restoreWorkflow(config);
                                   notify(
                                     "已复制任务配置；重新执行会创建新任务。",
                                   );
@@ -1961,6 +2197,7 @@ export default function App() {
           </span>
         </footer>
       </div>
+      <PerformancePanel progress={progress} />
       {toast && (
         <div className="workspace-notice" role="status">
           <span>{toast}</span>

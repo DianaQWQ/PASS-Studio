@@ -54,7 +54,8 @@ def inspect_source(spec):
         names = [_text(v) for v in rows[header-1]] if has_header else []
         columns = [f'{i+1}: '+(names[i] if i<len(names) and names[i] else '未命名列') for i in range(width)]
         start = header if has_header else header-1
-        return dict(source=source,sheets=sheets,sheet=sheet,columns=columns,
+        return dict(source=source,sheets=sheets,sheet=sheet,columns=columns,headers=names,
+                    original_rows=[(i+1,tuple(row)) for i,row in enumerate(rows)],
                     rows=[(i+1,tuple(row)+(None,)*(width-len(row))) for i,row in enumerate(rows) if i>=start],needs_sheet=False)
     except Exception as exc:
         if isinstance(exc,PipelineError): raise
@@ -77,9 +78,15 @@ def preview_list(spec,id_type,species):
     except OSError as exc:raise PipelineError('文件读取失败：'+str(spec.get('path'))+'；'+str(exc)) from exc
     table=inspect_source(spec)
     if table['needs_sheet']:raise PipelineError(table['source']+'：请选择工作表：'+'、'.join(table['sheets']))
-    column=spec.get('column')
+    column=spec.get('column') if spec.get('path') else 0
     if column is None and len(table['columns'])==1:column=0
     if not isinstance(column,int) or not 0<=column<len(table['columns']):raise PipelineError(f'{table["source"]} / {table["sheet"]}：请明确选择提交编号列。')
+    if spec.get('path') and spec.get('column_header') and spec['column_header']!=table['columns'][column]:raise PipelineError('已保存的编号列表头已失效，原选择保留，请重新绑定：'+spec['column_header'])
+    # A display-only mapping from the same selected table. Never infer an ID
+    # column, convert symbols to IDs, or affect the submitted set/statistics.
+    from app.pathway_gene_names import _add_member_name
+    name_columns=[i for i,name in enumerate(table['headers']) if name.casefold()=='gene name']
+    member_mapping={};member_ambiguous=set()
     audit=[];identifiers=[];seen=set();selected=0
     for number,row in table['rows']:
         raw=_text(row[column]);entry=dict(source_file=table['source'],sheet=table['sheet'],column=table['columns'][column],source_row=str(number),raw_id=raw,normalized_id='',submitted_id='',decision='',candidates='',normalization='',detail='')
@@ -92,12 +99,19 @@ def preview_list(spec,id_type,species):
             entry['candidates']=value;entry['submitted_id']=value
             if value.casefold() in seen:entry['decision']='duplicate'
             else:entry['decision']='included';seen.add(value.casefold());identifiers.append(value)
+            if len(name_columns)==1:
+                _add_member_name(member_mapping,member_ambiguous,value,row[name_columns[0]],id_type)
+            elif len(name_columns)>1:
+                # Duplicate headers cannot identify one authoritative name.
+                member_ambiguous.add(value)
         audit.append(entry)
     counts={decision:sum(r['decision']==decision for r in audit) for decision in (*sorted(ISSUES),'duplicate','included')}
     source_hash=hashlib.sha256(Path(spec['path']).read_bytes()).hexdigest() if spec.get('path') else hashlib.sha256(str(spec.get('text','')).encode()).hexdigest()
     if before and before!=source_hash:raise PipelineError('导入期间文件已变化，请重新预览：'+str(spec['path']))
     return dict(source=table['source'],sheet=table['sheet'],column=table['columns'][column],raw_count=len(table['rows']),selected_count=selected,
-                unique_count=len(identifiers),counts=counts,identifiers=identifiers,audit=audit,source_sha256=source_hash)
+                unique_count=len(identifiers),counts=counts,identifiers=identifiers,audit=audit,source_sha256=source_hash,
+                member_name_columns=[table['columns'][i] for i in name_columns],
+                member_name_mapping={key:sorted(names) for key,names in member_mapping.items()},member_name_ambiguous=sorted(member_ambiguous))
 
 def preview_inputs(config,id_type,species):
     from app.david_analysis import _species_choice
@@ -146,7 +160,7 @@ def reusable_rules(config, *, preserve_removed=False):
     """Store import defaults only; retain blocked legacy rules on read for repair."""
     message=removed_input_message(config)
     if message and not preserve_removed:raise PipelineError(message)
-    allowed={'sheet','header_row','has_header','column'}
+    allowed={'sheet','header_row','has_header','column','column_header'}
     result={role:{k:v for k,v in config.get(role,{}).items() if k in allowed} for role in ('foreground','background')}
     background=config.get('background',{})
     if config.get('background_mode')=='source':

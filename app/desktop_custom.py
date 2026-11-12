@@ -24,7 +24,7 @@ def module_catalog(scope='omics'):
                         'description':graph.description,'runner':{'matrix':'app.graph_matrix.run_matrix_graph','volcano':'app.graph_custom_volcano.run_custom_volcano','enrichment':'app.enrichment.run_enrichment_graph','protein+acetyl':'app.graph_joint.run_joint_graph','external_pair':'app.graph_external_venn.run_external_venn','site':'app.graph_site.run_site_volcano'}.get(kind,'app.graph_site.run_site_count' if graph.key=='site_count' else 'app.graph_enzyme.run_enzyme_graph'),
                         'inputs':[{'key':key,'label':INPUT_LABELS.get(key, '独立矩阵文件' if key.endswith('_matrix_file') else key),'kind':'folder' if key.endswith('_dir') else 'file'} for key in fields],
                         'parameters':[parameter(p) for p in graph.parameters]})
-    modules.append({'key':'david_enrichment','label':'DAVID 自定义基因集','kind':'david','group':'富集分析','description':'独立前景和背景；本地预览不联网。执行使用原 DAVID SOAP 接口。','runner':'app.david_analysis.run_david_analysis','inputs':[], 'parameters':[]})
+    modules.append({'key':'david_enrichment','label':'DAVID 富集分析','kind':'david','group':'富集分析','description':'自定义基因集或原分析结果；本地预览不联网。执行使用原 DAVID SOAP 接口。','runner':'app.david_analysis.run_david_analysis','inputs':[], 'parameters':[]})
     if scope == 'omics': return modules
     from app.generic_plots import catalog as generic_catalog
     general = [{'key':g.key,'label':g.label,'kind':'generic','group':g.category,
@@ -43,7 +43,7 @@ def module_value(key):
 
 
 def shape(value, scope='all'):
-    if not isinstance(value,dict) or value.get('schema_version',1)!=1 or set(value)-{'schema_version','module','modules'}: raise PipelineError('自定义草稿版本或结构无效。')
+    if not isinstance(value,dict) or value.get('schema_version',1)!=1 or set(value)-{'schema_version','module','modules','source_variant'}: raise PipelineError('自定义草稿版本或结构无效。')
     available = {m['key'] for m in module_catalog(scope)}
     if value.get('module') not in available: raise PipelineError('自定义模块无效。')
     modules = value.get('modules',{})
@@ -51,7 +51,12 @@ def shape(value, scope='all'):
     bindings({'graph_inputs':modules})
     from app.desktop_batch import private_check
     private_check(value)
-    return {'schema_version':1,'module':value['module'],'modules':copy.deepcopy(modules)}
+    result={'schema_version':1,'module':value['module'],'modules':copy.deepcopy(modules)}
+    if 'source_variant' in value:
+        variant=value['source_variant']
+        if variant not in {value['module']+suffix for suffix in ('',':file',':library',':result')}:raise PipelineError('未知数据来源配置，原值保留。')
+        result['source_variant']=variant
+    return result
 
 
 def table(values):
@@ -66,15 +71,21 @@ def table(values):
         if spec['sheet'] not in sheets:
             return {'source':str(path),'sheets':sheets,'sheet':spec['sheet'],'needs_sheet':True,'columns':[],'rows':[],'row_count':0,'limited':False}
     data = inspect_source(spec)
+    offset=max(0,int(values.get('offset',0)))
     def clean(v):
         if isinstance(v,float) and not math.isfinite(v): return None
         return v if v is None or isinstance(v,(str,int,float,bool)) else str(v)
-    return {**{k:v for k,v in data.items() if k!='rows'},'row_count':len(data['rows']),
-            'rows':[[n, [clean(v) for v in row]] for n,row in data['rows'][:50]],'limited':len(data['rows'])>50}
+    return {**{k:v for k,v in data.items() if k not in {'rows','original_rows'}},'row_count':len(data['rows']),
+            'original_row_count':len(data.get('original_rows',[])),
+            'original_rows':[[n,[clean(v) for v in row]] for n,row in data.get('original_rows',[])[offset:offset+50]],
+            'rows':[[n, [clean(v) for v in row]] for n,row in data['rows'][offset:offset+50]],'limited':len(data['rows'])>50}
 
 
 def check_module(key, value):
     """Read-only previews share the exact importers used when executing."""
+    if key=='david_enrichment' and value.get('settings',{}).get('analysis_mode')=='preprocessed':
+        from app.desktop_separated import david_result_preview
+        return david_result_preview(value)
     if key.startswith('generic_'):
         from app.generic_plots import preview
         return preview(key,value)
@@ -209,19 +220,32 @@ class CustomWorkspace:
         settings=value['settings'].copy()
         if key=='david_enrichment':
             if not values.get('confirm_online'): raise PipelineError('请确认将本次预览的编号提交至 DAVID 在线服务。')
-            if values.get('selection_signature')!=preview['david']['selection_signature']: raise PipelineError('输入文件或实际编号已变化，请重新检查并确认实际提交列表。')
-            from app.david_custom import batch_inputs
-            own=batch_inputs(settings,row);own['expected_selection_signature']=preview['david']['selection_signature']
-            row['gene_set_inputs']=json.dumps(own,ensure_ascii=False)
+            if settings.get('analysis_mode')=='preprocessed':
+                if values.get('selection_signature')!=preview['selection_signature']:raise PipelineError('提交列表已变化，请重新检查。')
+            else:
+                if values.get('selection_signature')!=preview['david']['selection_signature']: raise PipelineError('输入文件或实际编号已变化，请重新检查并确认实际提交列表。')
+                from app.david_custom import batch_inputs
+                own=batch_inputs(settings,row);own['expected_selection_signature']=preview['david']['selection_signature']
+                row['gene_set_inputs']=json.dumps(own,ensure_ascii=False)
         preset=WorkflowPreset(row['label'],(key,),DEFAULT_DESIGN,read_settings(CONFIG_DIR/'analysis-defaults.csv'),read_settings(CONFIG_DIR/'plot-starter.csv'),graph_settings={key:settings} if key!='david_enrichment' else {},david_settings=settings if key=='david_enrichment' else {})
         batch={'schema_version':1,'preset':{'schema_version':PRESET_SCHEMA_VERSION,**asdict(preset)},'items':[row]}
-        task_config={'schema_version':1,'module':key,'modules':{key:copy.deepcopy(value)}}
+        task_config={'schema_version':1,'module':key,'source_variant':str(values.get('variant',key)),'modules':{key:copy.deepcopy(value)}}
         return self.state.batch.start({**values,'config':batch,'custom_config':task_config,'custom_scope':scope})
 
     def dispatch(self,action,values):
+        if action.startswith('separated-'):
+            from app.desktop_separated import dispatch
+            return dispatch(self.state,action.removeprefix('separated-'),values)
         if action=='catalog': return self.catalog(values)
         if action=='draft': return self.save(values)
         if action=='table': return table(values)
+        if action=='source-tables':
+            result=[]
+            for value in values.get('paths',[]):
+                path=Path(value)
+                candidates=[path] if path.is_file() else sorted(path.iterdir()) if path.is_dir() else []
+                result.extend(str(p) for p in candidates if p.is_file() and p.suffix.lower() in {'.xlsx','.csv','.tsv','.txt'})
+            return list(dict.fromkeys(result))[:100]
         if action=='check': return check_module(values['module'],values['value'])
         if action=='run': return self.run(values)
         if action=='task-config':
@@ -230,5 +254,5 @@ class CustomWorkspace:
             config=shape(json.loads(path.read_text(encoding='utf-8')))
             key=config['module']
             if key not in {m['key'] for m in module_catalog(self.scope(values))}: raise PipelineError('该任务属于其他工作区，请在对应入口复制参数。')
-            return {'schema_version':1,'module':key,'modules':{key:config['modules'].get(key,module_value(key))}}
+            return {'schema_version':1,'module':key,'source_variant':config.get('source_variant',''),'modules':{key:config['modules'].get(key,module_value(key))}}
         raise PipelineError('未知自定义分析操作。')

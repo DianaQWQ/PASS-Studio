@@ -1,0 +1,605 @@
+{
+  "version": "2026.11.12.1",
+  "status": "LOCAL_VALIDATED_CANDIDATE",
+  "source_branch": "codex/react-workspace-v2026.11.12.1",
+  "release_tag": "v2026.11.12.1",
+  "scope": "Actual source and frozen EXE React forms; synthetic data only; all DAVID checks use explicit OFFLINE interface fixtures, never real online acceptance.",
+  "unit_tests": {
+    "source": 118,
+    "isolated_build_environment": 118
+  },
+  "modules": [
+    {
+      "module": "maxquant_import",
+      "entry": "数据分析 → MaxQuant 数据整理",
+      "sources": "MaxQuant proteinGroups / Acetyl (K)Sites，分别验证两种类型",
+      "runner": "preparation.run_preparation → maxquant_import.run_maxquant_import",
+      "source_ui": "通过",
+      "frozen_ui": "通过"
+    },
+    {
+      "module": "preprocess",
+      "entry": "数据分析 → 蛋白组预处理",
+      "sources": "标准 pro.xlsx＋样本设计；原可选 GeneID 保留",
+      "runner": "proteomics.run_preprocess",
+      "source_ui": "通过",
+      "frozen_ui": "通过"
+    },
+    {
+      "module": "acetyl",
+      "entry": "数据分析 → 乙酰化组预处理",
+      "sources": "标准 ace.xlsx＋对应 pro_centered.xlsx",
+      "runner": "acetylation.run_acetyl_preprocess",
+      "source_ui": "通过",
+      "frozen_ui": "通过"
+    },
+    {
+      "module": "volcano",
+      "entry": "绘图 → 火山图",
+      "sources": "原结果目录／独立 FC/P 表",
+      "runner": "graph_custom_volcano.run_custom_volcano；proteomics.run_volcano → 原 R",
+      "source_ui": "通过",
+      "frozen_ui": "通过"
+    },
+    {
+      "module": "protein_pca",
+      "entry": "绘图 → PCA",
+      "sources": "两类原结果目录／明确六样本外部矩阵",
+      "runner": "graph_matrix.run_matrix_graph",
+      "source_ui": "通过",
+      "frozen_ui": "通过"
+    },
+    {
+      "module": "protein_pearson",
+      "entry": "绘图 → Pearson",
+      "sources": "两类原结果目录／明确六样本外部矩阵",
+      "runner": "graph_matrix.run_matrix_graph",
+      "source_ui": "通过",
+      "frozen_ui": "通过"
+    },
+    {
+      "module": "protein_rsd",
+      "entry": "绘图 → RSD",
+      "sources": "两类原结果目录／明确六样本外部矩阵",
+      "runner": "graph_matrix.run_matrix_graph",
+      "source_ui": "通过",
+      "frozen_ui": "通过"
+    },
+    {
+      "module": "protein_heatmap_six",
+      "entry": "绘图 → 矩阵热图",
+      "sources": "两类原结果目录／明确六样本外部矩阵",
+      "runner": "graph_matrix.run_matrix_graph",
+      "source_ui": "通过",
+      "frozen_ui": "通过"
+    },
+    {
+      "module": "protein_heatmap_mean",
+      "entry": "绘图 → 分组均值热图",
+      "sources": "两类原结果目录／明确六样本外部矩阵",
+      "runner": "graph_matrix.run_matrix_graph",
+      "source_ui": "通过",
+      "frozen_ui": "通过"
+    },
+    {
+      "module": "acetyl_volcano",
+      "entry": "绘图 → 火山图",
+      "sources": "原结果目录／独立 FC/P 表",
+      "runner": "graph_custom_volcano.run_custom_volcano；acetylation.run_acetyl_volcano → 原 R",
+      "source_ui": "通过",
+      "frozen_ui": "通过"
+    },
+    {
+      "module": "acetyl_pca",
+      "entry": "绘图 → PCA",
+      "sources": "两类原结果目录／明确六样本外部矩阵",
+      "runner": "graph_matrix.run_matrix_graph",
+      "source_ui": "通过",
+      "frozen_ui": "通过"
+    },
+    {
+      "module": "acetyl_pearson",
+      "entry": "绘图 → Pearson",
+      "sources": "两类原结果目录／明确六样本外部矩阵",
+      "runner": "graph_matrix.run_matrix_graph",
+      "source_ui": "通过",
+      "frozen_ui": "通过"
+    },
+    {
+      "module": "acetyl_rsd",
+      "entry": "绘图 → RSD",
+      "sources": "两类原结果目录／明确六样本外部矩阵",
+      "runner": "graph_matrix.run_matrix_graph",
+      "source_ui": "通过",
+      "frozen_ui": "通过"
+    },
+    {
+      "module": "acetyl_heatmap_six",
+      "entry": "绘图 → 矩阵热图",
+      "sources": "两类原结果目录／明确六样本外部矩阵",
+      "runner": "graph_matrix.run_matrix_graph",
+      "source_ui": "通过",
+      "frozen_ui": "通过"
+    },
+    {
+      "module": "acetyl_heatmap_mean",
+      "entry": "绘图 → 分组均值热图",
+      "sources": "两类原结果目录／明确六样本外部矩阵",
+      "runner": "graph_matrix.run_matrix_graph",
+      "source_ui": "通过",
+      "frozen_ui": "通过"
+    },
+    {
+      "module": "go_bubble",
+      "entry": "绘图 → GO 富集气泡图",
+      "sources": "DAVID 输出／外部富集表，原方向及通路选择",
+      "runner": "enrichment.run_enrichment_graph",
+      "source_ui": "通过",
+      "frozen_ui": "通过"
+    },
+    {
+      "module": "kegg_bubble",
+      "entry": "绘图 → KEGG 富集气泡图",
+      "sources": "DAVID 输出／外部富集表，原方向及通路选择",
+      "runner": "enrichment.run_enrichment_graph",
+      "source_ui": "通过",
+      "frozen_ui": "通过"
+    },
+    {
+      "module": "nine_quadrant",
+      "entry": "绘图 → 蛋白 × 乙酰化 · 九象限散点",
+      "sources": "两份结果目录；原固定表／列与编号契约",
+      "runner": "graph_joint.run_joint_graph",
+      "source_ui": "通过",
+      "frozen_ui": "通过"
+    },
+    {
+      "module": "gene_venn",
+      "entry": "绘图 → 蛋白 × 乙酰化 · 基因 Venn",
+      "sources": "两份结果目录；原固定表／列与编号契约",
+      "runner": "graph_joint.run_joint_graph",
+      "source_ui": "通过",
+      "frozen_ui": "通过"
+    },
+    {
+      "module": "composition",
+      "entry": "绘图 → 蛋白 × 乙酰化 · 数据组成柱图",
+      "sources": "两份结果目录；原固定表／列与编号契约",
+      "runner": "graph_joint.run_joint_graph",
+      "source_ui": "通过",
+      "frozen_ui": "通过"
+    },
+    {
+      "module": "de_bar",
+      "entry": "绘图 → 蛋白 × 乙酰化 · 差异上下调柱图",
+      "sources": "两份结果目录；原固定表／列与编号契约",
+      "runner": "graph_joint.run_joint_graph",
+      "source_ui": "通过",
+      "frozen_ui": "通过"
+    },
+    {
+      "module": "de_venn",
+      "entry": "绘图 → 蛋白 × 乙酰化 · 差异基因 Venn",
+      "sources": "两份结果目录；原固定表／列与编号契约",
+      "runner": "graph_joint.run_joint_graph",
+      "source_ui": "通过",
+      "frozen_ui": "通过"
+    },
+    {
+      "module": "site_count",
+      "entry": "数据分析 → 位点数量统计",
+      "sources": "原始位点 Excel，原固定格式",
+      "runner": "graph_site.run_site_count",
+      "source_ui": "通过",
+      "frozen_ui": "通过"
+    },
+    {
+      "module": "site_volcano",
+      "entry": "绘图 → 乙酰化位点数量火山图",
+      "sources": "已完成的位点统计目录",
+      "runner": "graph_site.run_site_volcano",
+      "source_ui": "通过",
+      "frozen_ui": "通过"
+    },
+    {
+      "module": "external_venn",
+      "entry": "绘图 → Venn",
+      "sources": "两份鉴定 XLSX；原 R 编号规则",
+      "runner": "graph_external_venn.run_external_venn",
+      "source_ui": "通过",
+      "frozen_ui": "通过"
+    },
+    {
+      "module": "enzyme_coverage",
+      "entry": "绘图 → 乙酰化酶 · 家族覆盖柱图",
+      "sources": "人工 class/family/detected CSV",
+      "runner": "graph_enzyme.run_enzyme_graph",
+      "source_ui": "通过",
+      "frozen_ui": "通过"
+    },
+    {
+      "module": "enzyme_scatter_protein",
+      "entry": "绘图 → 乙酰化酶 · 蛋白表达散点",
+      "sources": "原人工酶散点工作簿（16 列契约）",
+      "runner": "graph_enzyme.run_enzyme_graph",
+      "source_ui": "通过",
+      "frozen_ui": "通过"
+    },
+    {
+      "module": "enzyme_scatter_acetyl",
+      "entry": "绘图 → 乙酰化酶 · 乙酰化散点",
+      "sources": "原人工酶散点工作簿（16 列契约）",
+      "runner": "graph_enzyme.run_enzyme_graph",
+      "source_ui": "通过",
+      "frozen_ui": "通过"
+    },
+    {
+      "module": "david_enrichment",
+      "entry": "数据分析 → DAVID 富集分析",
+      "sources": "独立前景／背景文件或粘贴；结果库原编号集合",
+      "runner": "david_analysis.run_david_analysis",
+      "source_ui": "通过",
+      "frozen_ui": "通过"
+    },
+    {
+      "module": "generic_pca",
+      "entry": "绘图 → PCA",
+      "sources": "外部通用表／库中同格式文件（同一通用契约）",
+      "runner": "generic_plots.run",
+      "source_ui": "通过",
+      "frozen_ui": "通过"
+    },
+    {
+      "module": "generic_pearson",
+      "entry": "绘图 → Pearson",
+      "sources": "外部通用表／库中同格式文件（同一通用契约）",
+      "runner": "generic_plots.run",
+      "source_ui": "通过",
+      "frozen_ui": "通过"
+    },
+    {
+      "module": "generic_rsd",
+      "entry": "绘图 → RSD",
+      "sources": "外部通用表／库中同格式文件（同一通用契约）",
+      "runner": "generic_plots.run",
+      "source_ui": "通过",
+      "frozen_ui": "通过"
+    },
+    {
+      "module": "generic_heatmap",
+      "entry": "绘图 → 矩阵热图",
+      "sources": "外部通用表／库中同格式文件（同一通用契约）",
+      "runner": "generic_plots.run",
+      "source_ui": "通过",
+      "frozen_ui": "通过"
+    },
+    {
+      "module": "generic_mean_heatmap",
+      "entry": "绘图 → 分组均值热图",
+      "sources": "外部通用表／库中同格式文件（同一通用契约）",
+      "runner": "generic_plots.run",
+      "source_ui": "通过",
+      "frozen_ui": "通过"
+    },
+    {
+      "module": "generic_volcano",
+      "entry": "绘图 → 火山图",
+      "sources": "外部通用表／库中同格式文件（同一通用契约）",
+      "runner": "generic_plots.run",
+      "source_ui": "通过",
+      "frozen_ui": "通过"
+    },
+    {
+      "module": "generic_venn",
+      "entry": "绘图 → Venn",
+      "sources": "外部通用表／库中同格式文件（同一通用契约）",
+      "runner": "generic_plots.run",
+      "source_ui": "通过",
+      "frozen_ui": "通过"
+    },
+    {
+      "module": "generic_scatter",
+      "entry": "绘图 → 散点图",
+      "sources": "外部通用表／库中同格式文件（同一通用契约）",
+      "runner": "generic_plots.run",
+      "source_ui": "通过",
+      "frozen_ui": "通过"
+    },
+    {
+      "module": "generic_bar",
+      "entry": "绘图 → 柱状图",
+      "sources": "外部通用表／库中同格式文件（同一通用契约）",
+      "runner": "generic_plots.run",
+      "source_ui": "通过",
+      "frozen_ui": "通过"
+    }
+  ],
+  "checks": [
+    "TypeScript/Vite frontend build and exact packaged asset SHA256 comparison",
+    "26 original registered modules and 9 generic plots through real React forms",
+    "MaxQuant protein/acetyl import and original R preprocessing",
+    "12 original result plotting sources retain original contracts",
+    "Raw table, sheet/header/column mapping, duplicate-column positions, invalid mapping guards and pagination",
+    "DAVID custom and result-library inputs, full-list preview, confirmation, result tables and GO/KEGG handoffs: OFFLINE FIXTURE ONLY",
+    "Independent batch per-group/per-plot forms, explicit copying, cancellation, failure resume and replot",
+    "Same batch DAVID analysis followed by original R GO renderer: OFFLINE FIXTURE ONLY",
+    "Historical task restoration, isolated drafts and refresh recovery",
+    "Cross-page global performance/cancel; separate Python/R sampling scope",
+    "Original R volcano PNG pixel and CSV byte comparison; original Python figure template comparisons",
+    "Original synthetic input SHA256 unchanged; no legacy Tk window or JSON editor",
+    "Actual extracted native GUI and Python/R workflow in Chinese/space paths with system-only PATH and non-admin process",
+    "All 8722 packaged files unchanged before and after relocated execution",
+    "Actual bundled writexl xl_sheet/xl_col_spec write and workbook readback"
+  ],
+  "zip": {
+    "filename": "ProMS-PASS-2026.11.12.1-win64-portable-candidate.zip",
+    "bytes": 653191224,
+    "sha256": "1ca7845d47be1015b1d36dae6df9898a9611076f3b5d915dc10fa9375a38ba3c"
+  },
+  "exe": {
+    "filename": "ProMS PASS.exe",
+    "bytes": 12671624,
+    "sha256": "a73f4e13eb9da4ff8efc631f07c4e4df68de3c104d2ed6d735e517694ecf04e8"
+  },
+  "runtime": {
+    "python": "3.13.17",
+    "architecture": "AMD64",
+    "r": "4.6.1",
+    "writexl": "2.0.1",
+    "dotnet": "8.0.34",
+    "pywebview_adapter": "6.2.1 + public .NET 8 single-folder API",
+    "webview2_sdk": "1.0.4314.35 (official netcoreapp3.0 assemblies)",
+    "webview2": "157.0.4341.46",
+    "python_packages": {
+      "altgraph": "0.17.5",
+      "bottle": "0.13.4",
+      "cffi": "2.1.1",
+      "clr_loader": "0.3.1",
+      "contourpy": "1.4.0",
+      "cycler": "0.12.1",
+      "et_xmlfile": "2.0.0",
+      "fonttools": "4.68.0",
+      "kiwisolver": "1.5.1",
+      "matplotlib": "3.11.2",
+      "numpy": "2.3.5",
+      "openpyxl": "3.1.5",
+      "packaging": "26.3",
+      "pefile": "2024.8.26",
+      "pillow": "12.3.0",
+      "pip": "26.2.2",
+      "proxy_tools": "0.1.0",
+      "pycparser": "3.12",
+      "pyinstaller": "6.22.3",
+      "pyinstaller-hooks-contrib": "2026.10",
+      "pyparsing": "3.3.3",
+      "pythonnet": "3.2.1",
+      "python-dateutil": "4.0.0",
+      "pywebview": "6.2.1",
+      "pywin32-ctypes": "0.2.3",
+      "setuptools": "84.2.1",
+      "typing_extensions": "4.16.0",
+      "tzdata": "2026.6"
+    },
+    "r_packages": [
+      {
+        "Package": "cellranger",
+        "Version": "1.1.0",
+        "License": "MIT + file LICENSE",
+        "Built": "R 4.6.1; ; 2026-10-28 04:13:41 UTC; windows"
+      },
+      {
+        "Package": "cli",
+        "Version": "3.6.6",
+        "License": "MIT + file LICENSE",
+        "Built": "R 4.6.1; x86_64-w64-mingw32; 2026-10-28 02:02:15 UTC; windows"
+      },
+      {
+        "Package": "cpp11",
+        "Version": "0.5.5",
+        "License": "MIT + file LICENSE",
+        "Built": "R 4.6.1; ; 2026-10-28 02:02:10 UTC; windows"
+      },
+      {
+        "Package": "crayon",
+        "Version": "1.5.3",
+        "License": "MIT + file LICENSE",
+        "Built": "R 4.6.1; ; 2026-10-28 02:02:11 UTC; windows"
+      },
+      {
+        "Package": "farver",
+        "Version": "2.1.2",
+        "License": "MIT + file LICENSE",
+        "Built": "R 4.6.1; x86_64-w64-mingw32; 2026-10-28 02:02:13 UTC; windows"
+      },
+      {
+        "Package": "ggplot2",
+        "Version": "4.0.3",
+        "License": "MIT + file LICENSE",
+        "Built": "R 4.6.1; ; 2026-10-28 03:46:57 UTC; windows"
+      },
+      {
+        "Package": "ggrepel",
+        "Version": "0.9.8",
+        "License": "GPL-3 | file LICENSE",
+        "Built": "R 4.6.1; x86_64-w64-mingw32; 2026-10-28 04:13:16 UTC; windows"
+      },
+      {
+        "Package": "glue",
+        "Version": "1.8.1",
+        "License": "MIT + file LICENSE",
+        "Built": "R 4.6.1; x86_64-w64-mingw32; 2026-10-28 02:02:10 UTC; windows"
+      },
+      {
+        "Package": "gtable",
+        "Version": "0.3.6",
+        "License": "MIT + file LICENSE",
+        "Built": "R 4.6.1; ; 2026-10-28 03:25:07 UTC; windows"
+      },
+      {
+        "Package": "hms",
+        "Version": "1.1.4",
+        "License": "MIT + file LICENSE",
+        "Built": "R 4.6.1; ; 2026-10-28 03:46:55 UTC; windows"
+      },
+      {
+        "Package": "isoband",
+        "Version": "0.3.0",
+        "License": "MIT + file LICENSE",
+        "Built": "R 4.6.1; x86_64-w64-mingw32; 2026-10-28 03:02:09 UTC; windows"
+      },
+      {
+        "Package": "labeling",
+        "Version": "0.4.3",
+        "License": "MIT + file LICENSE | Unlimited",
+        "Built": "R 4.6.1; ; 2026-08-19 11:46:07 UTC; windows"
+      },
+      {
+        "Package": "lifecycle",
+        "Version": "1.0.5",
+        "License": "MIT + file LICENSE",
+        "Built": "R 4.6.1; ; 2026-10-28 03:02:09 UTC; windows"
+      },
+      {
+        "Package": "magrittr",
+        "Version": "2.0.5",
+        "License": "MIT + file LICENSE",
+        "Built": "R 4.6.1; x86_64-w64-mingw32; 2026-10-28 02:02:10 UTC; windows"
+      },
+      {
+        "Package": "pheatmap",
+        "Version": "1.0.13",
+        "License": "GPL-2",
+        "Built": "R 4.6.1; ; 2026-10-28 03:27:05 UTC; windows"
+      },
+      {
+        "Package": "pillar",
+        "Version": "1.11.1",
+        "License": "MIT + file LICENSE",
+        "Built": "R 4.6.1; ; 2026-10-28 03:46:53 UTC; windows"
+      },
+      {
+        "Package": "pkgconfig",
+        "Version": "2.0.3",
+        "License": "MIT + file LICENSE",
+        "Built": "R 4.6.1; ; 2026-10-28 02:02:10 UTC; windows"
+      },
+      {
+        "Package": "prettyunits",
+        "Version": "1.2.0",
+        "License": "MIT + file LICENSE",
+        "Built": "R 4.6.1; ; 2026-10-28 02:02:13 UTC; windows"
+      },
+      {
+        "Package": "progress",
+        "Version": "1.2.3",
+        "License": "MIT + file LICENSE",
+        "Built": "R 4.6.1; ; 2026-10-28 04:13:16 UTC; windows"
+      },
+      {
+        "Package": "R6",
+        "Version": "2.6.1",
+        "License": "MIT + file LICENSE",
+        "Built": "R 4.6.1; ; 2026-10-28 02:02:13 UTC; windows"
+      },
+      {
+        "Package": "RColorBrewer",
+        "Version": "1.1-3",
+        "License": "Apache License 2.0",
+        "Built": "R 4.6.1; ; 2026-08-19 11:46:07 UTC; windows"
+      },
+      {
+        "Package": "Rcpp",
+        "Version": "1.1.2",
+        "License": "GPL (>= 2)",
+        "Built": "R 4.6.1; x86_64-w64-mingw32; 2026-10-28 02:02:16 UTC; windows"
+      },
+      {
+        "Package": "readxl",
+        "Version": "1.6.0",
+        "License": "MIT + file LICENSE",
+        "Built": "R 4.6.1; x86_64-w64-mingw32; 2026-10-28 04:32:51 UTC; windows"
+      },
+      {
+        "Package": "rematch",
+        "Version": "2.0.0",
+        "License": "MIT + file LICENSE",
+        "Built": "R 4.6.1; ; 2026-10-28 02:03:25 UTC; windows"
+      },
+      {
+        "Package": "rlang",
+        "Version": "1.3.0",
+        "License": "MIT + file LICENSE",
+        "Built": "R 4.6.1; x86_64-w64-mingw32; 2026-10-28 02:02:14 UTC; windows"
+      },
+      {
+        "Package": "S7",
+        "Version": "0.2.2",
+        "License": "MIT + file LICENSE",
+        "Built": "R 4.6.1; x86_64-w64-mingw32; 2026-10-28 02:02:09 UTC; windows"
+      },
+      {
+        "Package": "scales",
+        "Version": "1.4.0",
+        "License": "MIT + file LICENSE",
+        "Built": "R 4.6.1; ; 2026-10-28 03:25:08 UTC; windows"
+      },
+      {
+        "Package": "tibble",
+        "Version": "3.3.1",
+        "License": "MIT + file LICENSE",
+        "Built": "R 4.6.1; x86_64-w64-mingw32; 2026-10-26 06:47:02 UTC; windows"
+      },
+      {
+        "Package": "utf8",
+        "Version": "1.2.6",
+        "License": "Apache License (== 2.0) | file LICENSE",
+        "Built": "R 4.6.1; x86_64-w64-mingw32; 2026-10-28 02:02:13 UTC; windows"
+      },
+      {
+        "Package": "vctrs",
+        "Version": "0.7.3",
+        "License": "MIT + file LICENSE",
+        "Built": "R 4.6.1; x86_64-w64-mingw32; 2026-10-28 03:25:08 UTC; windows"
+      },
+      {
+        "Package": "viridisLite",
+        "Version": "0.4.3",
+        "License": "MIT + file LICENSE",
+        "Built": "R 4.6.1; ; 2026-10-28 02:02:13 UTC; windows"
+      },
+      {
+        "Package": "withr",
+        "Version": "3.0.3",
+        "License": "MIT + file LICENSE",
+        "Built": "R 4.6.1; ; 2026-10-28 02:02:13 UTC; windows"
+      },
+      {
+        "Package": "writexl",
+        "Version": "2.0.1",
+        "License": "BSD_2_clause + file LICENSE",
+        "Built": "R 4.6.1; x86_64-w64-mingw32; 2026-10-28 02:03:26 UTC; windows"
+      }
+    ]
+  },
+  "frontend_build": {
+    "node": "v26.13.0",
+    "node_distributed": false,
+    "npm": "11.20.0",
+    "typescript": "5.9.3",
+    "vite": "7.3.8",
+    "react": "19.3.1",
+    "package_lock_sha256": "8611870b2b08aef8c3510fe06194e5f27c1aef795582311bc2aaa816a8f18a3c",
+    "assets_sha256": {
+      "assets/index-BjAj5PS7.js": "d26b26fa4c569826fb0b5beabc9eb144f010789b06ec22a6881679b769549fa8",
+      "assets/index-Btk16H0z.css": "6c83377913fc8c56cde997e9938af409281b46f6b8532fdf32861ce54947dd9d",
+      "HEROUI-LICENSE.txt": "bd087c1ebd511adbab74705ec2b31d63d175e8d422f58c1af54754da02b1d329",
+      "index.html": "b6b2e5eb733f6d05f67f3891321aa9c9bc991a3ec29e606267df1d2651323d04",
+      "THIRD-PARTY-NOTICES.txt": "4e56b91ce419f30a3b629303d6e93de02dbaa50af21b4fde77d1bcdfdc6e41df"
+    },
+    "scope": "isolated cached Node and dependencies; identical lockfile; explicit new frontend build stage"
+  },
+  "clean_windows": "NOT_RUN",
+  "real_online_david": "NOT_RUN; explicit OFFLINE fixtures only",
+  "code_signing": "Unsigned",
+  "privacy": "No local preferences, authentication, registered email, personal presets, experimental inputs or historical results are included."
+}

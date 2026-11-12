@@ -7,6 +7,7 @@ import {
   useTable,
 } from "./CustomInputForm";
 import type { CustomModule, ModuleValue } from "./CustomInputForm";
+import { columnOptions, useColumnBinding } from "./TablePreviewContext";
 
 type Sample = {
   column: string;
@@ -60,9 +61,7 @@ function TableInput({
     s[sheetKey] || "",
     s[headerKey] || "1",
   );
-  const columns = table?.needs_sheet
-    ? []
-    : table?.columns.map((c) => c.split(": ").slice(1).join(": ")) || [];
+  const columns = table?.needs_sheet ? [] : columnOptions(table?.columns || []);
   const prefix = role ? "集合 " + role.toUpperCase() + " " : "";
   return (
     <section className="custom-section">
@@ -126,9 +125,7 @@ export default function GenericPlotForm({
     s.input_sheet || "",
     s.header_row || "1",
   );
-  const columns = table?.needs_sheet
-    ? []
-    : table?.columns.map((c) => c.split(": ").slice(1).join(": ")) || [];
+  const columns = table?.needs_sheet ? [] : columnOptions(table?.columns || []);
   let samples: Sample[] = [],
     invalid = "";
   try {
@@ -153,6 +150,25 @@ export default function GenericPlotForm({
   }
   const updateSamples = (next: Sample[]) =>
     set("samples", JSON.stringify(next));
+  const toggleSample = (c: string) =>
+    updateSamples(
+      samples.some((x) => x.column === c)
+        ? samples.filter((x) => x.column !== c)
+        : [
+            ...samples,
+            { column: c, sample: c, group: "", order: samples.length + 1 },
+          ],
+    );
+  const selectSamples = useColumnBinding(
+    "generic-samples",
+    {
+      label: "样本列（多选）",
+      options: columns,
+      selected: samples.map((x) => x.column),
+      change: toggleSample,
+    },
+    isMatrix,
+  );
   const unknown = Object.keys(s).filter(
     (k) => !module.parameters.some((p) => p.key === k),
   );
@@ -213,6 +229,9 @@ export default function GenericPlotForm({
           {isMatrix ? (
             <section className="custom-section">
               <h3>样本列与分组</h3>
+              <button type="button" onClick={selectSamples} disabled={disabled}>
+                在原表多选样本列
+              </button>
               {invalid ? (
                 <p role="alert" className="batch-error">
                   {invalid}

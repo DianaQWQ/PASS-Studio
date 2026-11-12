@@ -25,7 +25,7 @@ def main() -> None:
         if not (package/name).is_file():raise SystemExit('Missing distribution evidence or notice: '+name)
     forbidden={'web-workspace-settings.json','workspace-settings.json','user-preferences.json','web-workspace-settings-analysis.json','web-workspace-settings-batch.json','web-workspace-settings-custom.json','web-workspace-settings-plotting.json','更多分析工具.cmd','Start-Legacy.cmd'}
     for path in package.rglob('*'):
-        if path.is_file() and (path.name in forbidden or path.relative_to(package).parts[0] in {'runs','logs','presets','.work','node_modules','项目结果'}):
+        if path.is_file() and (path.name in forbidden or (path.name.startswith('web-workspace-settings') and path.suffix=='.json') or path.relative_to(package).parts[0] in {'runs','logs','presets','.work','node_modules','项目结果'}):
             raise SystemExit('Local user/build state must not be distributed: '+str(path))
     files=sorted(p for p in package.rglob('*') if p.is_file() and p.name!='FILE-MANIFEST.json')
     inventory={str(p.relative_to(package)).replace('\\','/'):{'size':p.stat().st_size,'sha256':hashlib.sha256(p.read_bytes()).hexdigest()} for p in files}

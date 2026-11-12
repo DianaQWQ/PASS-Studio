@@ -655,7 +655,8 @@ def run_david_analysis(
         from app.pathway_gene_names import write_chart_workbook
         chart_file = run_dir / "DAVID_results.xlsx"
         write_chart_workbook(chart_file, {metrics.get('set_name',selection.direction): rows['go'] + rows['kegg']},
-                             '' if preview else source_dir, 'custom' if preview else selection.dataset, species_name, id_type)
+                             '' if preview else source_dir, 'custom' if preview else selection.dataset, species_name, id_type,
+                             custom_preview=preview)
         files["富集结果 Excel"] = chart_file
         _cancelled(cancel_event)
         metrics["status"] = "complete"

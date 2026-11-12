@@ -99,6 +99,13 @@ export default function InputPreview({
     }
   };
   const rows = config.design_rows;
+  useEffect(() => {
+    if (config.source)
+      void read({
+        header_row:
+          config.dataset === "acetyl" && config.mode === "preprocess" ? 2 : 1,
+      });
+  }, [config.source, config.dataset, config.mode, config.design]);
   const groups =
     config.dataset === "acetyl"
       ? ["SCRaV", "Con"]

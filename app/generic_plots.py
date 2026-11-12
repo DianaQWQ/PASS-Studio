@@ -89,15 +89,14 @@ def read_table(path, sheet, header):
     data=inspect_source({'path':str(path),'sheet':sheet,'header_row':int(header),'has_header':True})
     if data['needs_sheet']: raise PipelineError('请选择工作表。')
     headers=[c.split(': ',1)[1] for c in data['columns']]
-    if len(set(headers))!=len(headers): raise PipelineError('表头包含重复列名，请修正后再选列。')
     data['headers']=headers
     return data
 
 
 def column(table, name, required=True):
     if not name and not required: return None
-    if name not in table['headers']: raise PipelineError('请选择有效列：'+str(name))
-    return table['headers'].index(name)
+    from app.column_bindings import resolve_column
+    return resolve_column(table['headers'], name)
 
 
 def numeric(raw, row, name):

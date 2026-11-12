@@ -15,7 +15,7 @@ import sys
 import threading
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from openpyxl import Workbook
+from openpyxl import Workbook,load_workbook
 from app.desktop_api import DesktopState, DesktopServer
 from app.release_verify import synthetic_inputs, tree_hashes
 from app.proteomics import run_preprocess, CONFIG_DIR, read_settings
@@ -31,6 +31,16 @@ def fixtures(root):
     inputs=root/'inputs';inputs.mkdir()
     matrix,rules=matrix_fixture(inputs)
     protein,acetyl=synthetic_inputs(inputs/'omics')
+    # Explicit synthetic identifiers allow DAVID result-source previews; all
+    # service responses remain offline fixtures, never biological validation.
+    for path,header in ((protein,1),(acetyl,2)):
+        book=load_workbook(path);sheet=book.active;column=sheet.max_column+1
+        sheet.cell(header,column,'NCBI GeneID')
+        for row in range(header+1,sheet.max_row+1):
+            number=int(str(sheet.cell(row,1).value).rsplit('_',1)[-1])
+            sheet.cell(row,1,f'XP_{number:06d}')
+            sheet.cell(row,column,('7157','1956','5290')[(number//3)%3])
+        book.save(path);book.close()
     # Counts vary across replicates so the original site-count statistics have
     # finite test cases. This is a distinct synthetic input, never experimental.
     sites=inputs/'位点合成.xlsx';book=Workbook();sheet=book.active
@@ -64,12 +74,15 @@ def fixtures(root):
     sheet=book.create_sheet('编号');sheet.append(['SYNTHETIC ONLY']);sheet.append(['GeneID','Description'])
     for identifier in ('7157','1956','5290'):sheet.append([identifier,'SYNTHETIC'])
     book.save(lists)
+    from tests.test_generic_plots import fixtures as general_fixtures
+    general=general_fixtures(inputs/'general')
+    duplicate=inputs/'重复列大表.csv';duplicate.write_text('ID,Value,Value\n'+''.join(f'item-{i},{i+1},{2*i+3}\n' for i in range(125)),encoding='utf-8')
     with scoped_run_root(root/'prerequisite-results'):
         pro=run_preprocess(protein,CONFIG_DIR/'sample-design.csv',read_settings(CONFIG_DIR/'analysis-defaults.csv'))
         ace=run_acetyl_preprocess(acetyl,pro.files['中心化结果表'])
         site=run_site_count(sites)
     shutil.copy2(acetyl,ace.run_dir/'ace.xlsx')
-    return {'matrix':str(matrix),'rules':rules,'protein':str(protein),'acetyl':str(acetyl),'sites':str(sites),'chart':str(chart),'venn':venn,'coverage':str(coverage),'enzyme':str(enzyme),'lists':str(lists),'joint_protein':str(pro.run_dir),'joint_acetyl':str(ace.run_dir),'site_dir':str(site.run_dir)}
+    return {'general':general,'duplicate':str(duplicate),'matrix':str(matrix),'rules':rules,'protein':str(protein),'acetyl':str(acetyl),'sites':str(sites),'chart':str(chart),'venn':venn,'coverage':str(coverage),'enzyme':str(enzyme),'lists':str(lists),'joint_protein':str(pro.run_dir),'joint_acetyl':str(ace.run_dir),'site_dir':str(site.run_dir)}
 
 
 def main():
@@ -88,7 +101,16 @@ def main():
         (root/'input-sha256-before.json').write_text(json.dumps(tree_hashes(root/'inputs'),ensure_ascii=False,indent=2),encoding='utf-8')
     services=[]
     def offline_service(*args,**kwargs):
-        service=Service();services.append(service);return service
+        service=Service();services.append(service);original=service.call
+        def call(method,*args):
+            tree,raw=original(method,*args)
+            if method=='getChartReport':
+                import xml.etree.ElementTree as ET
+                node=next(n for n in tree.iter() if n.tag=='return');kegg=ET.fromstring(ET.tostring(node))
+                kegg.find('categoryName').text='KEGG_PATHWAY';kegg.find('termName').text='hsa04151:Synthetic pathway'
+                tree.find('getChartReportResponse').append(kegg);raw=ET.tostring(tree)
+            return tree,raw
+        service.call=call;return service
     david_analysis.DavidSOAPClient=offline_service
     state=DesktopState(root/'preferences.json')
     state.settings={'project':'自定义迁移合成验收','results_root':str(root/'results'),'rscript':os.environ.get('PROMS_PASS_RSCRIPT','')}
@@ -104,9 +126,16 @@ def main():
     original=presets.STAGES['protein_pca'];failure=root/'fail-next-pca.flag'
     def controlled_failure(context):
         if failure.is_file():failure.unlink();raise RuntimeError('SYNTHETIC controlled PCA failure')
+        while (root/'hold-pca.flag').is_file() and not context.cancel_event.is_set():threading.Event().wait(.05)
         return original.executor(context)
     from dataclasses import replace
     presets.STAGES['protein_pca']=replace(original,executor=controlled_failure)
+    generic=presets.STAGES['generic_pca']
+    def controlled_generic(context):
+        if (root/'fail-next-generic.flag').is_file():(root/'fail-next-generic.flag').unlink();raise RuntimeError('SYNTHETIC controlled generic failure')
+        while (root/'hold-generic.flag').is_file() and not context.cancel_event.is_set():threading.Event().wait(.05)
+        return generic.executor(context)
+    presets.STAGES['generic_pca']=replace(generic,executor=controlled_generic)
     def save_fixture_report():
         while not (root/'finish.flag').exists():threading.Event().wait(.5)
         report={'scope':'offline injected DAVID interface fixture; not real online validation','sessions':[[method for method,args in s.calls] for s in services], 'inputs_unchanged':tree_hashes(root/'inputs')==json.loads((root/'input-sha256-before.json').read_text(encoding='utf-8'))}

@@ -115,7 +115,7 @@ def gui(output):
             from app.version import APP_VERSION
             version=window.evaluate_js("document.querySelector('.status-version')?.textContent.trim()")
             no_runtime=window.evaluate_js("document.querySelector('.status-runtime') === null")
-            window.evaluate_js("Array.from(document.querySelectorAll('.nav-button')).find(b => b.textContent.includes('工作区设置')).click()")
+            window.evaluate_js("Array.from(document.querySelectorAll('.nav-button')).find(b => b.textContent.trim() === '设置').click()")
             deadline=time.monotonic()+10
             while time.monotonic()<deadline:
                 settings=window.evaluate_js("!!document.querySelector('.page-settings')")
@@ -148,18 +148,43 @@ def general_server(manifest):
     state=DesktopState(root/'preferences.json')
     state.settings={'project':'通用绘图合成验收','results_root':str(root/'results'),'rscript':''}
     presets.PRESETS_DIR=root/'presets';david_email_settings.load_email=lambda:''
+    if request.get('workspace_acceptance'):
+        from app import david_analysis
+        import xml.etree.ElementTree as ET
+        class OfflineClient:
+            def __init__(self,*args,**kwargs):self.population='0';self.calls=[]
+            def call(self,method,*args):
+                self.calls.append(method)
+                if method=='setCurrentPopulation':self.population=str(args[0])
+                value=self.population if method=='getCurrentPopulation' else request['offline_david_responses'][method]
+                raw=('<Envelope><'+method+'Response><return>'+value+'</return></'+method+'Response></Envelope>').encode()
+                tree=ET.fromstring(raw)
+                if method=='getChartReport':
+                    node=next(n for n in tree.iter() if n.tag=='return');kegg=ET.fromstring(ET.tostring(node))
+                    kegg.find('categoryName').text='KEGG_PATHWAY';kegg.find('termName').text='hsa04151:Synthetic pathway'
+                    tree.find('getChartReportResponse').append(kegg);raw=ET.tostring(tree)
+                return tree,raw
+        david_analysis.DavidSOAPClient=OfflineClient
+        for key,fail,hold in (('protein_pca','fail-next-pca.flag','hold-pca.flag'),('generic_pca','fail-next-generic.flag','hold-generic.flag')):
+            stage=presets.STAGES[key]
+            def control(context,stage=stage,fail=fail,hold=hold):
+                if (root/fail).is_file():(root/fail).unlink();raise RuntimeError('Synthetic one-step failure')
+                while (root/hold).is_file() and not context.cancel_event.is_set():time.sleep(.05)
+                return stage.executor(context)
+            presets.STAGES[key]=replace(stage,executor=control)
     original=presets.STAGES['generic_pca']
     def controlled(context):
         failure=root/'fail-next-pca.flag'
         if failure.is_file():failure.unlink();raise RuntimeError('Synthetic one-step failure')
         while (root/'hold-pca.flag').is_file() and not context.cancel_event.is_set():time.sleep(.05)
         return original.executor(context)
-    presets.STAGES['generic_pca']=replace(original,executor=controlled)
+    if not request.get('workspace_acceptance'):presets.STAGES['generic_pca']=replace(original,executor=controlled)
     server=DesktopServer(state)
     old=[name for name in ('app.main','app.graph_ui','app.preset_ui','tkinter','_tkinter') if importlib.util.find_spec(name) is not None]
     if old: raise RuntimeError('Historical UI unexpectedly bundled: '+', '.join(old))
     connection={'url':server.url,'output':str(root),'fixtures':request['fixtures'],
                 'version':state.bootstrap()['version'],'scope':'synthetic frozen EXE, React forms and actual Python rendering; no Tk modules; controlled batch failure/cancel',
                 'legacy_modules_absent':True,'clean_windows':'NOT_RUN'}
+    if request.get('workspace_acceptance'):connection['scope']='Synthetic frozen EXE; actual React/Python/R; explicit offline DAVID response fixture, not real online validation'
     (root/'connection.json').write_text(json.dumps(connection,ensure_ascii=False,indent=2),encoding='utf-8')
     server.serve_forever()

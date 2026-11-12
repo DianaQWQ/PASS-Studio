@@ -4,13 +4,142 @@
 
 ## 接手项目先看什么
 
-1. 确认工作目录是 `D:\ProMS PASS\workspace`，而非只读参考 `C:\Users\dianaqwq\OneDrive\shiyan\毕设\figure`。
+1. 本轮工作目录为 `D:\xukaiqi\ProMS-PASS`，保留原 `D:\ProMS PASS\workspace`，而非只读参考 `C:\Users\dianaqwq\OneDrive\shiyan\毕设\figure`。
 2. 读取 AGENTS、README，再按任务查本文或 METHODS。历史文档和实验脚本不能代替当前需求。
 3. 查看本地 Git 改动及用户正在进行的工作，不覆盖其他对话的未提交内容。修改前备份要改的文件。
 4. 明确改的是输入适配、统计、绘图还是界面；只改视觉不改 FC/P、样本筛选或基因集合。
 5. 用对应测试验证，保留来源和输出校验。需要打包、切换软件入口、推送或发布时，应在用户授权范围内进行。
 
 ## 版本与本地位置
+
+## React 完整工作区（v2026.11.12.1）
+
+当前任务源码为 `D:\xukaiqi\ProMS-PASS`。本轮在 v2026.11.11.5 候选上继续完成，备份在 `.work/backups/react-complete-20261112-files`（包括此前未提交的候选改动与 DAVID 名称修复）。下文 v5/v4 及旧固定入口均为历史记录，不能替代本版的路径与验证。
+
+主布局是应用导航、紧凑模块列表、配置、预览、全局性能栏。配置与预览分别滚动，拖动分隔线或用左右方向键调整宽度；窄窗默认折叠模块和性能栏。绘图按探索性、通用、富集结果、专项分组，同名原组学图合并到图形菜单，来源继续调用各自原运行器。工作台、结果库、固定左下设置和独立批处理保留，无旧 Tk 跳转或嵌入。
+
+普通表单复用 `CustomInputForm`／`GenericPlotForm`，批处理逐组逐图也使用它们。`TablePreviewContext` 将选表、表头、字段激活与分页原表联动，`WorkspacePanes` 管理拖动和输入／检查／结果页签。有效列选择保留；重复列用明确的位置和表头校验，旧唯一名称仍兼容。固定格式专项只提供预览视图设置，不能将它伪装成任意列适配器。所有正式校验仍读取全文件，不以 50 行预览代替。
+
+草稿位于 settings 同级 `*-workflow-modules.json`、`*-separated-analysis.json`、`*-separated-plot.json`，均按项目与结果根目录分区。新任务的 `analysis-job.json`／`custom-job.json` 绑定运行身份；切页切模块不重启任务或监控，完成状态写入所属来源而非当前可见模块，失败／取消不会用旧成功结果回填。旧绘图主流程草稿首次载入、图形预设和历史任务参数可恢复到统一绘图表单；位置不一致的候选分析草稿按原执行模式重新归位，冲突则停止并保留原文。损坏草稿不得自动覆盖；显式重建先备份，转换时保留源文件。旧批次、预设和严格缓存契约沿用原引擎，跨版本签名不一致时仍拒绝不安全复用，不跳过检查。
+
+DAVID 自定义与原结果来源分别保存；原结果预览沿用 `select_table/apply_file`，展示全部实际列表与过滤计数。邮箱不写入草稿、预设或任务配置，需本地预览有效并明确确认才联网。结果优先显示 `DAVID_results.xlsx`，分别传递 GO/KEGG 的库来源表单；位点统计传递位点火山图，预处理传递原结果 PCA／火山图，MaxQuant 可传递标准输入至预处理。传递只更改明确目标来源，保留其已有图形参数。
+
+性能栏由 App 唯一的 progress 轮询驱动。`desktop_resources` 用 Windows 只读进程 API 采样 Python 主进程和其 R 后代，唯一 PID 去重并核对进程创建时间，CPU 100% 表示一个逻辑核。内存为 RSS，包含共享页，不是任务独占物理内存；峰值是本任务期间的采样峰值，未捕获短进程显示“—”，结束后保留末次采样。阶段及 DAVID 等待时间来自原运行事件；已知步骤显示真实数量，未知进度不估算百分比／剩余时间。全局取消仍使用原事件与运行器取消机制。环境路径、依赖及开发诊断只在设置，便携版固定使用随包环境。
+
+### 完整模块对应与验收状态
+
+以下 38 条对应原登记阶段；同类菜单合并，未增加组学或统计方法。源码与冻结 EXE 状态分别记录。通用“库文件”与外部文件共用同一适配器；固定专项的库目录选择共用同一选择器，不把额外来源标签当作另一套算法。DAVID 所有通过均指明确离线 SOAP 夹具，真实在线验证未执行。
+
+| 原登记模块 | 新入口 | 数据来源／保留契约 | 原运行器 | 源码表单 | 冻结 EXE 表单 |
+| --- | --- | --- | --- | --- | --- |
+| maxquant_import | 数据分析 → MaxQuant 数据整理 | MaxQuant proteinGroups / Acetyl (K)Sites，分别验证两种类型 | preparation.run_preparation → maxquant_import.run_maxquant_import | 通过 | 通过 |
+| preprocess | 数据分析 → 蛋白组预处理 | 标准 pro.xlsx＋样本设计；原可选 GeneID 保留 | proteomics.run_preprocess | 通过 | 通过 |
+| acetyl | 数据分析 → 乙酰化组预处理 | 标准 ace.xlsx＋对应 pro_centered.xlsx | acetylation.run_acetyl_preprocess | 通过 | 通过 |
+| volcano | 绘图 → 火山图 | 原结果目录／独立 FC/P 表 | graph_custom_volcano.run_custom_volcano；proteomics.run_volcano → 原 R | 通过 | 通过 |
+| protein_pca | 绘图 → PCA | 两类原结果目录／明确六样本外部矩阵 | graph_matrix.run_matrix_graph | 通过 | 通过 |
+| protein_pearson | 绘图 → Pearson | 两类原结果目录／明确六样本外部矩阵 | graph_matrix.run_matrix_graph | 通过 | 通过 |
+| protein_rsd | 绘图 → RSD | 两类原结果目录／明确六样本外部矩阵 | graph_matrix.run_matrix_graph | 通过 | 通过 |
+| protein_heatmap_six | 绘图 → 矩阵热图 | 两类原结果目录／明确六样本外部矩阵 | graph_matrix.run_matrix_graph | 通过 | 通过 |
+| protein_heatmap_mean | 绘图 → 分组均值热图 | 两类原结果目录／明确六样本外部矩阵 | graph_matrix.run_matrix_graph | 通过 | 通过 |
+| acetyl_volcano | 绘图 → 火山图 | 原结果目录／独立 FC/P 表 | graph_custom_volcano.run_custom_volcano；acetylation.run_acetyl_volcano → 原 R | 通过 | 通过 |
+| acetyl_pca | 绘图 → PCA | 两类原结果目录／明确六样本外部矩阵 | graph_matrix.run_matrix_graph | 通过 | 通过 |
+| acetyl_pearson | 绘图 → Pearson | 两类原结果目录／明确六样本外部矩阵 | graph_matrix.run_matrix_graph | 通过 | 通过 |
+| acetyl_rsd | 绘图 → RSD | 两类原结果目录／明确六样本外部矩阵 | graph_matrix.run_matrix_graph | 通过 | 通过 |
+| acetyl_heatmap_six | 绘图 → 矩阵热图 | 两类原结果目录／明确六样本外部矩阵 | graph_matrix.run_matrix_graph | 通过 | 通过 |
+| acetyl_heatmap_mean | 绘图 → 分组均值热图 | 两类原结果目录／明确六样本外部矩阵 | graph_matrix.run_matrix_graph | 通过 | 通过 |
+| go_bubble | 绘图 → GO 富集气泡图 | DAVID 输出／外部富集表，原方向及通路选择 | enrichment.run_enrichment_graph | 通过 | 通过 |
+| kegg_bubble | 绘图 → KEGG 富集气泡图 | DAVID 输出／外部富集表，原方向及通路选择 | enrichment.run_enrichment_graph | 通过 | 通过 |
+| nine_quadrant | 绘图 → 蛋白 × 乙酰化 · 九象限散点 | 两份结果目录；原固定表／列与编号契约 | graph_joint.run_joint_graph | 通过 | 通过 |
+| gene_venn | 绘图 → 蛋白 × 乙酰化 · 基因 Venn | 两份结果目录；原固定表／列与编号契约 | graph_joint.run_joint_graph | 通过 | 通过 |
+| composition | 绘图 → 蛋白 × 乙酰化 · 数据组成柱图 | 两份结果目录；原固定表／列与编号契约 | graph_joint.run_joint_graph | 通过 | 通过 |
+| de_bar | 绘图 → 蛋白 × 乙酰化 · 差异上下调柱图 | 两份结果目录；原固定表／列与编号契约 | graph_joint.run_joint_graph | 通过 | 通过 |
+| de_venn | 绘图 → 蛋白 × 乙酰化 · 差异基因 Venn | 两份结果目录；原固定表／列与编号契约 | graph_joint.run_joint_graph | 通过 | 通过 |
+| site_count | 数据分析 → 位点数量统计 | 原始位点 Excel，原固定格式 | graph_site.run_site_count | 通过 | 通过 |
+| site_volcano | 绘图 → 乙酰化位点数量火山图 | 已完成的位点统计目录 | graph_site.run_site_volcano | 通过 | 通过 |
+| external_venn | 绘图 → Venn | 两份鉴定 XLSX；原 R 编号规则 | graph_external_venn.run_external_venn | 通过 | 通过 |
+| enzyme_coverage | 绘图 → 乙酰化酶 · 家族覆盖柱图 | 人工 class/family/detected CSV | graph_enzyme.run_enzyme_graph | 通过 | 通过 |
+| enzyme_scatter_protein | 绘图 → 乙酰化酶 · 蛋白表达散点 | 原人工酶散点工作簿（16 列契约） | graph_enzyme.run_enzyme_graph | 通过 | 通过 |
+| enzyme_scatter_acetyl | 绘图 → 乙酰化酶 · 乙酰化散点 | 原人工酶散点工作簿（16 列契约） | graph_enzyme.run_enzyme_graph | 通过 | 通过 |
+| david_enrichment | 数据分析 → DAVID 富集分析 | 独立前景／背景文件或粘贴；结果库原编号集合 | david_analysis.run_david_analysis | 通过 | 通过 |
+| generic_pca | 绘图 → PCA | 外部通用表／库中同格式文件（同一通用契约） | generic_plots.run | 通过 | 通过 |
+| generic_pearson | 绘图 → Pearson | 外部通用表／库中同格式文件（同一通用契约） | generic_plots.run | 通过 | 通过 |
+| generic_rsd | 绘图 → RSD | 外部通用表／库中同格式文件（同一通用契约） | generic_plots.run | 通过 | 通过 |
+| generic_heatmap | 绘图 → 矩阵热图 | 外部通用表／库中同格式文件（同一通用契约） | generic_plots.run | 通过 | 通过 |
+| generic_mean_heatmap | 绘图 → 分组均值热图 | 外部通用表／库中同格式文件（同一通用契约） | generic_plots.run | 通过 | 通过 |
+| generic_volcano | 绘图 → 火山图 | 外部通用表／库中同格式文件（同一通用契约） | generic_plots.run | 通过 | 通过 |
+| generic_venn | 绘图 → Venn | 外部通用表／库中同格式文件（同一通用契约） | generic_plots.run | 通过 | 通过 |
+| generic_scatter | 绘图 → 散点图 | 外部通用表／库中同格式文件（同一通用契约） | generic_plots.run | 通过 | 通过 |
+| generic_bar | 绘图 → 柱状图 | 外部通用表／库中同格式文件（同一通用契约） | generic_plots.run | 通过 | 通过 |
+
+### 本轮验证与构建
+
+本轮源码和隔离 Python 3.13 构建环境分别通过 118 项相关检查，前端 TypeScript／Vite 构建通过。冻结 EXE 另经真实 React 表单逐项验证，原生 .NET／WebView2 窗口及版本号核对通过；实际调用随包 writexl 的 xl_sheet／xl_col_spec 写出中文工作表，并读回核对 GeneID 空值和原 N/A 规则。`workspace_restore_e2e.cjs` 验证旧任务参数恢复、位点结果传递、隐藏任务完成后正确回显及工作台快捷入口，未调用旧窗口。
+
+源码合成验收：`D:\xukaiqi\output\ProMS-PASS-workspace-20261112`。`workspace_specialist_e2e.cjs` 覆盖原 26 项，`workspace_general_e2e.cjs` 覆盖 9 项通用绘图及逐组逐图复制、失败续跑、补图、取消，`workspace_interactions_e2e.cjs` 覆盖 MaxQuant、两类 R 预处理、12 个原结果来源、重复列和表头变化、大表分页、DAVID 双来源、明确结果传递和跨页 Python/R 监控。`workspace_david_batch_e2e.cjs` 另验收批量 DAVID 后接 GO，仍为离线接口夹具。原绘图风格和火山图原 R 对照在 `test_generic_plot_style`，输入未改写由每次 SHA256 清单核对。准确运行记录见这些目录中的 JSON 与日志；不沿用历史测试数量冒充本轮验证。
+
+便携构建复用 `packaging` 锁定的隔离 `D:\xukaiqi\output\ProMS-PASS-portable-20261111/build-env` 与缓存运行时，只将本次前端 dist 指定给 `build_portable.py`，构建输出到新的 `D:\xukaiqi\output\ProMS-PASS-portable-20261112-v6`。隔离前端目录需保留 `dist/`、`node_modules/`、`*.tsbuildinfo` 的 `.gitignore`，避免 Tailwind 自动扫描旧构建产物；重复构建已核对资源逐字节一致。`--frontend-info` 核对前端实际工具版本和资源 SHA256；`finalize_portable.py --workspace-forms` 只接受完整的已观察证据，ZIP 阶段再次排除所有 workspace 私有草稿。旧包、真实数据、预设和历史结果不覆盖、不打包。构建阶段不自动提交／推送；后经用户明确授权，将本版源码发布到 [`codex/react-workspace-v2026.11.12.1`](https://github.com/DianaQWQ/ProMS-PASS/tree/codex/react-workspace-v2026.11.12.1)，便携软件、SHA256 及脱敏验收摘要发布到 [GitHub 预发布 v2026.11.12.1](https://github.com/DianaQWQ/ProMS-PASS/releases/tag/v2026.11.12.1)，不新增便携 ZIP 的 Git LFS 提交。仓库可见性保持私有，下载仍要求仓库访问权限。
+
+源码本机入口：`D:\xukaiqi\ProMS-PASS/.work/Start-Latest-Source.cmd`；通用源码入口 `D:\xukaiqi\ProMS-PASS/Start-ProMS-PASS.cmd`。便携 EXE：`D:\xukaiqi\output\ProMS-PASS-portable-20261112-v6/release/ProMS PASS/ProMS PASS.exe`。ZIP：`D:\xukaiqi\output\ProMS-PASS-portable-20261112-v6/ProMS-PASS-2026.11.12.1-win64-portable-candidate.zip`。完整解压后双击 EXE，保留 `_internal`。
+
+运行时沿用锁定 Python 3.13.17、R 4.6.1、writexl 2.0.1、pywebview 6.2.1、.NET 8.0.34、WebView2 Fixed 157.0.4341.46 和随包 R 库；确切 Python/R 包清单、EXE/ZIP 大小和 SHA256 以包内 RELEASE、verification 和相邻校验文件为准。Node 仅为构建工具，不随包启动。**没有可用 Windows Sandbox 或外部干净验收机，本轮 clean_windows=NOT_RUN；真实在线 DAVID=NOT_RUN；EXE 未签名。** 本机受限 PATH、非开发环境路径及重新解压测试不能标记为干净系统验收通过，包始终区分为本机验证候选。
+
+## 自定义 DAVID 成员名称修复（2026.11.12，源码）
+
+原自定义运行把空结果目录传入 `pathway_gene_names.write_chart_workbook`，只剩可选本地参考映射，遗漏输入表内的明确名称。`david_custom.preview_list` 现于同一次只读表格导入收集名称映射和歧义标记；`david_analysis` 将该预览传到共享 Excel 导出器，使用输入映射补全名称。预览新增 `member_name_columns`、`member_name_mapping` 和 `member_name_ambiguous`，均随原导入记录保存；原编号清单、审计决定和确认指纹算法不变。清洗与冲突检查复用原名称注释函数，详见 [METHODS](METHODS.md#david-go和kegg)。预处理结果单向／联合导出的原行为保留。
+
+新增 `tests/test_david_custom_member_names.py`，用合成 XLSX（非首工作表、非首表头、非首编号列）、CSV/TSV/TXT、重复／缺失／冲突名称、前景／背景及参考补充验证。离线 SOAP 夹具分别生成修复前注释路径与修复后 Excel，逐格核对全部原 `CHART_FIELDS`、逐字节核对 GO/KEGG CSV 和提交列表，并检查 SOAP 参数、原输入 SHA256 及旧确认指纹一致；不代表真实在线 DAVID 验证。已有结果、旧包和此前未完成的 UI 重构保留，本次未重新打包或推送。
+
+2026.11.12 本次检查：`test_david_custom_member_names`、`test_david_custom`、`test_pathway_gene_names`、`test_single_direction_excel`、`test_david_native_geneid`、`test_david_pair`、`test_david_analysis`、`test_david_direct_only`、`test_desktop_custom`、`test_presets_david` 共 92 项通过（Python unittest，测试目录加入 PYTHONPATH）。历史 Tk 兼容测试销毁控件时输出非致命的 ThemeChanged／after 回调警告；不作为新版界面或便携版验收。
+
+## 历史分析／绘图分离候选（v2026.11.11.5，当时尚未整体验收）
+
+本轮备份：`.work/backups/analysis-plot-separation-20261111`。已新增独立工作区草稿、统一图形菜单及来源表单、直接 DAVID 分析与位点统计入口，复用原运行器；新草稿读取旧自定义工作区的模块值，旧文件不覆盖。分析与绘图分别保存，无法读取时停止自动保存。
+
+| 现有模块 | 新入口 |
+| --- | --- |
+| maxquant_import（原始结果整理） | 数据分析 |
+| preprocess（蛋白组预处理） | 数据分析 |
+| acetyl（乙酰化组预处理） | 数据分析 |
+| david_enrichment（DAVID 在线 GO/KEGG 分析） | 数据分析 |
+| volcano（蛋白组火山图） | 绘图 → 火山图 |
+| acetyl_volcano（乙酰化组火山图） | 绘图 → 火山图 |
+| protein_pca（蛋白组 · PCA 主成分图） | 绘图 → PCA |
+| protein_pearson（蛋白组 · Pearson 相关热图） | 绘图 → Pearson |
+| protein_rsd（蛋白组 · RSD 箱线图） | 绘图 → RSD |
+| protein_heatmap_six（蛋白组 · 差异热图 · 六样本） | 绘图 → 矩阵热图 |
+| protein_heatmap_mean（蛋白组 · 差异热图 · 组均值） | 绘图 → 分组均值热图 |
+| acetyl_pca（乙酰化组 · PCA 主成分图） | 绘图 → PCA |
+| acetyl_pearson（乙酰化组 · Pearson 相关热图） | 绘图 → Pearson |
+| acetyl_rsd（乙酰化组 · RSD 箱线图） | 绘图 → RSD |
+| acetyl_heatmap_six（乙酰化组 · 差异热图 · 六样本） | 绘图 → 矩阵热图 |
+| acetyl_heatmap_mean（乙酰化组 · 差异热图 · 组均值） | 绘图 → 分组均值热图 |
+| go_bubble（GO 富集气泡图） | 绘图 → GO 富集气泡图 |
+| kegg_bubble（KEGG 富集气泡图） | 绘图 → KEGG 富集气泡图 |
+| nine_quadrant（蛋白 × 乙酰化 · 九象限散点） | 绘图 → 蛋白 × 乙酰化 · 九象限散点 |
+| gene_venn（蛋白 × 乙酰化 · 基因 Venn） | 绘图 → 蛋白 × 乙酰化 · 基因 Venn |
+| composition（蛋白 × 乙酰化 · 数据组成柱图） | 绘图 → 蛋白 × 乙酰化 · 数据组成柱图 |
+| de_bar（蛋白 × 乙酰化 · 差异上下调柱图） | 绘图 → 蛋白 × 乙酰化 · 差异上下调柱图 |
+| de_venn（蛋白 × 乙酰化 · 差异基因 Venn） | 绘图 → 蛋白 × 乙酰化 · 差异基因 Venn |
+| site_count（乙酰化位点数量统计） | 数据分析 |
+| site_volcano（乙酰化位点数量火山图） | 绘图 → 乙酰化位点数量火山图 |
+| external_venn（两份鉴定表 · 蛋白 Venn） | 绘图 → Venn |
+| enzyme_coverage（乙酰化酶 · 家族覆盖柱图） | 绘图 → 乙酰化酶 · 家族覆盖柱图 |
+| enzyme_scatter_protein（乙酰化酶 · 蛋白表达散点） | 绘图 → 乙酰化酶 · 蛋白表达散点 |
+| enzyme_scatter_acetyl（乙酰化酶 · 乙酰化散点） | 绘图 → 乙酰化酶 · 乙酰化散点 |
+| generic_pca（PCA 主成分图） | 绘图 → PCA |
+| generic_pearson（Pearson 相关图） | 绘图 → Pearson |
+| generic_rsd（RSD 分布图） | 绘图 → RSD |
+| generic_heatmap（矩阵热图） | 绘图 → 矩阵热图 |
+| generic_mean_heatmap（分组均值热图） | 绘图 → 分组均值热图 |
+| generic_volcano（火山图） | 绘图 → 火山图 |
+| generic_venn（集合 Venn 图） | 绘图 → Venn |
+| generic_scatter（散点图） | 绘图 → 散点图 |
+| generic_bar（柱状图） | 绘图 → 柱状图 |
+
+已通过前端 TypeScript/Vite 构建、46 项 DAVID/批次/旧契约检查，以及新版表单的 DAVID 自定义编号导入、实际列表确认、离线 SOAP 夹具分析、结果表展示及传递到 GO 绘图表单。记录：`D:\xukaiqi\output\ProMS-PASS-separation-20261111`。不代表真实在线 DAVID 验证。
+
+**尚未达到用户要求的整体验收**：DAVID 本软件结果来源尚未做实际表单端到端验证；统一绘图的全部来源尚未逐项出图；预处理三栏布局尚未完全统一；新版来源表单与独立批处理尚未完全共用；旧主流程图形草稿迁移、任务参数复制及来源切换仍需完整复核；取消、续跑、补图与新工作区的组合验证未完成。Windows x64 EXE 仅构建到新的 `ProMS-PASS-portable-20261111-v5-candidate` 候选目录，不替换或上传已发布的 v4，不宣称通过便携验收。
+
 
 ## 旁侧预览与原绘图样式（v2026.11.11.4）
 

@@ -1,4 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import {
+  usePreviewContext,
+  useColumnBinding,
+  columnOptions,
+} from "./TablePreviewContext";
 import { api } from "./api";
 import type { BatchParam } from "./batchTypes";
 import GenericPlotForm from "./GenericPlotForm";
@@ -63,6 +68,7 @@ type MatrixRules = {
   p_threshold?: string;
 };
 type ListSpec = {
+  column_header?: string;
   path?: string;
   text?: string;
   sheet?: string;
@@ -178,14 +184,35 @@ export function SelectField({
   optionLabels?: Record<string, string>;
 }) {
   const choices = [...new Set(options)];
+  const bindingId = useId();
+  const isColumn =
+    label.includes("列") && !label.includes("列表") && !label.includes("类型");
+  const activate = useColumnBinding(
+    bindingId,
+    { label, options, selected: value ? [value] : [], change: onChange },
+    isColumn,
+  );
   return (
     <label className="batch-property">
-      <span>{label}</span>
+      <span>
+        {label}
+        {isColumn && (
+          <button
+            type="button"
+            className="bind-column"
+            onClick={activate}
+            disabled={disabled}
+          >
+            在原表选取
+          </button>
+        )}
+      </span>
       <div>
         <select
           aria-label={label}
           value={value}
           disabled={disabled}
+          onFocus={isColumn ? activate : undefined}
           onChange={(e) => onChange(e.target.value)}
         >
           <option value="">{empty}</option>
@@ -211,11 +238,16 @@ export function SelectField({
                     false: "否",
                   } as Record<string, string>
                 )[v] ||
-                v}
+                (v.startsWith("@col:") ? v.replace(/^@col:(\d+):/, "$1: ") : v)}
             </option>
           ))}
         </select>
       </div>
+      {isColumn && value && !choices.includes(value) && (
+        <p role="alert" className="mapping-invalid">
+          已保存的字段不在当前表头中，原选择已保留，请重新绑定。
+        </p>
+      )}
     </label>
   );
 }
@@ -373,6 +405,24 @@ function rawPreview(t: RawTable, label: string) {
     </>
   );
 }
+const pendingTables = new Map<string, Promise<RawTable>>();
+function readPreviewTable(spec: {
+  path: string;
+  sheet: string;
+  header_row: number | string;
+  has_header: boolean;
+}) {
+  const key = JSON.stringify({ ...spec, header_row: String(spec.header_row) });
+  const current = pendingTables.get(key);
+  if (current) return current;
+  const request = api<RawTable>("custom/table", spec);
+  pendingTables.set(key, request);
+  const clear = () => {
+    if (pendingTables.get(key) === request) pendingTables.delete(key);
+  };
+  void request.then(clear, clear);
+  return request;
+}
 export function useTable(
   path: string,
   sheet: string,
@@ -389,7 +439,7 @@ export function useTable(
     if (!path) return;
     const timer = setTimeout(() => {
       setLoading(true);
-      void api<RawTable>("custom/table", {
+      void readPreviewTable({
         path,
         sheet,
         header_row: header,
@@ -432,6 +482,34 @@ export function TableFields({
   prefix?: string;
 }) {
   const state = useTable(path, sheet, header, hasHeader);
+  const preview = usePreviewContext();
+  const latest = useRef({ onSheet, onHeader });
+  latest.current = { onSheet, onHeader };
+  const slot = useId();
+  useEffect(() => {
+    preview?.publish(slot, {
+      path,
+      sheet,
+      header,
+      hasHeader,
+      prefix,
+      table: state.table,
+      error: state.error,
+      onSheet: (v) => latest.current.onSheet(v),
+      onHeader: (v) => latest.current.onHeader(v),
+    });
+  }, [
+    preview?.publish,
+    slot,
+    path,
+    sheet,
+    header,
+    hasHeader,
+    prefix,
+    state.table,
+    state.error,
+  ]);
+  useEffect(() => () => preview?.publish(slot, null), [preview?.publish, slot]);
   return (
     <>
       <div className="batch-properties">
@@ -459,7 +537,8 @@ export function TableFields({
       {state.table?.needs_sheet && (
         <p className="batch-note">此文件有多个工作表，请明确选择。</p>
       )}
-      {state.table &&
+      {!preview &&
+        state.table &&
         !state.table.needs_sheet &&
         rawPreview(state.table, prefix + "原表预览")}
     </>
@@ -513,9 +592,7 @@ function MatrixForm({
   const r = rules;
   const set = (patch: Partial<MatrixRules>) => onChange({ ...r, ...patch });
   const state = useTable(path, r.sheet || "", r.header_row || 1);
-  const columns = (state.table?.columns || []).map((c) =>
-    c.split(": ").slice(1).join(": "),
-  );
+  const columns = columnOptions(state.table?.columns || []);
   const samples =
     r.samples ||
     Array.from({ length: 6 }, (_, i) => ({
@@ -813,9 +890,7 @@ function VolcanoInput({
   const field = module.key === "volcano" ? "preprocess_dir" : "acetyl_dir";
   const path = value.inputs[field] || "";
   const state = useTable(path, s.input_sheet || "", s.header_row || 1);
-  const columns = (state.table?.columns || []).map((c) =>
-    c.split(": ").slice(1).join(": "),
-  );
+  const columns = columnOptions(state.table?.columns || []);
   const set = (k: string, v: string) =>
     onChange({ ...value, settings: { ...s, [k]: v } });
   const [sourceMode, setSourceMode] = useState(
@@ -908,6 +983,14 @@ function ListInput({
     spec.has_header !== false,
   );
   const [mode, setMode] = useState(spec.text && !spec.path ? "paste" : "file");
+  const guarded = {
+    ...spec,
+    column_header:
+      spec.column_header ||
+      (typeof spec.column === "number"
+        ? state.table?.columns[spec.column]
+        : ""),
+  };
   const invalid =
     (spec.conversion && spec.conversion !== "direct") ||
     !!spec.conditions?.length;
@@ -956,7 +1039,7 @@ function ListInput({
           <FileField
             label={label + "文件"}
             value={spec.path || ""}
-            onChange={(v) => onChange({ ...spec, path: v, text: "" })}
+            onChange={(v) => onChange({ ...guarded, path: v, text: "" })}
             disabled={disabled}
           />
           <label className="batch-note">
@@ -965,7 +1048,7 @@ function ListInput({
               checked={spec.has_header !== false}
               disabled={disabled}
               onChange={(e) =>
-                onChange({ ...spec, has_header: e.target.checked })
+                onChange({ ...guarded, has_header: e.target.checked })
               }
             />
             包含表头
@@ -975,23 +1058,25 @@ function ListInput({
             sheet={spec.sheet || ""}
             header={spec.header_row || 1}
             hasHeader={spec.has_header !== false}
-            onSheet={(v) => onChange({ ...spec, sheet: v })}
-            onHeader={(v) => onChange({ ...spec, header_row: v })}
+            onSheet={(v) => onChange({ ...guarded, sheet: v })}
+            onHeader={(v) => onChange({ ...guarded, header_row: v })}
             disabled={disabled}
             prefix={label}
           />
           <SelectField
             label={label + "编号列"}
             value={
-              typeof spec.column === "number"
+              spec.column_header ||
+              (typeof spec.column === "number"
                 ? state.table?.columns[spec.column] || String(spec.column + 1)
-                : spec.column || ""
+                : spec.column || "")
             }
             options={state.table?.columns || []}
             onChange={(v) =>
               onChange({
                 ...spec,
                 column: v ? state.table?.columns.indexOf(v) : undefined,
+                column_header: v,
               })
             }
             disabled={disabled}

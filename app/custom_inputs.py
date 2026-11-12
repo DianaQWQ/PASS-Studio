@@ -20,6 +20,7 @@ def bindings(row):
             inputs, settings = entry.get('inputs', {}), entry.get('settings', {})
             if not isinstance(inputs, dict) or not isinstance(settings, dict): raise ValueError('模块输入及参数须为字段表')
             allowed_inputs = {'gene_set_name','foreground_file','background_file','gene_set_inputs'} if key == 'david_enrichment' else set(_graph_required_inputs(key, graphs[key].source_kind))
+            if key=='david_enrichment' and settings.get('analysis_mode')=='preprocessed':allowed_inputs.update({'preprocess_dir','acetyl_dir'})
             if key in graphs and key.split('_',1)[0] in {'protein','acetyl'}:
                 allowed_inputs.add(key.split('_',1)[0] + '_matrix_file')
             allowed_settings = set(DAVID_DEFAULTS) if key == 'david_enrichment' else {p.key for p in graphs[key].parameters}

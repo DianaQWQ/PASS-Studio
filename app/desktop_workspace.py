@@ -28,6 +28,14 @@ def workspace_key(settings):
     return hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()[:24]
 
 
+def attempt_records(value):
+    if not isinstance(value,dict):raise PipelineError('任务结果身份无法转换，原文保留。')
+    for key,item in value.items():
+        if not isinstance(key,str) or not isinstance(item,dict) or set(item)!={'job_id','task_id','status'} or any(not isinstance(v,str) or len(v)>512 for v in item.values()):
+            raise PipelineError('任务结果身份字段无法转换，原文保留。')
+    return {key:dict(item) for key,item in value.items()}
+
+
 def save_project_draft(path, key, config, validator, reset=False):
     """Never overwrite an unreadable or unconvertible draft by autosaving defaults."""
     path=Path(path)

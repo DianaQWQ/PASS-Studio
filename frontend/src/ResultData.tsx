@@ -7,9 +7,11 @@ import type { FileOption, TableView } from "./workspace";
 export default function ResultData({
   task,
   sourceFiles,
+  prefer,
 }: {
   task: string;
   sourceFiles?: Record<string, string>;
+  prefer?: string;
 }) {
   const sourceKey = JSON.stringify(Object.values(sourceFiles || {}).sort());
   const [files, setFiles] = useState<FileOption[]>([]);
@@ -47,9 +49,14 @@ export default function ResultData({
       value.replace(/\\/g, "/").replace(/\/$/, "").toLowerCase();
     const sources = new Set((JSON.parse(sourceKey) as string[]).map(identity));
     const target =
+      files.find(
+        (file) =>
+          prefer && file.path.replace(/\\/g, "/").endsWith("/" + prefer),
+      ) ||
       files.find((file) =>
         file.figure_files?.some((path) => sources.has(identity(path))),
-      ) || files[0];
+      ) ||
+      files[0];
     // A manual file choice remains available until the selected figure changes.
     if (!target || target.path === path) return;
     setPath(target.path);
@@ -60,7 +67,7 @@ export default function ResultData({
     setDirection("asc");
     setOffset(0);
     setData(null);
-  }, [files, sourceKey]);
+  }, [files, sourceKey, prefer]);
   useEffect(() => {
     if (!path) return;
     let alive = true;

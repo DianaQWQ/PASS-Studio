@@ -11,25 +11,30 @@ from app.xlsx_reader import load_workbook
 COLUMN = '成员基因名'
 
 
+def _add_member_name(mapping, ambiguous, accession, name, id_type, uncertain=False):
+    """Collect explicit display annotations without changing submission identifiers."""
+    key = normalize_id(str(accession or ''), id_type)
+    name = str(name or '').strip()
+    if not key:
+        return
+    if uncertain:
+        ambiguous.add(key)
+    # Accessions used as placeholders are not gene names.
+    if name.upper() in EMPTY or normalize_id(name, 'REFSEQ_PROTEIN'):
+        return
+    if re.search(r'[;,|/\s]', name):
+        ambiguous.add(key)
+        return
+    mapping.setdefault(key, set()).add(name)
+
+
 def member_mapping(source_dir, dataset, species, id_type):
     from app.david_analysis import _source, _species_choice
     from app.analysis_data import table_for
     mapping, ambiguous = {}, set()
 
     def add(accession, name, uncertain=False):
-        key = normalize_id(str(accession or ''), id_type)
-        name = str(name or '').strip()
-        if not key:
-            return
-        if uncertain:
-            ambiguous.add(key)
-        # Accessions used as placeholders are not gene names.
-        if name.upper() in EMPTY or normalize_id(name, 'REFSEQ_PROTEIN'):
-            return
-        if re.search(r'[;,|/\s]', name):
-            ambiguous.add(key)
-            return
-        mapping.setdefault(key, set()).add(name)
+        _add_member_name(mapping, ambiguous, accession, name, id_type, uncertain)
 
     try:
         if not source_dir or dataset not in {'protein','acetyl'}:raise PipelineError('未选择可选结果映射。')
@@ -102,10 +107,25 @@ def member_names(ids, mapping, ambiguous, id_type):
     return '; '.join(names)
 
 
-def write_chart_workbook(path, tables, source_dir, dataset, species, id_type):
+def write_chart_workbook(path, tables, source_dir, dataset, species, id_type, *, custom_preview=None):
     from app.david_analysis import CHART_FIELDS
     from app.david_pair import _workbook
     mapping, ambiguous = member_mapping(source_dir, dataset, species, id_type)
+    if custom_preview is not None:
+        # Use annotations captured with the verified input, never reread a file
+        # after the service call. Explicit input names take priority over the
+        # optional reference; conflicting input names remain visibly ambiguous.
+        explicit, uncertain = {}, set()
+        for role in ('foreground', 'background'):
+            item = custom_preview.get(role) or {}
+            for identifier, names in item.get('member_name_mapping', {}).items():
+                for name in names:
+                    _add_member_name(explicit, uncertain, identifier, name, id_type)
+            uncertain.update(item.get('member_name_ambiguous', ()))
+        for identifier in explicit.keys() | uncertain:
+            mapping[identifier] = explicit.get(identifier, set())
+            ambiguous.discard(identifier)
+        ambiguous.update(uncertain)
     annotated = {direction: [dict(row, **{COLUMN: member_names(row.get('User Ids', ''), mapping, ambiguous, id_type)})
                              for row in rows] for direction, rows in tables.items()}
     directions = tuple(tables)

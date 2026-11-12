@@ -293,6 +293,7 @@ class BatchWorkspace:
             job = state.job
             if custom_config:
                 job['custom_module']=custom_config['module']
+                job['custom_variant']=custom_config.get('source_variant',custom_config['module'])
                 job['custom_scope']='general' if custom_config['module'].startswith('generic_') else 'omics'
             def progress(event):
                 with state.lock:
@@ -316,6 +317,7 @@ class BatchWorkspace:
                             write_json(execution.folder/'batch-config.json',config)
                             if custom_config:
                                 write_json(execution.folder/'custom-config.json',custom_config)
+                                write_json(execution.folder/'custom-job.json',{'job_id':job['id'],'variant':job.get('custom_variant',custom_config['module'])})
                             result = presets.run_batch(preset,items,cancel_event=state.cancel_event,progress=progress,david_email=email,
                                                        **({'resume_from':resume_from} if resume_from else {}),**({'replot_from':replot_from} if replot_from else {}))
                     with state.lock:
