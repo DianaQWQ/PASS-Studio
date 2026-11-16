@@ -1,0 +1,20 @@
+<?xml version="1.0"?>
+<views>
+  <view name="PrmWorkbench MS2" rowsource="pwiz.Skyline.Model.Databinding.Entities.Transition" sublist="Results!*" uimode="mixed">
+    <column name="Results!*.Value.PrecursorResult.PeptideResult.ResultFile.Replicate.Name" />
+    <column name="Precursor.Peptide.ModifiedSequence" />
+    <column name="Precursor.Peptide.MoleculeName" />
+    <column name="Precursor.Charge" />
+    <column name="Precursor.Mz" />
+    <column name="ProductMz" />
+    <column name="ProductCharge" />
+    <column name="FragmentIon" />
+    <column name="Results!*.Value.TransitionResultIsMs1" />
+    <column name="Results!*.Value.Area" />
+    <column name="Results!*.Value.RetentionTime" />
+    <column name="Results!*.Value.StartTime" />
+    <column name="Results!*.Value.EndTime" />
+    <column name="Results!*.Value.MassErrorPPM" />
+    <column name="Results!*.Value.Truncated" />
+  </view>
+</views>
