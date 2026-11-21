@@ -153,7 +153,10 @@ def group_view(destination_root, executable, selection, *, create=False):
         write_xml(root, staged)
         shutil.copyfile(cache, staged.with_suffix(".skyd"))
         current = cache.stat()
-        if (current.st_size, current.st_mtime_ns) != (stamp.st_size, stamp.st_mtime_ns) or source.read_bytes() != document:
+        if (
+            (current.st_size, current.st_mtime_ns) != (stamp.st_size, stamp.st_mtime_ns)
+            or source.read_bytes() != document
+        ):
             raise ValueError("Skyline 工程正在保存，请保存完成后再查看入选离子")
         # Retain the extracted chromatograms for ions that can be added back in Skyline.
         launch = [str(executable), f"--in={staged}", f"--out={output / filename}"]

@@ -189,7 +189,7 @@ class DesktopApi:
             if not matches:
                 return None
             path = Path(matches if isinstance(matches, str) else matches[0])
-        with self._backend.lock:
+        with self._backend.results_lock:
             folder, view_root, selection = self._selected_view(run_id, project, replicate)
             route, source, _, group = selection
             if path is None:
@@ -215,7 +215,7 @@ class DesktopApi:
         return [{key: group[key] for key in ("replicate", "ions", "samples")} for group in groups]
 
     def open_skyline_ions(self, run_id, project, replicate=None):
-        with self._backend.lock:
+        with self._backend.results_lock:
             _, view_root, selection = self._selected_view(run_id, project, replicate)
             path = selected_projects.group_view(view_root, self._backend.skyline(), selection, create=True)
             try:
@@ -247,8 +247,11 @@ class DesktopApi:
     def export_ratio_plot(self, run_id, updated=False):
         source = self._ratio_plot_path(run_id, updated)
         appendix = "-updated" if updated else ""
-        choice = self._window.create_file_dialog(webview.FileDialog.SAVE, save_filename=f"PRM-{run_id}-LH{appendix}.png",
-                                                file_types=("PNG (*.png)",))
+        choice = self._window.create_file_dialog(
+            webview.FileDialog.SAVE,
+            save_filename=f"PRM-{run_id}-LH{appendix}.png",
+            file_types=("PNG (*.png)",),
+        )
         if not choice:
             return ""
         dest = Path(choice if isinstance(choice, str) else choice[0])

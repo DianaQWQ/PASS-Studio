@@ -5,13 +5,19 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from inputs import apply_prm_schedule, rt_bounds
-from templates import ROOT
+from templates import ROOT, read_json
 
-ASSETS = {level: ROOT / "assets" / f"oxt-{level}.sky" for level in ("ms1", "ms2")}
-SEQUENCE = "CYIQNCPLG"
-MS2_IONS = ("y3", "b6")
+PROFILE = read_json(ROOT / "assets" / "oxt-profile.json")
+ASSETS = {level: ROOT / rel_path for level, rel_path in PROFILE["assets"].items()}
+SEQUENCE = PROFILE["sequence"]
+BOUNDARY_SEQUENCE = PROFILE["boundary_sequence"]
+EXTERNAL_ID = PROFILE["external_id"]
+MS2_IONS = tuple(PROFILE["ms2_default_ions"])
 LABELS = ("light", "heavy")
-DEFAULT_MS1_IONS = ("M", "M+1")
+DEFAULT_MS1_IONS = tuple(PROFILE["ms1_default_ions"])
+PLOT_TITLE = PROFILE["plot_title"]
+PLOT_LABEL = PROFILE["plot_label"]
+_SAMPLE_PATTERN = re.compile(PROFILE["sample_name_pattern"]) if PROFILE.get("sample_name_pattern") else None
 
 
 def configure_quantitation(choices, ms1_extraction, *, paired_template, ms2_ppm=None):
@@ -70,11 +76,12 @@ def ion_rank_limits():
 
 
 def preview_targets(template):
+    default_ions = "、".join(DEFAULT_MS1_IONS) + " / " + "、".join(f"{ion}⁺" for ion in MS2_IONS)
     return [
         dict(sequence=SEQUENCE, label=p.get("isotope_label", "light"), charge=int(p.attrib["charge"]),
              mz=float(p.attrib["precursor_mz"]), rt=template["expected_rt"] if p.get("charge") == "1" else None,
-             ionStatus="M、M+1 / y3⁺、b6⁺" if p.get("charge") == "1" else "诊断",
-             external_id="OXT")
+             ionStatus=default_ions if p.get("charge") == "1" else "诊断",
+             external_id=EXTERNAL_ID)
         for p in ET.parse(ASSETS["ms2"]).findall(".//peptide/precursor")
     ]
 
@@ -120,8 +127,10 @@ def ratio(light, heavy):
 
 
 def sample_name(sample):
+    if _SAMPLE_PATTERN is None:
+        return sample["name"]
     name = Path(sample["path"]).stem
-    match = re.search(r"_CSF_OXT_(WT|mut)_(?:female|male)_([^_]+)_PRM_", name)
+    match = _SAMPLE_PATTERN.search(name)
     return " ".join(match.groups()) if match else sample["name"]
 
 

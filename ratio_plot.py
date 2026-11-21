@@ -32,7 +32,7 @@ def _value_label(value, flag, show_numbers):
     return f"{value:.{5 if value < 0.01 else 3}f}{flag}"
 
 
-def render_ratio_plot(destination, rows, algorithm_name=None, *, updated=False):
+def render_ratio_plot(destination, rows, algorithm_name=None, *, updated=False, title=None, dataset_label=None):
     try:
         from matplotlib.backends.backend_agg import FigureCanvasAgg
         from matplotlib.figure import Figure
@@ -67,8 +67,9 @@ def render_ratio_plot(destination, rows, algorithm_name=None, *, updated=False):
     FigureCanvasAgg(figure)
     ax = figure.subplots()
     figure.subplots_adjust(left=0.118, right=0.973, top=0.745, bottom=bottom)
-    figure.text(0.118, 0.925, "OXT 轻标／重标面积比", fontproperties=bold, size=21, color=ink)
-    subtitle = f"{len(rows)} 针 CSF OXT · {algorithm_name or 'Skyline 自动积分'}"
+    figure.text(0.118, 0.925, title or "轻标／重标面积比", fontproperties=bold, size=21, color=ink)
+    label_prefix = f" {dataset_label}" if dataset_label else ""
+    subtitle = f"{len(rows)} 针{label_prefix} · {algorithm_name or 'Skyline 自动积分'}"
     if updated:
         subtitle += " · 积分更新后"
     figure.text(0.118, 0.865, subtitle,

@@ -122,7 +122,10 @@ def select_window(times, signals, baselines, peaks, fwhm, policy, limits):
     candidates = []
     for start in left_points:
         for end in right_points:
-            if end - start + 1 < policy["minimum_scans"] or not width_low <= (times[end] - times[start]) / fwhm <= width_high:
+            if (
+                end - start + 1 < policy["minimum_scans"]
+                or not width_low <= (times[end] - times[start]) / fwhm <= width_high
+            ):
                 continue
             fractions = []
             for label in CHANNELS:
@@ -201,7 +204,9 @@ def propose(xics, preset, *, check_companion=False, check_sensitivity=True):
     ratio = area_ratio(light_area, heavy_area)
     sensitivity = (ratio_sensitivity(times, light, heavy, (start, end), qc["boundary_perturbation_scans"], ratio)
                    if check_sensitivity else None)
-    if check_sensitivity and (sensitivity is None or sensitivity["maximum_relative_change"] > qc["maximum_neighbor_ratio_change"]):
+    if check_sensitivity and (
+        sensitivity is None or sensitivity["maximum_relative_change"] > qc["maximum_neighbor_ratio_change"]
+    ):
         flags.append("ratio_sensitive_to_boundary")
     return {
         "status": "review" if flags else "passes_screening",

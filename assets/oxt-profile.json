@@ -1,0 +1,14 @@
+{
+  "sequence": "CYIQNCPLG",
+  "boundary_sequence": "CYIQNCPLG[-1]-[Disulfide Bond@1-6]",
+  "external_id": "OXT",
+  "ms1_default_ions": ["M", "M+1"],
+  "ms2_default_ions": ["y3", "b6"],
+  "sample_name_pattern": "_CSF_OXT_(WT|mut)_(?:female|male)_([^_]+)_PRM_",
+  "plot_title": "OXT 轻标／重标面积比",
+  "plot_label": "CSF OXT",
+  "assets": {
+    "ms1": "assets/oxt-ms1.sky",
+    "ms2": "assets/oxt-ms2.sky"
+  }
+}

@@ -1,0 +1,59 @@
+{
+  "legacy_hidden_ids": [
+    "anther-40min-1.0"
+  ],
+  "default_settings": {
+    "mode": "prm-PASEF",
+    "product_min": 200,
+    "product_max": 1600,
+    "q1_tolerance": 0.055,
+    "analyzer": "tof",
+    "resolution": 50000,
+    "rt_width": 5,
+    "im_width": 0.3
+  },
+  "standard_templates": [
+    {
+      "id": "oxt-standard-1.0",
+      "sky_asset": "default-settings.sky",
+      "name": "OXT 标准品 · 20 min",
+      "version": "1.0",
+      "instrument": "timsTOF HT",
+      "mode": "prm-PASEF",
+      "scan_min": 150,
+      "scan_max": 1250,
+      "lc_method": "20min_sunshine_25_75_45%.m",
+      "ms_method": "prm_PASEF_Standards_1.24s cycletime_200ms_3min_0.3K0_sunshine.m",
+      "product_min": 150,
+      "product_max": 1250,
+      "q1_tolerance": 0.055,
+      "analyzer": "tof",
+      "resolution": 50000,
+      "rt_width": 3,
+      "im_width": 0.3
+    }
+  ],
+  "paired_templates": [
+    {
+      "id": "csf-oxt-40min-1.0",
+      "workflow": "oxt",
+      "enabled": true,
+      "has_library": false,
+      "name": "CSF OXT · 40 min",
+      "version": "1.0",
+      "instrument": "timsTOF HT",
+      "mode": "prm-PASEF",
+      "scan_min": 150,
+      "scan_max": 1250,
+      "lc_method": "40min_SS_25_75_0.15.m",
+      "ms_method": "prm_CSF_OXT_100ms_5min_SS_40minRT.m",
+      "analyzer": "centroided",
+      "resolution": 10,
+      "expected_rt": 22.6,
+      "review_rt_radius": 0.5,
+      "review_idotp": 0.9,
+      "plot_title": "OXT 轻标／重标面积比",
+      "plot_label": "CSF OXT"
+    }
+  ]
+}

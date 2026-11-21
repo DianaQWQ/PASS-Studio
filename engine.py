@@ -8,19 +8,24 @@ import re
 import shutil
 import subprocess
 import threading
+import traceback
 import xml.etree.ElementTree as ET
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from inputs import (apply_prm_schedule, canonical, inspect_sample, read_prm_schedule, read_targets,
-                    resolve_sample_targets, rt_bounds, select_products)
+from inputs import (
+    apply_prm_schedule, canonical, inspect_sample, read_prm_schedule, read_targets,
+    resolve_sample_targets, rt_bounds, select_products,
+)
 import oxt
-from integration_algorithms import ALGORITHMS, DEFAULT_ALGORITHM, oxt_preview_settings, prepare_template, write_boundaries
+from integration_algorithms import (
+    ALGORITHMS, DEFAULT_ALGORITHM, oxt_preview_settings, prepare_template, write_boundaries,
+)
 from ratio_plot import RATIO_PLOT, render_ratio_plot
 from recycle_bin import recycle
-from templates import LEGACY_DEMO_ID, ROOT, TemplateStore, method_groups, read_json, write_json, write_xml
+from templates import LEGACY_HIDDEN_IDS, ROOT, TemplateStore, method_groups, read_json, write_json, write_xml
 
 HIDE = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 VIEW = ROOT / "ms2.skyr"
@@ -229,6 +234,7 @@ class Workbench:
         self.templates = TemplateStore(self.data / "templates")
         self.config_path = self.data / "config.json"
         self.lock = threading.RLock()
+        self.results_lock = threading.RLock()
         self.job = None
         self.cancelled = threading.Event()
         self.proc = None
@@ -316,122 +322,186 @@ class Workbench:
                     target_error=target_error, schedule=schedule, rt_error=rt_error,
                     target_rt_error=target_rt_error, oxt_rt_error=oxt_rt_error)
 
-    def start(self, paths, target_file, choices, output_dir="", algorithm_id=DEFAULT_ALGORITHM, rt_file="",
-              ion_ranks=None, ms1_extraction="template", ms2_ppm=None, template_id=None, sample_inputs=None):
+    def _ensure_idle(self):
         with self.lock:
             if self.job and self.job["status"] == "running":
                 raise ValueError("当前已有运行中的任务")
-            if template_id == "":
-                raise ValueError("请先载入定量预设")
-            plan = self.preview(paths, target_file, rt_file, template_id, sample_inputs)
-            samples, groups, targets = plan["samples"], plan["groups"], plan["targets"]
-            if not samples or any(s["missing"] or s["error"] for s in samples):
-                raise ValueError("请先完成原始文件检查")
-            selected = []
-            for i, group in enumerate(groups):
-                chosen = template_id or choices.get(str(i)) or group["choice"]
-                match = next((t for t in group["matches"] if t["id"] == chosen), None)
-                if not match:
-                    raise ValueError("每个采集方法都须匹配并选定一个模板")
-                selected.append(match)
-            fixed_oxt = any(t.get("workflow") == "oxt" for t in selected)
-            algorithm = ALGORITHMS.get(algorithm_id)
-            if algorithm is None or (algorithm.plan and not fixed_oxt):
-                raise ValueError("所选积分算法不适用于本批采集模板")
-            if fixed_oxt and len(selected) != 1:
-                raise ValueError("请将 CSF OXT 与其他采集方法分成不同任务")
-            quantitation = oxt.configure_quantitation(ion_ranks, ms1_extraction,
-                                                      paired_template=fixed_oxt, ms2_ppm=ms2_ppm)
-            if fixed_oxt and len({Path(s["path"]).name.casefold() for s in samples}) != len(samples):
-                raise ValueError("OXT 任务中每个 .d 文件名须唯一，以便区分 Skyline 中的样品")
-            if plan["sample_errors"]:
-                path, reason = next(iter(plan["sample_errors"].items()))
-                raise ValueError(f"{Path(path).name}：{reason}")
-            assigned = plan["sample_targets"]
-            if not fixed_oxt and (plan["target_error"] or not (targets or assigned)):
-                raise ValueError(plan["target_error"] or "请输入 PRM 靶标 CSV")
-            rt_error = plan["rt_error"] or plan["oxt_rt_error" if fixed_oxt else "target_rt_error"]
-            if rt_error:
-                raise ValueError(rt_error)
-            executable = self.skyline()
-            if not executable or not executable.is_file():
-                raise ValueError("未找到 SkylineCmd.exe，请在参数模板页设置路径")
-            run_id = datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid4().hex[:8]
-            output_dir = output_dir.strip()
-            try:
-                root = Path(output_dir).expanduser().resolve() if output_dir else self.runs
-                folder = root / run_id
-                folder.mkdir(parents=True)
-            except (OSError, ValueError) as error:
-                raise ValueError(f"无法创建结果文件夹 {output_dir or self.runs}。{error}") from error
-            job = dict(id=run_id, status="running", stage="检查 Skyline 版本", total=len(samples),
-                       completed=0, projects=[], commands=[], samples=samples, error="",
-                       progress_steps=0, progress_active=0.0,
-                       workflow="oxt" if fixed_oxt else "ms2", output_folder=str(folder),
-                       template_ids=[t["id"] for t in selected],
-                       integration_algorithm={"id": algorithm_id, "name": algorithm.name},
-                       skyline_path=str(executable),
-                       target_file=str(Path(target_file).resolve()) if target_file and not fixed_oxt else "")
-            try:
-                schedule = []
-                if target_file and not fixed_oxt:
-                    shutil.copyfile(target_file, folder / "targets.csv")
-                    targets = read_targets(folder / "targets.csv")
-                if rt_file:
-                    snapshot = folder / PRM_SCHEDULE_CSV
-                    shutil.copyfile(rt_file, snapshot)
-                    schedule = read_prm_schedule(snapshot)
-                    job["rt_file"] = str(Path(rt_file).resolve())
-                    if fixed_oxt:
-                        selected[0], _ = oxt.configure_rt(selected[0], schedule)
-                        job["rt_search_window"] = selected[0]["rt_search_window"]
-                        job["expected_rt"] = selected[0]["expected_rt"]
-                    elif not assigned:
-                        targets = apply_prm_schedule(targets, schedule)
-                if assigned:
-                    if targets != plan["targets"] or schedule != plan["schedule"]:
-                        assigned, errors = resolve_sample_targets(samples, sample_inputs, targets, schedule)
-                        if errors:
-                            path, reason = next(iter(errors.items()))
-                            raise ValueError(f"{Path(path).name}：{reason}")
-                    # A Skyline document applies every target to every replicate it contains.
-                    by_targets = {}
-                    for sample in samples:
-                        items = assigned[sample["path"]]
-                        key = json.dumps(items, sort_keys=True)
-                        group = by_targets.setdefault(key, dict(samples=[], targets=items))
-                        group["samples"].append(sample)
-                    groups = list(by_targets.values())
-                    selected = [selected[0]] * len(groups)
-                    job["sample_target_file"] = "sample-targets.json"
-                    write_json(folder / job["sample_target_file"], [
-                        dict(project=f"method-{i:02}/result.sky", samples=[
-                            dict(path=s["path"], input=sample_inputs.get(s["path"], "")) for s in group["samples"]],
-                             targets=[{k: v for k, v in t.items() if k != "masses"} for t in group["targets"]])
-                        for i, group in enumerate(groups, 1)])
+
+    def _validate_start_plan(self, paths, target_file, choices, output_dir, algorithm_id, rt_file,
+                             ion_ranks, ms1_extraction, ms2_ppm, template_id, sample_inputs):
+        if template_id == "":
+            raise ValueError("请先载入定量预设")
+        plan = self.preview(paths, target_file, rt_file, template_id, sample_inputs)
+        samples, groups, targets = plan["samples"], plan["groups"], plan["targets"]
+        if not samples or any(s["missing"] or s["error"] for s in samples):
+            raise ValueError("请先完成原始文件检查")
+        selected = []
+        for i, group in enumerate(groups):
+            chosen = template_id or choices.get(str(i)) or group["choice"]
+            match = next((t for t in group["matches"] if t["id"] == chosen), None)
+            if not match:
+                raise ValueError("每个采集方法都须匹配并选定一个模板")
+            selected.append(match)
+        fixed_oxt = any(t.get("workflow") == "oxt" for t in selected)
+        algorithm = ALGORITHMS.get(algorithm_id)
+        if algorithm is None or (algorithm.plan and not fixed_oxt):
+            raise ValueError("所选积分算法不适用于本批采集模板")
+        if fixed_oxt and len(selected) != 1:
+            raise ValueError("请将配对定量模板与其他采集方法分成不同任务")
+        quantitation = oxt.configure_quantitation(
+            ion_ranks, ms1_extraction, paired_template=fixed_oxt, ms2_ppm=ms2_ppm,
+        )
+        if fixed_oxt and len({Path(s["path"]).name.casefold() for s in samples}) != len(samples):
+            raise ValueError("配对定量任务中每个 .d 文件名须唯一，以便区分 Skyline 中的样品")
+        if plan["sample_errors"]:
+            path, reason = next(iter(plan["sample_errors"].items()))
+            raise ValueError(f"{Path(path).name}：{reason}")
+        assigned = plan["sample_targets"]
+        if not fixed_oxt and (plan["target_error"] or not (targets or assigned)):
+            raise ValueError(plan["target_error"] or "请输入 PRM 靶标 CSV")
+        rt_error = plan["rt_error"] or plan["oxt_rt_error" if fixed_oxt else "target_rt_error"]
+        if rt_error:
+            raise ValueError(rt_error)
+        executable = self.skyline()
+        if not executable or not executable.is_file():
+            raise ValueError("未找到 SkylineCmd.exe，请在参数模板页设置路径")
+        output_dir = output_dir.strip()
+        try:
+            root = Path(output_dir).expanduser().resolve() if output_dir else self.runs
+        except (OSError, ValueError) as error:
+            raise ValueError(f"无法解析结果文件夹 {output_dir or self.runs}。{error}") from error
+        return dict(
+            plan=plan, samples=samples, groups=groups, selected=selected, targets=targets,
+            fixed_oxt=fixed_oxt, algorithm=algorithm, algorithm_id=algorithm_id,
+            quantitation=quantitation, assigned=assigned, executable=executable, root=root,
+        )
+
+    @staticmethod
+    def _group_assigned_samples(folder, samples, assigned, sample_inputs):
+        # A Skyline document applies every target to every replicate it contains.
+        by_targets = {}
+        for sample in samples:
+            items = assigned[sample["path"]]
+            key = json.dumps(items, sort_keys=True)
+            group = by_targets.setdefault(key, dict(samples=[], targets=items))
+            group["samples"].append(sample)
+        groups = list(by_targets.values())
+        write_json(
+            folder / "sample-targets.json",
+            [
+                dict(
+                    project=f"method-{i:02}/result.sky",
+                    samples=[dict(path=s["path"], input=sample_inputs.get(s["path"], "")) for s in group["samples"]],
+                    targets=[{k: v for k, v in t.items() if k != "masses"} for t in group["targets"]],
+                )
+                for i, group in enumerate(groups, 1)
+            ],
+        )
+        return groups
+
+    def _prepare_run_folder(self, state, target_file, rt_file, sample_inputs):
+        plan = state["plan"]
+        samples = state["samples"]
+        groups = state["groups"]
+        selected = state["selected"]
+        targets = state["targets"]
+        fixed_oxt = state["fixed_oxt"]
+        algorithm = state["algorithm"]
+        root = state["root"]
+        run_id = datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid4().hex[:8]
+        folder = root / run_id
+        try:
+            folder.mkdir(parents=True)
+        except OSError as error:
+            raise ValueError(f"无法创建结果文件夹 {root}。{error}") from error
+
+        location_file = self.run_locations / f"{run_id}.json" if root != self.runs else None
+        job = dict(
+            id=run_id, status="running", stage="检查 Skyline 版本", total=len(samples),
+            completed=0, projects=[], commands=[], samples=samples, error="",
+            progress_steps=0, progress_active=0.0,
+            workflow="oxt" if fixed_oxt else "ms2", output_folder=str(folder),
+            template_ids=[t["id"] for t in selected],
+            integration_algorithm={"id": state["algorithm_id"], "name": algorithm.name},
+            skyline_path=str(state["executable"]),
+            target_file=str(Path(target_file).resolve()) if target_file and not fixed_oxt else "",
+        )
+        try:
+            schedule = []
+            if target_file and not fixed_oxt:
+                shutil.copyfile(target_file, folder / "targets.csv")
+                targets = read_targets(folder / "targets.csv")
+            if rt_file:
+                snapshot = folder / PRM_SCHEDULE_CSV
+                shutil.copyfile(rt_file, snapshot)
+                schedule = read_prm_schedule(snapshot)
+                job["rt_file"] = str(Path(rt_file).resolve())
                 if fixed_oxt:
-                    job["quantitation"] = quantitation
-                    sources = len({Path(sample["path"]).parent for sample in samples})
-                    steps_per_level = sources + 1
-                    if algorithm.plan:
-                        steps_per_level += 2
-                    if "rt_search_window" in job:
-                        steps_per_level += sources + 1
-                    job["progress_total"] = 3 + 2 * steps_per_level
-                else:
-                    job["progress_total"] = 2 + len(samples) + 2 * len(groups)
-                write_json(folder / "run.json", job)
-                if root != self.runs:
-                    self.run_locations.mkdir(exist_ok=True)
-                    write_json(self.run_locations / f"{run_id}.json", {"folder": str(folder)})
-            except OSError as error:
-                raise ValueError(f"无法保存任务到 {folder}。{error}") from error
+                    selected[0], _ = oxt.configure_rt(selected[0], schedule)
+                    job["rt_search_window"] = selected[0]["rt_search_window"]
+                    job["expected_rt"] = selected[0]["expected_rt"]
+                elif not state["assigned"]:
+                    targets = apply_prm_schedule(targets, schedule)
+            assigned = state["assigned"]
+            if assigned:
+                if targets != plan["targets"] or schedule != plan["schedule"]:
+                    assigned, errors = resolve_sample_targets(samples, sample_inputs, targets, schedule)
+                    if errors:
+                        path, reason = next(iter(errors.items()))
+                        raise ValueError(f"{Path(path).name}：{reason}")
+                groups = self._group_assigned_samples(folder, samples, assigned, sample_inputs)
+                selected = [selected[0]] * len(groups)
+                job["sample_target_file"] = "sample-targets.json"
+            if fixed_oxt:
+                job["quantitation"] = state["quantitation"]
+                sources = len({Path(sample["path"]).parent for sample in samples})
+                steps_per_level = sources + 1 + (2 if algorithm.plan else 0) + (
+                    sources + 1 if "rt_search_window" in job else 0
+                )
+                job["progress_total"] = 3 + 2 * steps_per_level
+            else:
+                job["progress_total"] = 2 + len(samples) + 2 * len(groups)
+            write_json(folder / "run.json", job)
+            if location_file is not None:
+                self.run_locations.mkdir(exist_ok=True)
+                write_json(location_file, {"folder": str(folder)})
+        except Exception:
+            shutil.rmtree(folder, ignore_errors=True)
+            if location_file is not None:
+                location_file.unlink(missing_ok=True)
+            raise
+        return folder, location_file, job, groups, selected, targets
+
+    def _launch_job(self, folder, location_file, job, executable, groups, selected, targets, algorithm):
+        with self.lock:
+            if self.job and self.job["status"] == "running":
+                shutil.rmtree(folder, ignore_errors=True)
+                if location_file is not None:
+                    location_file.unlink(missing_ok=True)
+                raise ValueError("当前已有运行中的任务")
             self.job = job
             self.cancelled.clear()
-            self.worker = threading.Thread(target=self._run, args=(folder, executable, groups, selected, targets, algorithm),
-                                           daemon=True)
+            self.worker = threading.Thread(
+                target=self._run,
+                args=(folder, executable, groups, selected, targets, algorithm),
+                daemon=True,
+            )
             self.worker.start()
             return self.status()
+
+    def start(self, paths, target_file, choices, output_dir="", algorithm_id=DEFAULT_ALGORITHM, rt_file="",
+              ion_ranks=None, ms1_extraction="template", ms2_ppm=None, template_id=None, sample_inputs=None):
+        self._ensure_idle()
+        plan = self._validate_start_plan(
+            paths, target_file, choices, output_dir, algorithm_id, rt_file,
+            ion_ranks, ms1_extraction, ms2_ppm, template_id, sample_inputs,
+        )
+        folder, location_file, job, groups, selected, targets = self._prepare_run_folder(
+            plan, target_file, rt_file, sample_inputs,
+        )
+        return self._launch_job(
+            folder, location_file, job, plan["executable"], groups, selected, targets, plan["algorithm"],
+        )
 
     def status(self):
         with self.lock:
@@ -504,7 +574,9 @@ class Workbench:
                 if template.get("workflow") == "oxt":
                     fragment_rows, quant_rows = self._group_oxt(folder, executable, group, template, algorithm)
                 else:
-                    fragment_rows, quant_rows = self._group(folder, i, executable, group, template, group.get("targets", targets))
+                    fragment_rows, quant_rows = self._group(
+                        folder, i, executable, group, template, group.get("targets", targets),
+                    )
                 all_fragments.extend(fragment_rows)
                 all_quant.extend(quant_rows)
             if self.cancelled.is_set():
@@ -519,7 +591,14 @@ class Workbench:
                 try:
                     integration = self.job["integration_algorithm"]
                     name = integration["name"] if integration["id"] != DEFAULT_ALGORITHM else None
-                    render_ratio_plot(folder / RATIO_PLOT, all_quant, name)
+                    template = templates[0] if templates else {}
+                    render_ratio_plot(
+                        folder / RATIO_PLOT,
+                        all_quant,
+                        name,
+                        title=template.get("plot_title") or oxt.PLOT_TITLE,
+                        dataset_label=template.get("plot_label") or oxt.PLOT_LABEL,
+                    )
                     image["ratio_plot"] = RATIO_PLOT
                 except (OSError, RuntimeError, ValueError) as error:
                     image["ratio_plot_error"] = str(error)
@@ -531,7 +610,13 @@ class Workbench:
         except InterruptedError:
             self._update(folder, status="cancelled", stage="已取消")
         except Exception as error:
-            self._update(folder, status="failed", stage="失败", error=str(error))
+            detail = traceback.format_exc()
+            try:
+                with (folder / "skyline.log").open("a", encoding="utf-8") as log:
+                    log.write(f"\n[ERROR] {error}\n{detail}\n")
+            except OSError:
+                pass
+            self._update(folder, status="failed", stage="失败", error=str(error), traceback=detail)
 
     def _import_oxt_results(self, folder, executable, settings, document, sources, replicates):
         for i, (source, names) in enumerate(sources.items()):
@@ -543,7 +628,8 @@ class Workbench:
             self._advance(folder)
         verify_replicates(document, replicates)
 
-    def _scheduled_oxt_picks(self, folder, executable, level, route, dest, sources, replicates, quantitation, rt_window):
+    def _scheduled_oxt_picks(self, folder, executable, level, route, dest, sources,
+                             replicates, quantitation, rt_window):
         with TemporaryDirectory(prefix="rt-search-", dir=dest.resolve()) as temporary:
             settings = Path(temporary) / "scheduled-template.sky"
             document = settings.with_name("scheduled.sky")
@@ -630,8 +716,11 @@ class Workbench:
                 for name, result in results[level].items():
                     pick = picks[name]
                     planned = pick["boundaries_min"]
-                    actual = [[stats["start"], stats["end"]] for stats in result.values()
-                              if algorithm.plan or any(area is not None and area > 0 for area in stats["areas"].values())]
+                    actual = [
+                        [stats["start"], stats["end"]]
+                        for stats in result.values()
+                        if algorithm.plan or any(area is not None and area > 0 for area in stats["areas"].values())
+                    ]
                     if planned is None:
                         if any(area is not None and area > 0 for trace in result.values()
                                for area in trace["areas"].values()):
@@ -708,7 +797,7 @@ class Workbench:
                                         error=f"无法读取任务记录，请检查结果目录 {folder}"))
                 continue
             projects = item.get("projects", [])
-            if projects and all(p["template"]["id"] == LEGACY_DEMO_ID for p in projects):
+            if projects and all(p["template"]["id"] in LEGACY_HIDDEN_IDS for p in projects):
                 continue
             if item["status"] == "running" and (not active or item["id"] != active["id"]):
                 item = item | {"status": "interrupted", "stage": "已中断"}
@@ -728,9 +817,10 @@ class Workbench:
 
     def delete_run(self, run_id, displayed_folder):
         with self.lock:
-            folder = self.run_folder(run_id)
             if self.job and self.job["id"] == run_id and self.job["status"] == "running":
                 raise ValueError("正在分析的任务不能删除")
+        with self.results_lock:
+            folder = self.run_folder(run_id)
             try:
                 target = self._checked_result_directory(folder, run_id)
                 if not displayed_folder or target != Path(displayed_folder).resolve(strict=True):
@@ -757,10 +847,11 @@ class Workbench:
                     recycle(path)
             except (OSError, KeyError) as error:
                 raise ValueError(f"无法删除结果，若 Skyline 正打开该任务的工程，请关闭后重试。{error}") from error
-            if self.job and self.job["id"] == run_id:
-                self.job = None
             location = self.run_locations / f"{run_id}.json"
             location.unlink(missing_ok=True)
+        with self.lock:
+            if self.job and self.job["id"] == run_id:
+                self.job = None
 
     @staticmethod
     def _checked_result_directory(folder, run_id):
@@ -773,13 +864,21 @@ class Workbench:
     def ensure_ratio_plot(self, run_id):
         folder = self.run_folder(run_id)
         plot = folder / RATIO_PLOT
-        with self.lock:
+        with self.results_lock:
             run = read_json(folder / "run.json")
             if run.get("workflow") != "oxt" or run["status"] != "complete":
                 raise ValueError("比值图适用于已完成的 OXT 定量任务")
             if not plot.is_file():
                 integration = run.get("integration_algorithm", {})
                 name = integration.get("name") if integration.get("id") != DEFAULT_ALGORITHM else None
+                template_meta = folder / "template.json"
+                template = read_json(template_meta) if template_meta.is_file() else {}
                 with (folder / "quantification.csv").open(encoding="utf-8-sig", newline="") as stream:
-                    render_ratio_plot(plot, csv.DictReader(stream), name)
+                    render_ratio_plot(
+                        plot,
+                        csv.DictReader(stream),
+                        name,
+                        title=template.get("plot_title") or oxt.PLOT_TITLE,
+                        dataset_label=template.get("plot_label") or oxt.PLOT_LABEL,
+                    )
         return plot

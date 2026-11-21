@@ -303,9 +303,13 @@ def sample_peptides(text, shared, sample_path):
                     uri = (Path(sample_path) / "analysis.tdf").as_uri() + "?mode=ro&immutable=1"
                     with closing(sqlite3.connect(uri, uri=True)) as db:
                         columns = {row[1] for row in db.execute("PRAGMA table_info(PrmTargets)")}
-                        acquisition = (db.execute("SELECT Description, Charge, MonoisotopicMz, Time, OneOverK0 "
-                                                  "FROM PrmTargets").fetchall()
-                                       if {"Description", "Charge", "MonoisotopicMz", "Time", "OneOverK0"} <= columns else [])
+                        acquisition = (
+                            db.execute(
+                                "SELECT Description, Charge, MonoisotopicMz, Time, OneOverK0 FROM PrmTargets"
+                            ).fetchall()
+                            if {"Description", "Charge", "MonoisotopicMz", "Time", "OneOverK0"} <= columns
+                            else []
+                        )
                 rows = [(charge_value(z), number(mz, "Q1"), number(rt, "RT") / 60, number(im, "1/K0"))
                         for desc, z, mz, rt, im in acquisition if (desc or "").strip().upper() == sequence]
                 if not rows:
@@ -361,7 +365,11 @@ def select_products(targets, template, library=()):
         products = target["products"]
         key = canonical(target["sequence"]), target["charge"]
         prior = verified.get(key)
-        if target["kind"] == "peptide" and prior and abs(prior["mz"] - target["mz"]) <= target["mz"] * IDENTITY_PPM / 1e6:
+        if (
+            target["kind"] == "peptide"
+            and prior
+            and abs(prior["mz"] - target["mz"]) <= target["mz"] * IDENTITY_PPM / 1e6
+        ):
             products = [p | {"source": "模板已验证离子对"} for p in prior["products"]]
         low, high = template["product_min"], template["product_max"]
         candidates = products or list(theoretical(target, low, high))

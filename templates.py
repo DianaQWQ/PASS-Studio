@@ -8,25 +8,8 @@ from pathlib import Path
 from inputs import number, read_targets
 
 ROOT = Path(__file__).resolve().parent
-LEGACY_DEMO_ID = "anther-40min-1.0"
-OXT_STANDARD_ID = "oxt-standard-1.0"
+BUILTIN_TEMPLATES_PATH = ROOT / "assets" / "builtin-templates.json"
 MATCH_KEYS = ("instrument", "mode", "scan_min", "scan_max", "lc_method", "ms_method")
-DEFAULTS = dict(mode="prm-PASEF", product_min=200, product_max=1600, q1_tolerance=0.055,
-                analyzer="tof", resolution=50000, rt_width=5, im_width=0.3)
-OXT = DEFAULTS | dict(
-    name="OXT 标准品 · 20 min", version="1.0", instrument="timsTOF HT",
-    scan_min=150, scan_max=1250, lc_method="20min_sunshine_25_75_45%.m",
-    ms_method="prm_PASEF_Standards_1.24s cycletime_200ms_3min_0.3K0_sunshine.m",
-    product_min=150, product_max=1250, rt_width=3,
-)
-CSF_OXT = dict(
-    id="csf-oxt-40min-1.0", workflow="oxt", enabled=True, has_library=False,
-    name="CSF OXT · 40 min", version="1.0", instrument="timsTOF HT", mode="prm-PASEF",
-    scan_min=150, scan_max=1250, lc_method="40min_SS_25_75_0.15.m",
-    ms_method="prm_CSF_OXT_100ms_5min_SS_40minRT.m",
-    analyzer="centroided", resolution=10, expected_rt=22.6, review_rt_radius=0.5,
-    review_idotp=0.9,
-)
 
 
 def write_json(path, data):
@@ -44,22 +27,49 @@ def read_json(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+_BUILTIN_CATALOG = read_json(BUILTIN_TEMPLATES_PATH)
+LEGACY_HIDDEN_IDS = tuple(_BUILTIN_CATALOG.get("legacy_hidden_ids", ()))
+LEGACY_DEMO_ID = LEGACY_HIDDEN_IDS[0] if LEGACY_HIDDEN_IDS else "anther-40min-1.0"
+DEFAULTS = _BUILTIN_CATALOG["default_settings"]
+STANDARD_TEMPLATES = tuple(_BUILTIN_CATALOG.get("standard_templates", ()))
+PAIRED_TEMPLATES = tuple(_BUILTIN_CATALOG.get("paired_templates", ()))
+OXT_STANDARD_ID = STANDARD_TEMPLATES[0]["id"] if STANDARD_TEMPLATES else "oxt-standard-1.0"
+OXT = (
+    {k: v for k, v in STANDARD_TEMPLATES[0].items() if k not in ("id", "sky_asset")}
+    if STANDARD_TEMPLATES
+    else DEFAULTS
+)
+CSF_OXT = PAIRED_TEMPLATES[0] if PAIRED_TEMPLATES else {}
+
+
 class TemplateStore:
     def __init__(self, directory):
         self.directory = directory
         self.deleted = directory / ".deleted"
         directory.mkdir(parents=True, exist_ok=True)
-        if not (directory / OXT_STANDARD_ID).exists() and not (self.deleted / OXT_STANDARD_ID).exists():
-            self.add(OXT | {"sky": str(ROOT / "default-settings.sky")}, OXT_STANDARD_ID)
+        for entry in STANDARD_TEMPLATES:
+            tid = entry["id"]
+            if not (directory / tid).exists() and not (self.deleted / tid).exists():
+                values = {k: v for k, v in entry.items() if k not in ("id", "sky_asset")}
+                self.add(values | {"sky": str(ROOT / entry["sky_asset"])}, tid)
+
+    def _paired_enabled_path(self, template_id):
+        if template_id == "csf-oxt-40min-1.0":
+            return self.directory / "csf-oxt-enabled.json"
+        return self.directory / f"{template_id}-enabled.json"
 
     def list(self):
-        oxt = CSF_OXT.copy()
-        settings = self.directory / "csf-oxt-enabled.json"
-        if settings.exists():
-            oxt["enabled"] = read_json(settings)["enabled"]
-        templates = [] if (self.deleted / oxt["id"]).exists() else [oxt]
+        templates = []
+        for paired in PAIRED_TEMPLATES:
+            if (self.deleted / paired["id"]).exists():
+                continue
+            item = paired.copy()
+            settings = self._paired_enabled_path(paired["id"])
+            if settings.exists():
+                item["enabled"] = read_json(settings)["enabled"]
+            templates.append(item)
         for path in sorted(self.directory.glob("*/template.json")):
-            if path.parent.name == LEGACY_DEMO_ID:
+            if path.parent.name in LEGACY_HIDDEN_IDS:
                 continue
             try:
                 templates.append(read_json(path))
@@ -84,12 +94,15 @@ class TemplateStore:
         destination = self.deleted / template_id
         if destination.resolve() != root / ".deleted" / template_id or destination.exists():
             raise ValueError("模板归档已存在，请检查模板目录")
-        if template_id == CSF_OXT["id"]:
+        if any(p["id"] == template_id for p in PAIRED_TEMPLATES):
             # This template uses shipped assets. Record its removal in this installation.
             destination.mkdir()
             return
         source = self.directory / template_id
-        if source.resolve(strict=True) != root / template_id or read_json(source / "template.json").get("id") != template_id:
+        if (
+            source.resolve(strict=True) != root / template_id
+            or read_json(source / "template.json").get("id") != template_id
+        ):
             raise ValueError("模板目录无效")
         source.rename(destination)
 
@@ -99,7 +112,7 @@ class TemplateStore:
             raise ValueError("模板不存在")
         template["enabled"] = bool(enabled)
         if template.get("workflow") == "oxt":
-            write_json(self.directory / "csf-oxt-enabled.json", {"enabled": template["enabled"]})
+            write_json(self._paired_enabled_path(template_id), {"enabled": template["enabled"]})
         else:
             write_json(self.folder(template) / "template.json", template)
 

@@ -103,7 +103,11 @@ def _different(before, after, route):
     # Saving a filtered copy can change its aggregate apex without moving an integration boundary.
     for key in ("ratio", "light_area", "heavy_area", "light_start", "light_end", "heavy_start", "heavy_end", "ions"):
         a, b = start[key], end[key]
-        equal = math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-9) if isinstance(a, float) and isinstance(b, float) else a == b
+        equal = (
+            math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-9)
+            if isinstance(a, float) and isinstance(b, float)
+            else a == b
+        )
         if not equal:
             return True
     return False
@@ -209,14 +213,30 @@ def refresh(folder, route, document, group):
                 level=_level(route), source=str(document), sources=_sources(previous_meta))
     destination = folder / "integration-updates" / meta["revision"]
     destination.mkdir(parents=True)
-    _write_report(destination / "quantification.csv", updated, list(dict.fromkeys(key for row in updated for key in row)))
-    _write_report(destination / "fragments.csv", fragments, list(dict.fromkeys(key for row in fragments for key in row)))
+    _write_report(
+        destination / "quantification.csv",
+        updated,
+        list(dict.fromkeys(key for row in updated for key in row)),
+    )
+    _write_report(
+        destination / "fragments.csv",
+        fragments,
+        list(dict.fromkeys(key for row in fragments for key in row)),
+    )
     comparison_fields = ["sample", "replicate", "level", "ratio_change"] + [
         f"{prefix}_{field}" for prefix in ("before", "after") for field in (*MEASUREMENTS, "ions")
     ]
     _write_report(destination / "comparison.csv", differences, comparison_fields)
     name = algorithm.get("name") if algorithm.get("id") != "skyline" else None
-    render_ratio_plot(destination / RATIO_PLOT, updated, name, updated=True)
+    template = project.get("template", {})
+    render_ratio_plot(
+        destination / RATIO_PLOT,
+        updated,
+        name,
+        updated=True,
+        title=template.get("plot_title") or oxt.PLOT_TITLE,
+        dataset_label=template.get("plot_label") or oxt.PLOT_LABEL,
+    )
     write_json(destination / "revision.json", meta)
     write_json(destination.parent / "latest.json", meta)
     return {"changed": len(changed), "update": comparison(folder)}

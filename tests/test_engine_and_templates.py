@@ -1,0 +1,204 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import threading
+import time
+import unittest
+from unittest.mock import patch
+import xml.etree.ElementTree as ET
+
+import engine
+import integration_algorithms as ia
+import ratio_plot
+import templates
+from tests.test_inputs import _create_sample_d, _peptide_mz
+
+
+class EngineAndTemplatesTests(unittest.TestCase):
+    def test_summarize_report_aggregates_positive_areas_and_qc(self):
+        mz = _peptide_mz("PEPTIDE", 2)
+        targets = [{
+            "external_id": "P1",
+            "sequence": "PEPTIDE",
+            "charge": 2,
+            "mz": mz,
+            "rt": 12.5,
+            "im": 0.95,
+            "kind": "peptide",
+            "products": [
+                {"fragment": "y3", "product_mz": 350.2, "product_charge": 1, "source": "提供的离子对"},
+                {"fragment": "y4", "product_mz": 474.2, "product_charge": 1, "source": "理论候选·待复核"},
+            ],
+        }]
+        runs = [("001_s1", {"name": "s1", "path": "C:\\raw\\s1.d"})]
+        template = {"name": "T", "version": "1.0", "rt_width": 2.0}
+        header = "\t".join(engine.PEAK_COLUMNS) + "\n"
+        r1 = f"001_s1\tPEPTIDE\t\t2\t{mz:.6f}\t350.2\t1\ty3\tfalse\t100.5\t12.5\t12.3\t12.7\t1.0\tfalse\n"
+        r2 = f"001_s1\tPEPTIDE\t\t2\t{mz:.6f}\t474.2\t1\ty4\tfalse\t0\t12.5\t12.3\t12.7\t2.0\ttrue\n"
+
+        with TemporaryDirectory() as tmp:
+            tsv = Path(tmp) / "skyline-ms2.tsv"
+            tsv.write_text(header + r1 + r2, encoding="utf-8-sig")
+            frags, quant = engine.summarize(tsv, targets, runs, template)
+            self.assertEqual(len(frags), 2)
+            self.assertEqual(frags[1]["area"], 0.0)
+            self.assertEqual(len(quant), 1)
+            self.assertAlmostEqual(quant[0]["ms2_area"], 100.5)
+            self.assertEqual(quant[0]["detected_fragments"], 1)
+            self.assertEqual(quant[0]["total_fragments"], 2)
+            self.assertIn("部分碎片缺失或无正峰", quant[0]["qc"])
+            self.assertIn("峰截断", quant[0]["qc"])
+            self.assertIn("离子对待复核", quant[0]["qc"])
+
+    def test_verify_targets_and_replicates(self):
+        mz = _peptide_mz("PEPTIDE", 2)
+        sky_xml = (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            "<srm_settings><settings_summary><measured_results>"
+            '<replicate name="001_s1"><sample_file file_path="C:\\raw\\s1.d" /></replicate>'
+            "</measured_results></settings_summary>"
+            '<peptide_list><peptide sequence="PEPTIDE" modified_sequence="PEPTIDE" '
+            'explicit_retention_time="12.5" explicit_retention_time_window="2.0">'
+            f'<precursor charge="2" precursor_mz="{mz:.6f}" explicit_ion_mobility="0.95" '
+            'explicit_ion_mobility_units="inverse_K0_Vsec_per_cm2" />'
+            "</peptide></peptide_list></srm_settings>"
+        )
+        with TemporaryDirectory() as tmp:
+            sky = Path(tmp) / "doc.sky"
+            sky.write_text(sky_xml, encoding="utf-8")
+            sky.with_suffix(".skyd").write_bytes(b"cache")
+            targets = [{"sequence": "PEPTIDE", "charge": 2, "mz": mz, "rt": 12.5, "im": 0.95}]
+            engine.verify_targets(sky, targets, {"rt_width": 2.0})
+            engine.verify_replicates(sky, [("001_s1", {"path": "C:\\raw\\s1.d"})])
+
+    def test_template_store_lifecycle_and_method_groups(self):
+        with TemporaryDirectory() as tmp:
+            store = templates.TemplateStore(Path(tmp) / "templates")
+            listed = store.list()
+            ids = {t["id"] for t in listed}
+            self.assertIn("csf-oxt-40min-1.0", ids)
+            self.assertIn("oxt-standard-1.0", ids)
+
+            store.set_enabled("csf-oxt-40min-1.0", False)
+            oxt_tpl = next(t for t in store.list() if t["id"] == "csf-oxt-40min-1.0")
+            self.assertFalse(oxt_tpl["enabled"])
+
+            sample = {
+                "instrument": "timsTOF HT",
+                "mode": "prm-PASEF",
+                "scan_min": 150,
+                "scan_max": 1250,
+                "lc_method": "20min_sunshine_25_75_45%.m",
+                "ms_method": "prm_PASEF_Standards_1.24s cycletime_200ms_3min_0.3K0_sunshine.m",
+                "missing": [],
+                "error": "",
+            }
+            groups = templates.method_groups([sample], store.list())
+            self.assertEqual(groups[0]["choice"], "oxt-standard-1.0")
+
+            store.delete("oxt-standard-1.0")
+            self.assertNotIn("oxt-standard-1.0", {t["id"] for t in store.list()})
+            self.assertTrue((store.deleted / "oxt-standard-1.0").is_dir())
+
+    def test_workbench_failure_records_traceback(self):
+        with TemporaryDirectory() as tmp:
+            wb = engine.Workbench(Path(tmp) / "data")
+            folder = wb.runs / "20261121-120000-deadbeef"
+            folder.mkdir(parents=True)
+            wb.job = {
+                "id": folder.name,
+                "status": "running",
+                "stage": "init",
+                "workflow": "ms2",
+                "progress_steps": 0,
+                "progress_active": 0.0,
+                "commands": [],
+            }
+            with patch.object(wb, "_call", side_effect=RuntimeError("boom in skyline")):
+                wb._run(folder, Path("SkylineCmd.exe"), [], [], [], ia.ALGORITHMS[ia.DEFAULT_ALGORITHM])
+
+            saved = templates.read_json(folder / "run.json")
+            self.assertEqual(saved["status"], "failed")
+            self.assertEqual(saved["error"], "boom in skyline")
+            self.assertIn("Traceback (most recent call last):", saved["traceback"])
+            self.assertIn("RuntimeError: boom in skyline", saved["traceback"])
+
+            log_text = (folder / "skyline.log").read_text(encoding="utf-8")
+            self.assertIn("[ERROR] boom in skyline", log_text)
+            self.assertIn("Traceback (most recent call last):", log_text)
+
+    def test_start_does_not_hold_lock_during_preview(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wb = engine.Workbench(root / "data")
+            skyline_exe = root / "SkylineCmd.exe"
+            skyline_exe.write_text("", encoding="utf-8")
+            sample = _create_sample_d(root, "s1", prm=True)
+
+            entered_preview = threading.Event()
+            release_preview = threading.Event()
+            orig_preview = wb.preview
+
+            def slow_preview(*args, **kwargs):
+                entered_preview.set()
+                self.assertTrue(release_preview.wait(timeout=3.0))
+                return orig_preview(*args, **kwargs)
+
+            status_done = threading.Event()
+
+            def poll_status():
+                entered_preview.wait(timeout=3.0)
+                wb.status()
+                status_done.set()
+                release_preview.set()
+
+            with (
+                patch.object(wb, "skyline", return_value=skyline_exe),
+                patch("engine.probe_skyline", return_value="26.1"),
+                patch.object(wb, "preview", side_effect=slow_preview),
+                patch.object(wb, "_run"),
+            ):
+                poller = threading.Thread(target=poll_status, daemon=True)
+                poller.start()
+                wb.start([str(sample)], "", {}, template_id="csf-oxt-40min-1.0")
+                poller.join(timeout=3.0)
+                if wb.worker:
+                    wb.worker.join(timeout=3.0)
+
+            self.assertTrue(status_done.is_set())
+
+    def test_start_cleans_up_folder_if_staging_fails(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wb = engine.Workbench(root / "data")
+            skyline_exe = root / "SkylineCmd.exe"
+            skyline_exe.write_text("", encoding="utf-8")
+            sample = _create_sample_d(root, "s1", prm=True)
+            bad_rt = root / "bad-rt.csv"
+            bad_rt.write_text("bad,header\n1,2\n", encoding="utf-8")
+
+            with (
+                patch.object(wb, "skyline", return_value=skyline_exe),
+                patch("engine.probe_skyline", return_value="26.1"),
+                patch("engine.read_prm_schedule", side_effect=[[], ValueError("corrupt schedule")]),
+            ):
+                with self.assertRaises(ValueError):
+                    wb.start([str(sample)], "", {}, rt_file=str(bad_rt), template_id="csf-oxt-40min-1.0")
+            self.assertEqual(list(wb.runs.iterdir()), [])
+
+    def test_render_ratio_plot_creates_png_with_custom_title(self):
+        with TemporaryDirectory() as tmp:
+            png = Path(tmp) / ratio_plot.RATIO_PLOT
+            rows = [{
+                "sample": "S1",
+                "replicate": "001_s1",
+                "ms1_ratio": 0.42,
+                "ms2_auto_ratio": 0.45,
+                "qc": "未触发规则",
+            }]
+            ratio_plot.render_ratio_plot(png, rows, title="自定义比值图", dataset_label="测试样本")
+            self.assertTrue(png.is_file())
+            self.assertEqual(png.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -12,7 +12,7 @@ import oxt
 from peak_rules import apex_search_limits, integrated_area, propose, read_xics, unresolved
 from templates import ROOT, read_json, write_xml
 
-BOUNDARY_SEQUENCE = "CYIQNCPLG[-1]-[Disulfide Bond@1-6]"
+BOUNDARY_SEQUENCE = oxt.BOUNDARY_SEQUENCE
 MS1_TOF = {"mass_analyzer": "tof", "res": "30000"}
 
 
