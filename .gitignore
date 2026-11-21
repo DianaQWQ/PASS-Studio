@@ -14,6 +14,8 @@ startup-error.txt
 *.tdf_bin
 *.sky
 !/default-settings.sky
+!/assets/oxt-ms1.sky
+!/assets/oxt-ms2.sky
 *.skyd
 *.skyl
 *.sky.view

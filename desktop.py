@@ -1,15 +1,25 @@
 """Windows desktop bridge for the React workbench."""
 import argparse
+from base64 import b64encode
 import csv
+import json
 import os
+import shutil
 import sys
 import traceback
 import zipfile
+from io import StringIO
 from itertools import islice
 from pathlib import Path
 
-from engine import Workbench
-from templates import DEFAULTS, ROOT
+from engine import PRM_SCHEDULE_CSV, Workbench
+from integration_algorithms import ALGORITHMS, DEFAULT_ALGORITHM
+import integration_updates
+from integration_updates import OXT_PROJECTS, skyline_report
+import oxt
+from ratio_plot import RATIO_PLOT
+import selected_projects
+from templates import DEFAULTS, ROOT, read_json
 
 sys.path.insert(0, str(ROOT / "runtime"))
 import webview
@@ -21,26 +31,30 @@ class DesktopApi:
         self._window = None
 
     def state(self):
-        skyline = self._backend.skyline()
         store = self._backend.templates
         templates = [
-            t | {"template_sky": str(store.folder(t) / "settings.sky"),
+            t | {"template_sky": str(store.folder(t) / "settings.sky") if not t.get("workflow") else "",
                  "verified_csv": str(store.folder(t) / "verified.csv") if t["has_library"] else ""}
             for t in store.list()
         ]
-        return dict(templates=templates, skyline=str(skyline or ""),
-                    defaults=DEFAULTS, job=self._backend.status())
+        return dict(templates=templates, defaults=DEFAULTS, job=self._backend.status(),
+                    integration_algorithms=[dict(id=key, name=algorithm.name, requires_oxt=bool(algorithm.plan),
+                                                ms1_ions=algorithm.ms1_ions, ms1_top=algorithm.ms1_top,
+                                                ms2_top=algorithm.ms2_top)
+                                            for key, algorithm in ALGORITHMS.items()],
+                    ion_rank_limits=oxt.ion_rank_limits(),
+                    default_output_dir=str(self._backend.runs))
 
     def pick(self, kind):
-        if kind == "samples":
-            return self._window.create_file_dialog(webview.FileDialog.FOLDER, allow_multiple=True) or []
+        if kind in ("samples", "output"):
+            return self._window.create_file_dialog(webview.FileDialog.FOLDER, allow_multiple=kind == "samples") or []
         extensions = {"targets": "CSV (*.csv)", "template": "Skyline (*.sky)",
                       "library": "CSV (*.csv)", "skyline": "可执行程序 (*.exe)"}
         return self._window.create_file_dialog(webview.FileDialog.OPEN,
                                               file_types=(extensions[kind],)) or []
 
-    def preview(self, paths, target):
-        return self._backend.preview(paths, target)
+    def preview(self, paths, target, rt_file=""):
+        return self._backend.preview(paths, target, rt_file)
 
     def add_template(self, values):
         with self._backend.lock:
@@ -50,12 +64,14 @@ class DesktopApi:
         with self._backend.lock:
             self._backend.templates.set_enabled(template_id, enabled)
 
-
     def set_skyline(self, path):
         return self._backend.set_skyline(path)
 
-    def start(self, paths, target, choices):
-        return self._backend.start(paths, target, choices)
+    def skyline_info(self):
+        return self._backend.skyline_info()
+
+    def start(self, paths, target, choices, output_dir="", algorithm_id=DEFAULT_ALGORITHM, rt_file="", ion_ranks=None):
+        return self._backend.start(paths, target, choices, output_dir, algorithm_id, rt_file, ion_ranks)
 
     def status(self):
         return self._backend.status()
@@ -64,7 +80,15 @@ class DesktopApi:
         return self._backend.cancel()
 
     def history(self):
-        return self._backend.history()
+        entries = self._backend.history()
+        for entry in entries:
+            if entry.get("workflow") == "oxt":
+                entry["projects"] = [p for p in entry["projects"]
+                                     if Path(p["path"]).as_posix() in OXT_PROJECTS.values()]
+        return entries
+
+    def delete_result(self, run_id, displayed_folder):
+        self._backend.delete_run(run_id, displayed_folder)
 
     def log(self, run_id):
         file = self._backend.run_folder(run_id) / "skyline.log"
@@ -74,27 +98,113 @@ class DesktopApi:
             stream.seek(max(0, file.stat().st_size - 18000))
             return stream.read().decode("utf-8", errors="replace")
 
-    def table(self, run_id, table, offset):
+    def table(self, run_id, table, offset, updated=False):
         folder = self._backend.run_folder(run_id)
         name = {"quant": "quantification.csv", "fragments": "fragments.csv"}[table]
+        run = read_json(folder / "run.json")
+        legacy = "deepmrm" in run and not updated
+        if updated:
+            folder = self._updated_folder(run_id)
         with (folder / name).open(encoding="utf-8-sig", newline="") as stream:
             reader = csv.DictReader(stream)
-            rows = list(islice(reader, offset, offset + 101))
-            return {"columns": reader.fieldnames, "rows": rows[:100], "more": len(rows) > 100}
+            columns, rows = skyline_report(reader) if legacy else (reader.fieldnames, reader)
+            selected_only = table == "fragments" and run.get("workflow") == "oxt" and "quantitative" in columns
+            if selected_only:
+                rows = [row for row in rows if row["quantitative"] == "是"]
+            if legacy or selected_only:
+                end = offset + 100
+                return {"columns": columns, "rows": rows[offset:end], "more": len(rows) > end, "total": len(rows)}
+            page = list(islice(rows, offset, offset + 101))
+            return {"columns": columns, "rows": page[:100], "more": len(page) > 100}
+
+    def _selected_view(self, run_id, project, replicate):
+        folder = self._backend.run_folder(run_id)
+        selection = selected_projects.select_group(folder, project, replicate)
+        return folder, self._backend.data / "selected-results" / run_id, selection
+
+    def integration_update(self, run_id):
+        return integration_updates.comparison(self._backend.run_folder(run_id))
+
+    def refresh_integrations(self, run_id, project, choose_file=False, replicate=None):
+        path = None
+        if choose_file:
+            matches = self.pick("template")
+            if not matches:
+                return None
+            path = Path(matches if isinstance(matches, str) else matches[0])
+        with self._backend.lock:
+            folder, view_root, selection = self._selected_view(run_id, project, replicate)
+            route, source, _, group = selection
+            if path is None:
+                path = selected_projects.group_view(view_root, self._backend.skyline(), selection)
+            if path.resolve() == source.resolve():
+                raise ValueError("请选择从「查看入选离子」打开或另存的工程")
+            result = integration_updates.refresh(folder, route, path, group)
+            selected_projects.bind_view(view_root, route, group, path)
+            return result
+
+    def _updated_folder(self, run_id):
+        folder, _ = integration_updates.latest(self._backend.run_folder(run_id))
+        if folder is None:
+            raise ValueError("此任务暂无更新后的积分结果")
+        return folder
+
+    def _ratio_plot_path(self, run_id, updated):
+        return self._updated_folder(run_id) / RATIO_PLOT if updated else self._backend.ensure_ratio_plot(run_id)
+
+    def skyline_ion_groups(self, run_id, project):
+        folder = self._backend.run_folder(run_id)
+        _, _, _, groups = selected_projects.selections(folder, project)
+        return [{key: group[key] for key in ("replicate", "ions", "samples")} for group in groups]
+
+    def open_skyline_ions(self, run_id, project, replicate=None):
+        with self._backend.lock:
+            _, view_root, selection = self._selected_view(run_id, project, replicate)
+            path = selected_projects.group_view(view_root, self._backend.skyline(), selection, create=True)
+            try:
+                os.startfile(str(path), "open")
+            except OSError as error:
+                raise ValueError(f"Windows 无法打开 .sky，请检查 Skyline 文件关联：{path}") from error
+            selected_projects.bind_view(view_root, selection[0], selection[3], path)
+        return str(path)
 
     def open_result(self, run_id, project):
         folder = self._backend.run_folder(run_id)
         if project == "folder":
-            os.startfile(str(folder))
+            try:
+                os.startfile(str(folder))
+            except OSError as error:
+                raise ValueError(f"无法打开结果目录 {folder}。{error}") from error
         else:
-            entry = next((item for item in self._backend.history() if item["id"] == run_id), None)
+            entry = next((item for item in self.history() if item["id"] == run_id), None)
             if not entry or project not in [p["path"] for p in entry["projects"]]:
                 raise ValueError("工程不存在")
+            if entry.get("workflow") == "oxt":
+                raise ValueError("请通过「查看入选离子」打开 OXT 工程")
             try:
                 os.startfile(str(folder / project), "open")
             except OSError as error:
                 raise ValueError(f"Windows 无法打开 .sky，请检查 Skyline 文件关联：{folder / project}") from error
         return True
+
+    def export_ratio_plot(self, run_id, updated=False):
+        source = self._ratio_plot_path(run_id, updated)
+        appendix = "-updated" if updated else ""
+        choice = self._window.create_file_dialog(webview.FileDialog.SAVE, save_filename=f"PRM-{run_id}-LH{appendix}.png",
+                                                file_types=("PNG (*.png)",))
+        if not choice:
+            return ""
+        dest = Path(choice if isinstance(choice, str) else choice[0])
+        if dest.suffix.casefold() != ".png":
+            dest = dest.with_suffix(".png")
+        if dest.resolve() != source:
+            with source.open("rb") as original, dest.open("xb") as target:
+                shutil.copyfileobj(original, target)
+        return str(dest)
+
+    def ratio_plot(self, run_id, updated=False):
+        plot = self._ratio_plot_path(run_id, updated)
+        return "data:image/png;base64," + b64encode(plot.read_bytes()).decode("ascii")
 
     def export(self, run_id):
         folder = self._backend.run_folder(run_id)
@@ -108,9 +218,47 @@ class DesktopApi:
         dest = Path(choice if isinstance(choice, str) else choice[0])
         if dest.suffix.casefold() != ".zip":
             dest = dest.with_suffix(".zip")
+        run = read_json(folder / "run.json")
+        legacy = "deepmrm" in run
+        plot = None
+        revision = None
+        if run.get("workflow") == "oxt":
+            revision, _ = integration_updates.latest(folder)
+            try:
+                plot = self._backend.ensure_ratio_plot(run_id)
+            except (OSError, RuntimeError, ValueError):
+                if not run.get("ratio_plot_error"):
+                    raise
         with zipfile.ZipFile(dest, "x", compression=zipfile.ZIP_DEFLATED) as archive:
-            for path in files + [folder / "run.json"]:
-                archive.write(path, path.name)
+            for path in files:
+                if legacy:
+                    with path.open(encoding="utf-8-sig", newline="") as stream:
+                        columns, rows = skyline_report(csv.DictReader(stream))
+                    report = StringIO(newline="")
+                    writer = csv.DictWriter(report, fieldnames=columns)
+                    writer.writeheader()
+                    writer.writerows(rows)
+                    archive.writestr(path.name, report.getvalue().encode("utf-8-sig"))
+                else:
+                    archive.write(path, path.name)
+            for name in ("run.json", "template.json", PRM_SCHEDULE_CSV):
+                if (folder / name).is_file():
+                    archive.write(folder / name, name)
+            for level in ("ms1", "ms2"):
+                for name in ("integration-preset.json", "integration-boundaries.tsv", "integration-review.json"):
+                    trace = folder / level / name
+                    if trace.is_file():
+                        archive.write(trace, trace.relative_to(folder))
+            if plot is not None:
+                archive.write(plot, plot.name)
+            if revision is not None:
+                for name in (*integration_updates.REPORTS, "revision.json"):
+                    archive.write(revision / name, f"updated/{name}")
+            review = folder / "review.json"
+            if review.is_file():
+                records = [record for record in read_json(review) if record["route"] in OXT_PROJECTS]
+                if records:
+                    archive.writestr(review.name, json.dumps(records, ensure_ascii=False, indent=2))
         return str(dest)
 
 
@@ -118,17 +266,30 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--data", type=Path, default=ROOT / "data")
     parser.add_argument("--test-port", type=int)
+    parser.add_argument("--check", action="store_true", help="Check the launcher without opening a window")
     args = parser.parse_args()
+    frontend = ROOT / "frontend/dist/index.html"
+    html = frontend.read_text(encoding="utf-8")
     backend = Workbench(args.data)
     api = DesktopApi(backend)
+    if args.check:
+        from matplotlib.backends.backend_agg import FigureCanvasAgg
+
+        skyline = api.skyline_info()
+        if not skyline["version"]:
+            raise RuntimeError(skyline["error"] or "SkylineCmd.exe was not found")
+        print(json.dumps({"frontend": str(frontend), "default_output_dir": api.state()["default_output_dir"],
+                          "skyline_version": skyline["version"], "plot_renderer": FigureCanvasAgg.__name__},
+                         ensure_ascii=True))
+        return
     if args.test_port:
         webview.settings["REMOTE_DEBUGGING_PORT"] = args.test_port
     webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True
     api._window = webview.create_window(
-        "prm-PASEF 定量工作台", html=(ROOT / "frontend/dist/index.html").read_text(encoding="utf-8"),
+        "prm-PASEF 定量工作台", html=html,
         js_api=api,
         width=1440, height=900, min_size=(1000, 680), text_select=True,
-        background_color="#f2f6fa",
+        background_color="#e9edf1",
     )
 
     def closing():
@@ -149,6 +310,8 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as error:
+        if "--check" in sys.argv[1:]:
+            raise
         import ctypes
         failure = ROOT / "startup-error.txt"
         failure.write_text(traceback.format_exc(), encoding="utf-8")

@@ -102,6 +102,78 @@ def charge_value(value):
     return int(q)
 
 
+def csv_field_name(value):
+    return unicodedata.normalize("NFKC", value).strip().casefold()
+
+
+def read_prm_schedule(path):
+    """Read precursor RT centers and full window widths from a Bruker acquisition CSV."""
+    reader = csv.DictReader(read_csv(path))
+    columns = set(map(csv_field_name, reader.fieldnames or ()))
+    units = [unit for unit in ("s", "min") if f"rt [{unit}]" in columns]
+    if len(units) != 1 or not {"mass [m/z]", "charge"} <= columns:
+        raise ValueError("采集预设须包含 Mass [m/z]、Charge，以及 RT [s] 或 RT [min]。")
+    unit, = units
+    rt_column, width_column = f"rt [{unit}]", f"rt range [{unit}]"
+    if any(key.startswith("rt range [") and key != width_column for key in columns):
+        raise ValueError("采集预设的 RT 与 RT Range 须使用相同单位。")
+    scale = 60 if unit == "s" else 1
+    rows = []
+    for row in reader:
+        try:
+            if not any(row.values()):
+                continue
+            if None in row:
+                raise ValueError("列数超过表头")
+            fields = {csv_field_name(key): (value or "").strip() for key, value in row.items()}
+            width = fields.get(width_column)
+            rows.append(dict(mz=number(fields["mass [m/z]"], "m/z"), charge=charge_value(fields["charge"]),
+                             rt=number(fields[rt_column], "RT") / scale,
+                             rt_width=number(width, "RT Range") / scale if width else None,
+                             external_id=fields.get("external id", ""), description=fields.get("description", "")))
+        except (ValueError, TypeError) as error:
+            raise ValueError(f"采集预设 CSV 第 {reader.line_num} 行：{error}") from error
+    if not rows:
+        raise ValueError("采集预设 CSV 没有前体数据。")
+    return rows
+
+
+def rt_bounds(center, width):
+    return max(0.0, center - width / 2), center + width / 2
+
+
+def apply_prm_schedule(targets, schedule, *, optional_charges=()):
+    assigned = set()
+    scheduled = []
+    by_charge = defaultdict(list)
+    for index, row in enumerate(schedule):
+        by_charge[row["charge"]].append((index, row))
+    for target in targets:
+        mz, charge = target["mz"], target["charge"]
+        # Bruker exports may round Q1 to two decimal places.
+        tolerance = max(0.01, mz * IDENTITY_PPM / 1e6)
+        matches = [(i, row) for i, row in by_charge[charge] if abs(row["mz"] - mz) <= tolerance]
+        if len(matches) > 1 and target.get("external_id"):
+            labeled = [(i, row) for i, row in matches if row["external_id"] == target["external_id"]]
+            if labeled:
+                matches = labeled
+        if not matches and charge in optional_charges:
+            scheduled.append(target)
+            continue
+        identity = f"{target['sequence']} / m/z {mz:.6f} / z{charge}"
+        if not matches:
+            raise ValueError(f"采集预设缺少匹配前体：{identity}")
+        if len(matches) != 1 or matches[0][0] in assigned:
+            raise ValueError(f"采集预设无法唯一匹配前体：{identity}。请核对 m/z、电荷和 External ID。")
+        index, match = matches[0]
+        assigned.add(index)
+        values = {"rt": match["rt"], "rt_source": "采集预设"}
+        if match["rt_width"] is not None:
+            values["rt_width"] = match["rt_width"]
+        scheduled.append(target | values)
+    return scheduled
+
+
 def peptide(sequence, charge, q1):
     parts = RESIDUE.findall(sequence)
     if not parts or "".join(a + (f"[{m}]" if m else "") for a, m in parts) != sequence:
@@ -130,7 +202,7 @@ def read_targets(path):
                 continue
             if None in row:
                 raise ValueError("列数超过表头")
-            fields = {unicodedata.normalize("NFKC", k).strip().casefold(): (v or "").strip()
+            fields = {csv_field_name(k): (v or "").strip()
                       for k, v in row.items()}
             raw = fields.get("modified sequence") or fields.get("description") or fields.get("peptide sequence", "")
             q1 = number(fields.get("mass [m/z]") or fields.get("precursor m/z", ""), "Q1")

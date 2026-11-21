@@ -8,6 +8,7 @@ from pathlib import Path
 from inputs import number, read_targets
 
 ROOT = Path(__file__).resolve().parent
+LEGACY_DEMO_ID = "anther-40min-1.0"
 MATCH_KEYS = ("instrument", "mode", "scan_min", "scan_max", "lc_method", "ms_method")
 DEFAULTS = dict(mode="prm-PASEF", product_min=200, product_max=1600, q1_tolerance=0.055,
                 analyzer="tof", resolution=50000, rt_width=5, im_width=0.3)
@@ -17,10 +18,13 @@ OXT = DEFAULTS | dict(
     ms_method="prm_PASEF_Standards_1.24s cycletime_200ms_3min_0.3K0_sunshine.m",
     product_min=150, product_max=1250, rt_width=3,
 )
-ANTHER = DEFAULTS | dict(
-    name="花药 prm-PASEF · 40 min", version="1.0", instrument="timsTOF HT",
+CSF_OXT = dict(
+    id="csf-oxt-40min-1.0", workflow="oxt", enabled=True, has_library=False,
+    name="CSF OXT · 40 min", version="1.0", instrument="timsTOF HT", mode="prm-PASEF",
     scan_min=150, scan_max=1250, lc_method="40min_SS_25_75_0.15.m",
-    ms_method="prm_rape_anther_100ms_5min_SS_40min.m", product_max=1250,
+    ms_method="prm_CSF_OXT_100ms_5min_SS_40minRT.m",
+    analyzer="centroided", resolution=10, expected_rt=22.6, review_rt_radius=0.5,
+    review_idotp=0.9,
 )
 
 
@@ -43,12 +47,16 @@ class TemplateStore:
     def __init__(self, directory):
         self.directory = directory
         directory.mkdir(parents=True, exist_ok=True)
-        for template_id, settings in (("oxt-standard-1.0", OXT), ("anther-40min-1.0", ANTHER)):
-            if not (directory / template_id).exists():
-                self.add(settings | {"sky": str(ROOT / "default-settings.sky")}, template_id)
+        if not (directory / "oxt-standard-1.0").exists():
+            self.add(OXT | {"sky": str(ROOT / "default-settings.sky")}, "oxt-standard-1.0")
 
     def list(self):
-        return [read_json(path) for path in sorted(self.directory.glob("*/template.json"))]
+        oxt = CSF_OXT.copy()
+        settings = self.directory / "csf-oxt-enabled.json"
+        if settings.exists():
+            oxt["enabled"] = read_json(settings)["enabled"]
+        return [oxt] + [read_json(path) for path in sorted(self.directory.glob("*/template.json"))
+                        if path.parent.name != LEGACY_DEMO_ID]
 
     def folder(self, template):
         return self.directory / template["id"]
@@ -58,7 +66,10 @@ class TemplateStore:
         if template is None:
             raise ValueError("模板不存在")
         template["enabled"] = bool(enabled)
-        write_json(self.folder(template) / "template.json", template)
+        if template.get("workflow") == "oxt":
+            write_json(self.directory / "csf-oxt-enabled.json", {"enabled": template["enabled"]})
+        else:
+            write_json(self.folder(template) / "template.json", template)
 
     def add(self, values, template_id=None):
         from uuid import uuid4
@@ -159,7 +170,8 @@ def method_groups(samples, templates):
             if template.get("enabled", True) and all(method[k] == template[k] if isinstance(method[k], (int, float))
                    else (method[k] or "").casefold() == (template[k] or "").casefold()
                    for k in MATCH_KEYS[:4]) and all(
-                       not method[k] or method[k].casefold() == template[k].casefold()
+                       (not method[k] and template.get("workflow") != "oxt")
+                       or (method[k] or "").casefold() == template[k].casefold()
                        for k in MATCH_KEYS[4:]
                    ):
                 matches.append(template)
