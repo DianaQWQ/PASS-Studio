@@ -23,6 +23,7 @@ const labels = {
   ms1_screened_ratio: 'MS1 筛查通过 L/H', ms2_screened_ratio: 'MS2 筛查通过 L/H',
   ms1_selected_ions: 'MS1 入选同位素', ms2_selected_ions: 'MS2 入选碎片', selection_rank: '重标面积排名', description: '说明',
   rt_window: '采集 RT 窗口 (min)', rt_source: 'RT 来源', rt_start: '搜峰起点 (min)', rt_end: '搜峰终点 (min)',
+  acquisition_im_range: '采集淌度范围 (1/K0)', precursor_use: '用途',
 };
 const routes = {ms1: 'MS1 自动', ms2_auto: 'MS2 自动'};
 for (const [route, title] of Object.entries(routes)) {
@@ -63,15 +64,21 @@ const templateFields = [
 ];
 
 const ionLevels = [['ms1', '同位素峰'], ['ms2', '碎片']];
-function ionSelectionLabel(level, algorithm, override) {
-  const top = override || algorithm?.[`${level}_top`];
+function ionSelectionLabel(level, quantitation) {
+  const top = quantitation?.[`${level}_top`];
   if (top) return `重标面积前 ${top} 对`;
-  return level === 'ms1' ? (algorithm?.ms1_ions || ['M', 'M+1']).join('、') : 'y3⁺、b6⁺';
+  if (level === 'ms2') return 'y3⁺、b6⁺';
+  return quantitation?.ms1_fixed ? 'M' : (quantitation?.ms1_ions || ['M', 'M+1']).join('、');
 }
+
+const ms1ExtractionLabels = {template: 'Centroided 10 ppm', tof30000: 'TOF 30,000'};
 
 const rtInterval = (start, end) => `${start.toFixed(3)}–${end.toFixed(3)}`;
 function rtPreview(row) {
-  if (row.rt_start != null) return rtInterval(row.rt_start, row.rt_end);
+  if (row.rt_start != null) {
+    const interval = rtInterval(row.rt_start, row.rt_end);
+    return row.rt_window_source === '模板窗宽' ? `${interval}（模板窗宽）` : interval;
+  }
   if (row.rt_width != null) return rtInterval(Math.max(0, row.rt - row.rt_width / 2), row.rt + row.rt_width / 2);
   return row.rt_source ? '按模板' : '—';
 }
@@ -114,6 +121,70 @@ function Pane({title, detail, className = '', children}) {
     <div className="pane-heading"><h2>{title}</h2>{detail && <span>{detail}</span>}</div>
     {children}
   </section>;
+}
+
+function extractionLabel({mass_analyzer, res}) {
+  const resolution = Number(res).toLocaleString('en-US');
+  if (mass_analyzer === 'centroided') return `Centroided ${resolution} ppm`;
+  return `${mass_analyzer.toUpperCase()} ${resolution}`;
+}
+
+function MethodExtraction({template, scheduledWidths}) {
+  return <dl className="properties">
+    <div><dt>MS2 色谱提取</dt><dd>{extractionLabel({
+      mass_analyzer: template.analyzer, res: template.resolution,
+    })} · m/z {template.product_min}–{template.product_max}</dd></div>
+    <div><dt>RT 全窗宽</dt><dd>{template.rt_width} min
+      {scheduledWidths && ' · 有采集窗宽的前体按 CSV'}</dd></div>
+    <div><dt>淌度提取窗</dt><dd>{template.im_width} 1/K0（全宽）</dd></div>
+  </dl>;
+}
+
+function OxtRunSettings({settings, targets, algorithmId, ms1Extraction, ms2Ppm, ionRanks, rtError}) {
+  const {extraction, mobility, skyline_rt_window: skylineWindow, custom_apex_window: apexWindow,
+    custom_window: windowRules, custom_review: review} = settings;
+  const custom = algorithmId === 'custom1';
+  const onePlus = targets.filter(target => target.charge === 1);
+  const light = onePlus.find(target => target.label === 'light');
+  const heavy = onePlus.find(target => target.label === 'heavy');
+  const usesRanking = ionRanks.ms1_top || ionRanks.ms2_top;
+  const ms1 = extraction[ms1Extraction === 'tof30000' ? 'ms1_tof' : 'ms1'];
+  const ms2 = ms2Ppm > 0 ? extractionLabel({...extraction.ms2, res: ms2Ppm}) : '请填写正数容差';
+  return <Pane title="本次定量核对">
+    <div className="pane-body">
+      <dl className="properties">
+        <div><dt>预期 RT</dt><dd>{rtError ? '请核对采集预设' :
+          `轻标 ${light.rt} / 重标 ${heavy.rt} min（${heavy.rt_source || '模板'}）`}</dd></div>
+        <div><dt>Skyline 搜峰范围</dt><dd>{rtError ? '—' : skylineWindow
+          ? `${rtInterval(...skylineWindow)} min（轻、重标 RT 窗交集）`
+          : '随 Skyline 模板提取的色谱范围'}</dd></div>
+        <div><dt>自定义找峰顶</dt><dd>{!custom || rtError ? '—' : apexWindow[0] < apexWindow[1]
+          ? `${rtInterval(...apexWindow)} min` : '与共同 RT 窗口无有效重叠'}</dd></div>
+        <div><dt>色谱提取</dt><dd>{`MS1 ${extractionLabel(ms1)}\nMS2 ${ms2}`}</dd></div>
+        <div><dt>定量前体</dt><dd>1+ 轻、重标 · 2+ 供诊断</dd></div>
+        <div><dt>定量离子</dt><dd>{ionLevels.map(([level]) =>
+          `${level.toUpperCase()} ${ionRanks[`${level}_top`] ? '' : '固定 '}${ionSelectionLabel(level, ionRanks)}`).join('\n')}</dd></div>
+      </dl>
+      {usesRanking ? <p className="task-note muted">每针在 Skyline 参考边界内按重标净面积排名并锁定离子，轻标使用同一组对应离子。</p> : null}
+      <section className="task-settings-details" aria-label="面积、比值与复核规则">
+        <dl className="properties">
+          <div><dt>淌度提取</dt><dd>{ionLevels.map(([level]) => {
+            const {fixed_width: width, use_spectral_library_ion_mobility_values: useLibrary} = mobility[level];
+            const options = width ? `固定全宽 ${width} 1/K0` : '无固定提取窗宽';
+            return `${level.toUpperCase()} ${options}${useLibrary === 'true' ? ' · 启用谱库淌度选项' : ''}`;
+          }).join('\n')}</dd></div>
+          <div><dt>面积与 L/H</dt><dd>使用 Skyline 扣背景后的净面积。L/H = 轻标面积和 ÷ 重标面积和。</dd></div>
+          <div><dt>缺峰</dt><dd>缺峰会列入质控。固定离子按可用面积求和，两侧面积和均为正时给出比值。
+            {usesRanking ? ' 按排名定量时，配对数不足或任一入选面积缺失、非正，L/H 留空。' : ''}</dd></div>
+          <div><dt>自定义候选边界</dt><dd>轻、重标共用边界，至少 {windowRules.minimum_scans} 个采样点。
+              窗宽为重标半高峰宽的 {windowRules.total_width_fwhm.join('–')} 倍，
+              MS2 计算时半高峰宽下限为 {windowRules.minimum_window_fwhm_s} s。</dd></div>
+          <div><dt>自定义复核</dt><dd>边界净信号超过峰高的 {windowRules.preferred_max_edge_fraction * 100}%，
+              或任一端点前后移动 {review.boundary_perturbation_scans} 个采样点后 L/H 最大相对变化超过 {review.maximum_neighbor_ratio_change * 100}%。</dd></div>
+        </dl>
+      </section>
+    </div>
+  </Pane>;
 }
 
 function RatioPlot({id, status, updated}) {
@@ -242,7 +313,7 @@ function SkylineProject({id, project, showSelected, openGeneric, revision, actio
   </div>;
 }
 
-function DeleteResultDialog({target, cancel, confirm}) {
+function DeleteDialog({title, description, item, confirmLabel, cancel, confirm}) {
   const ref = useRef(null);
   useEffect(() => {
     const dialog = ref.current;
@@ -251,12 +322,12 @@ function DeleteResultDialog({target, cancel, confirm}) {
   }, []);
   return <dialog ref={ref} className="delete-result-dialog" aria-labelledby="delete-result-title"
     aria-describedby="delete-result-description" onCancel={event => { event.preventDefault(); cancel(); }}>
-    <h2 id="delete-result-title">删除这次运行结果？</h2>
-    <p id="delete-result-description">此结果目录和对应的 Skyline 查看副本将移入回收站。</p>
-    <p className="delete-result-path">{target.output_folder}</p>
+    <h2 id="delete-result-title">{title}</h2>
+    <p id="delete-result-description">{description}</p>
+    <p className="delete-result-path">{item}</p>
     <div className="inline-actions">
       <button type="button" autoFocus onClick={cancel}>取消</button>
-      <button type="button" className="danger" onClick={() => confirm(target)}>移入回收站</button>
+      <button type="button" className="danger" onClick={confirm}>{confirmLabel}</button>
     </div>
   </dialog>;
 }
@@ -305,6 +376,8 @@ function App() {
   const [page, setPage] = useState('新建任务');
   const [pathsText, setPaths] = useState('');
   const [target, setTarget] = useState('');
+  const [sampleInputs, setSampleInputs] = useState({});
+  const [targetSample, setTargetSample] = useState('');
   const [rtSchedule, setRtSchedule] = useState('');
   const [outputDirectory, setOutputDirectory] = useState('');
   const [defaultOutput, setDefaultOutput] = useState('');
@@ -312,8 +385,11 @@ function App() {
   const [algorithmId, setAlgorithmId] = useState('skyline');
   const [ionRankLimits, setIonRankLimits] = useState({});
   const [ionRanks, setIonRanks] = useState({});
+  const [ms1Extraction, setMs1Extraction] = useState('template');
+  const [ms2Ppm, setMs2Ppm] = useState(null);
+  const [manualTemplateId, setManualTemplateId] = useState('');
   const [preview, setPreview] = useState(emptyPreview);
-  const [choices, setChoices] = useState({});
+  const [presetFile, setPresetFile] = useState('');
   const [job, setJob] = useState(null);
   const [logs, setLogs] = useState('');
   const [historyLog, setHistoryLog] = useState('');
@@ -327,6 +403,7 @@ function App() {
   const [history, setHistory] = useState([]);
   const [selected, setSelected] = useState('');
   const [deleteTarget, setDeleteTarget] = useState(null);
+  const [templateToDelete, setTemplateToDelete] = useState(null);
   const [deleting, setDeleting] = useState(false);
   const [requestedResultMode, setResultMode] = useState('quant');
   const [result, setResult] = useState({rows: [], columns: [], more: false});
@@ -357,27 +434,36 @@ function App() {
   const targetPath = target.trim().replace(/^"(.*)"$/, '$1');
   const rtPath = rtSchedule.trim().replace(/^"(.*)"$/, '$1');
   const invalid = preview.samples.some(sample => sample.missing.length || sample.error);
-  const selectedTemplates = preview.groups.map((group, i) =>
-    group.matches.find(template => template.id === (choices[i] || group.choice)));
-  const fixedOxt = preview.groups.length === 1 && selectedTemplates[0]?.workflow === 'oxt';
-  const activeAlgorithmId = fixedOxt ? algorithmId : 'skyline';
-  const activeAlgorithm = integrationAlgorithms.find(item => item.id === activeAlgorithmId);
+  const manualTemplate = templates.find(template => template.id === manualTemplateId && template.enabled !== false);
+  const oxtOptions = manualTemplate?.workflow === 'oxt';
+  const activeAlgorithmId = oxtOptions ? algorithmId : 'skyline';
+  const effectiveMs2Ppm = ms2Ppm ?? preview.oxt_settings?.extraction.ms2.res ?? '10';
+  const invalidMs2Ppm = !Number.isFinite(Number(effectiveMs2Ppm)) || Number(effectiveMs2Ppm) <= 0;
+  const controlsDisabled = !ready || running || starting;
   const resultAlgorithm = current?.integration_algorithm;
+  const resultQuantitation = current?.quantitation || resultAlgorithm;
   const customResult = !!resultAlgorithm && resultAlgorithm.id !== 'skyline';
   const routeLabels = customResult ? {ms1: `MS1 ${resultAlgorithm.name}`, ms2_auto: `MS2 ${resultAlgorithm.name}`} : routes;
   const customColumns = customResult ? {ms1_ratio: 'MS1 试算 L/H', ms2_auto_ratio: 'MS2 试算 L/H'} : {};
-  const mixedOxt = preview.groups.length > 1 && selectedTemplates.some(template => template?.workflow === 'oxt');
-  const targetRows = fixedOxt ? preview.oxt_targets : preview.targets;
-  const rtError = preview.rt_error || (fixedOxt ? preview.oxt_rt_error : preview.target_rt_error);
+  const showOxtTargets = oxtOptions;
+  const perSample = !!manualTemplate && !oxtOptions;
+  const viewedSample = preview.samples.find(s => s.path === targetSample) || preview.samples[0];
+  const hasAssignments = perSample && preview.samples.some(s => sampleInputs[s.path]?.trim());
+  const sampleErrors = preview.sample_errors || {};
+  const targetRows = showOxtTargets ? preview.oxt_targets : hasAssignments
+    ? preview.sample_targets?.[viewedSample?.path] || [] : preview.targets;
+  const rtError = preview.rt_error || (showOxtTargets ? preview.oxt_rt_error : preview.target_rt_error);
   const showScheduleOnly = !targetRows.length && !!preview.schedule.length;
   const targetColumns = showScheduleOnly
-    ? ['external_id', 'description', 'mz', 'charge', 'rt', 'rt_window']
-    : [...(fixedOxt ? ['sequence', 'label', 'charge', 'mz', 'rt']
+    ? ['external_id', 'description', 'mz', 'charge', 'rt', 'rt_window', 'acquisition_im_range']
+    : [...(showOxtTargets ? ['sequence', 'label', 'charge', 'mz', 'rt']
       : ['sequence', 'charge', 'mz', 'calculated_mz', 'rt']),
-      ...(preview.schedule.length ? ['rt_window'] : []),
-      ...(fixedOxt ? ['ionStatus'] : ['im', 'ionStatus', 'external_id'])];
+      ...(preview.schedule.length ? ['rt_window', 'acquisition_im_range'] : []),
+      ...(showOxtTargets ? ['rt_source', 'precursor_use'] : ['im', 'ionStatus', 'external_id'])];
   const canStart = ready && !running && !checking && !starting && preview.samples.length &&
-    targetRows.length && !invalid && !mixedOxt && !rtError && preview.groups.length && selectedTemplates.every(Boolean);
+    manualTemplate && preview.groups[0]?.choice === manualTemplate.id &&
+    targetRows.length && !invalid && !rtError && (oxtOptions || !preview.target_error) &&
+    !Object.keys(sampleErrors).length && (!oxtOptions || !invalidMs2Ppm);
   const preferredColumns = (hasRatioPlot ? oxtColumns : resultColumns)[resultMode] || [];
   const resultOrder = preferredColumns.filter(key => result.columns.includes(key));
   const orderedColumns = resultOrder.length ? [...resultOrder, ...result.columns.filter(key => !resultOrder.includes(key))]
@@ -458,15 +544,11 @@ function App() {
   useEffect(() => {
     if (!ready) return;
     let live = true;
-    if (!pathsText.trim() && !targetPath && !rtPath) {
-      setPreview(emptyPreview);
-      setChecking(false);
-      return;
-    }
     setChecking(true);
     const timer = setTimeout(async () => {
       try {
-        const next = await call('preview', paths, targetPath, rtPath);
+        const next = await call('preview', paths, oxtOptions ? '' : targetPath, rtPath, manualTemplate?.id || '',
+          perSample ? sampleInputs : {});
         if (live) { setPreview(next); setError(''); }
       } catch (e) {
         if (live) { setPreview(emptyPreview); setError(e.message || String(e)); }
@@ -475,11 +557,7 @@ function App() {
       }
     }, 300);
     return () => { live = false; clearTimeout(timer); };
-  }, [ready, pathsText, targetPath, rtPath, templates]);
-  useEffect(() => {
-    setChoices({});
-  }, [pathsText, templates]);
-
+  }, [ready, pathsText, targetPath, rtPath, templates, manualTemplate, sampleInputs]);
   useEffect(() => {
     if (!ready || !job?.id) return;
     let live = true;
@@ -542,16 +620,46 @@ function App() {
     setForm({...template, sky: template.template_sky, version: '', library: template.verified_csv});
     setMessage('已复制参数。请填写新的版本号。');
   };
-  const useMethod = group => {
-    setForm({...defaults, ...group.method});
-    navigate('参数模板');
+  const loadPreset = (templateId, settings = {}, name = '') => {
+    setManualTemplateId(templateId);
+    setAlgorithmId(settings.algorithm || 'skyline');
+    setIonRanks(settings.ion_ranks || {});
+    setMs1Extraction(settings.ms1_extraction || 'template');
+    setMs2Ppm(settings.ms2_ppm ?? null);
+    setPresetFile(name);
   };
+  const importPreset = () => action(async () => {
+    const file = await call('import_preset');
+    if (file) loadPreset(file.settings.template_id, file.settings, file.name);
+  });
+  const deleteTemplate = () => action(async () => {
+    const template = templateToDelete;
+    setTemplateToDelete(null);
+    setDeleting(true);
+    try {
+      await call('delete_template', template.id);
+      setTemplates(previous => previous.filter(t => t.id !== template.id));
+      if (manualTemplateId === template.id) loadPreset('');
+      setMessage(`已删除模板 ${template.name} v${template.version}。`);
+    } finally {
+      setDeleting(false);
+    }
+  });
+  const savePreset = () => action(async () => {
+    const path = await call('save_preset', {
+      format: 'PrmWorkbench.quantitation.v1', template_id: manualTemplate.id, algorithm: activeAlgorithmId,
+      ion_ranks: oxtOptions ? ionRanks : {}, ms1_extraction: oxtOptions ? ms1Extraction : 'template',
+      ms2_ppm: oxtOptions ? Number(effectiveMs2Ppm) : null,
+    });
+    if (path) setMessage('定量预设已保存至 ' + path);
+  });
   const start = () => action(async () => {
     setStarting(true);
     try {
       const output = outputDirectory.trim().replace(/^"(.*)"$/, '$1');
-      const ranks = fixedOxt ? ionRanks : {};
-      const next = await call('start', paths, targetPath, choices, output, activeAlgorithmId, rtPath, ranks);
+      const next = await call('start', paths, oxtOptions ? '' : targetPath, manualTemplate.id, output,
+        activeAlgorithmId, rtPath, oxtOptions ? ionRanks : {}, oxtOptions ? ms1Extraction : 'template',
+        oxtOptions && ms2Ppm != null ? Number(ms2Ppm) : null, perSample ? sampleInputs : {});
       setLogs(''); setJob(next); setShowLog(true);
     }
     finally { setStarting(false); }
@@ -569,8 +677,13 @@ function App() {
   });
 
   return <div className="shell">
-    {deleteTarget && <DeleteResultDialog target={deleteTarget}
-      cancel={() => setDeleteTarget(null)} confirm={deleteResult} />}
+    {deleteTarget && <DeleteDialog title="删除这次运行结果？" item={deleteTarget.output_folder}
+      description="此结果目录和对应的 Skyline 查看副本将移入回收站。" confirmLabel="移入回收站"
+      cancel={() => setDeleteTarget(null)} confirm={() => deleteResult(deleteTarget)} />}
+    {templateToDelete && <DeleteDialog title="删除这个模板版本？"
+      item={`${templateToDelete.name} v${templateToDelete.version}`}
+      description="引用此版本的定量预设将无法载入。历史任务仍可查看。"
+      confirmLabel="删除模板" cancel={() => setTemplateToDelete(null)} confirm={deleteTemplate} />}
     <header className="workspace-header">
       <nav className="workspace-tabs" aria-label="主导航">
         {pages.map(label => <button key={label} onClick={() => navigate(label)}
@@ -586,55 +699,90 @@ function App() {
         <div className="data-panes">
           <Pane title="输入文件" className="input-pane">
             <div className="pane-body">
+              <div className="preset-row">
+                <label htmlFor="task-preset">载入预设</label>
+                <select id="task-preset" value={manualTemplate && presetFile ? 'file:' + manualTemplate.id : manualTemplate?.id || ''}
+                  disabled={controlsDisabled} onChange={e => loadPreset(e.target.value)}>
+                  <option value="">请选择预设</option>
+                  {manualTemplate && presetFile && <option value={'file:' + manualTemplate.id}>
+                    {presetFile} · {manualTemplate.name} v{manualTemplate.version}
+                  </option>}
+                  {templates.filter(t => t.enabled !== false).map(t =>
+                    <option key={t.id} value={t.id}>{t.name} v{t.version}</option>)}
+                </select>
+                <button type="button" onClick={importPreset} disabled={controlsDisabled}>从文件导入…</button>
+              </div>
               <PathField name="Bruker .d 文件夹" value={pathsText} change={setPaths}
                 pick={() => pick('samples', setPaths)} multi disabled={!ready || running || starting} />
               <PathField name="采集预设 CSV（预期 RT）" value={rtSchedule} change={setRtSchedule}
                 pick={() => pick('targets', setRtSchedule)} placeholder="可选，例如 prmPasefTargets.csv"
                 disabled={!ready || running || starting} />
               {rtError && <p className="pane-alert error" role="alert">{rtError}</p>}
-              {fixedOxt ? <p className="muted">CSF OXT · 40 min 模板已包含轻标和重标靶标。</p>
-                : preview.groups.some(group => group.matches.some(template => template.workflow !== 'oxt')) &&
-                <PathField name="PRM 靶标 CSV" value={target} change={setTarget}
-                  pick={() => pick('targets', setTarget)} disabled={!ready || running || starting} />}
+              {showOxtTargets ? <p className="muted">此预设定量 OXT 轻、重标。搜索其他肽段请选择通用 MS2 模板。</p> : manualTemplate &&
+                <PathField name="公共靶标 CSV" value={target} change={setTarget} placeholder="可选，也可在下方为每个样品输入目标肽段"
+                  pick={() => pick('targets', setTarget)} disabled={controlsDisabled} />}
               <PathField name="结果输出文件夹" value={outputDirectory} change={setOutputDirectory}
                 placeholder={defaultOutput} pick={() => pick('output', setOutputDirectory)}
                 disabled={!ready || running || starting} />
-              <fieldset className="task-options">
-                <legend>定量设置</legend>
+              <details className="task-options">
+                <summary>定量设置</summary>
                 <div className="task-option-grid">
-                  <label><span>积分算法</span>
-                    <select value={activeAlgorithmId} disabled={!ready || running || starting}
+                  <label><span>积分边界算法</span>
+                    <select value={activeAlgorithmId} disabled={controlsDisabled || !manualTemplate}
                       onChange={e => setAlgorithmId(e.target.value)}>
                       {integrationAlgorithms.map(item => <option key={item.id} value={item.id}
-                        disabled={item.requires_oxt && !fixedOxt}>{item.name}</option>)}
+                        disabled={item.requires_oxt && !oxtOptions}>{item.name}</option>)}
                     </select>
+                  </label>
+                  <label><span>MS1 色谱提取</span>
+                    <select value={oxtOptions ? ms1Extraction : ''} disabled={controlsDisabled || !oxtOptions}
+                      onChange={e => setMs1Extraction(e.target.value)}>
+                      {!oxtOptions && <option value="">不适用</option>}
+                      <option value="template">{preview.oxt_settings
+                        ? extractionLabel(preview.oxt_settings.extraction.ms1) : ms1ExtractionLabels.template}</option>
+                      <option value="tof30000">{preview.oxt_settings
+                        ? extractionLabel(preview.oxt_settings.extraction.ms1_tof) : ms1ExtractionLabels.tof30000}</option>
+                    </select>
+                  </label>
+                  <label><span>MS2 Centroided 容差 (ppm)</span>
+                    <input type="number" step="any" value={oxtOptions ? effectiveMs2Ppm : ''}
+                      placeholder="按预设" disabled={controlsDisabled || !oxtOptions}
+                      aria-invalid={oxtOptions && invalidMs2Ppm}
+                      onChange={e => setMs2Ppm(e.target.value)} />
                   </label>
                   {ionLevels.map(([level, type]) => {
                     const key = `${level}_top`;
-                    const enabled = ready && !!ionRankLimits[key] && (!preview.groups.length || fixedOxt) && !running && !starting;
                     return <label key={key}><span>{level.toUpperCase()} 定量{type}</span>
-                      <select value={preview.groups.length && !fixedOxt ? 0 : ionRanks[key] || 0} disabled={!enabled}
-                        onChange={e => setIonRanks(previous => ({...previous, [key]: Number(e.target.value)}))}>
-                        <option value={0}>跟随算法 · {ionSelectionLabel(level, activeAlgorithm)}</option>
+                      <select value={!oxtOptions ? '' : level === 'ms1' && ionRanks.ms1_fixed ? 'M' : ionRanks[key] || 0}
+                        disabled={controlsDisabled || !oxtOptions}
+                        onChange={e => {
+                          const value = e.target.value;
+                          setIonRanks(previous => ({
+                            ...previous, [key]: value === 'M' ? 0 : Number(value),
+                            ...(level === 'ms1' ? {ms1_fixed: value === 'M'} : {}),
+                          }));
+                        }}>
+                        {!oxtOptions && <option value="">{level === 'ms1' ? '不适用' : '按靶标和采集方法选取'}</option>}
+                        <option value={0}>固定 {ionSelectionLabel(level)}</option>
+                        {level === 'ms1' && <option value="M">固定 M</option>}
                         {Array.from({length: ionRankLimits[key] || 0}, (_, i) => i + 1).map(count =>
                           <option key={count} value={count}>重标面积前 {count} 对</option>)}
                       </select>
                     </label>;
                   })}
                 </div>
-                <p className="muted">{preview.groups.length && !fixedOxt
-                  ? '按重标排名适用于配对轻重标的 OXT 模板。'
-                  : '按每针积分窗口内的重标净面积排名，轻标使用对应离子。'}</p>
-              </fieldset>
+                <button type="button" onClick={savePreset}
+                  disabled={controlsDisabled || !manualTemplate || (oxtOptions && invalidMs2Ppm)}>另存为预设…</button>
+              </details>
+              {oxtOptions && invalidMs2Ppm && <p className="error" role="alert">请在定量设置中填写大于零的 MS2 提取容差。</p>}
             </div>
             <div className="command-bar">
               <button className="primary" type="button" onClick={start} disabled={!canStart}>
                 <span className="play" aria-hidden="true" />开始批量定量
               </button>
               <button type="button" disabled={running || starting || (!pathsText && !target && !rtSchedule && !outputDirectory)}
-                onClick={() => { setPaths(''); setTarget(''); setRtSchedule(''); setOutputDirectory(''); setError(''); }}>清空输入</button>
+                onClick={() => { setPaths(''); setTarget(''); setSampleInputs({}); setTargetSample(''); setRtSchedule(''); setOutputDirectory(''); setError(''); }}>清空输入</button>
               {checking && <span className="muted" role="status">正在检查输入…</span>}
-              {mixedOxt && <span className="warning">请分开提交 CSF OXT 和其他采集方法。</span>}
             </div>
           </Pane>
           <Pane title="样品列表" detail={preview.samples.length + ' 针'} className="sample-pane">
@@ -643,56 +791,52 @@ function App() {
                 <div key={s.path}>{s.name} · {s.error || ('缺失 ' + s.missing.join('、'))}</div>)}
             </div>}
             <Table rows={preview.samples.map(s => ({...s, sample: s.name,
+              peptideInput: sampleErrors[s.path] ? '需检查' : sampleInputs[s.path]?.trim()
+                ? `单独指定 · ${preview.sample_targets?.[s.path]?.length ?? 0} 个前体` : targetPath ? '公共 CSV' : '待填写',
               status: s.error || (s.missing.length ? '缺失 ' + s.missing.join('、') : '齐全'),
               scan_range: s.scan_min == null ? '' : s.scan_min + '–' + s.scan_max}))}
-              columns={['sample', 'status', 'instrument', 'mode', 'scan_range', 'lc_method', 'path']}
+              columns={['sample', 'status', ...(perSample ? ['peptideInput'] : []), 'instrument', 'mode', 'scan_range', 'lc_method', 'path']}
+              columnLabels={{peptideInput: '目标肽段'}}
               empty="请选择 Bruker .d 文件夹。" />
           </Pane>
-          <Pane title={showScheduleOnly ? '采集预设预览' : '靶标列表'}
+          <Pane title={perSample ? '目标肽段' : showScheduleOnly ? '采集预设预览' : '靶标列表'}
             detail={showScheduleOnly ? `${preview.schedule.length} 个前体`
-              : (fixedOxt ? 1 : preview.peptide_count) + ' 条肽段 / ' + targetRows.length + ' 个前体'}
+              : (showOxtTargets && targetRows.length ? 1 : new Set(targetRows.map(t => t.sequence)).size) + ' 条肽段 / ' + targetRows.length + ' 个前体'}
             className="fill-pane">
-            {!fixedOxt && preview.target_error && <div role="alert" className="pane-alert error">{preview.target_error}</div>}
+            {perSample && viewedSample && <div className="sample-peptides">
+              <label>样品 <select value={viewedSample.path} onChange={e => setTargetSample(e.target.value)}>
+                {preview.samples.map(s => <option key={s.path} value={s.path}>{s.name} · {s.path}</option>)}
+              </select></label>
+              <label>本针目标肽段
+                <textarea rows={2} disabled={controlsDisabled} value={sampleInputs[viewedSample.path] || ''}
+                  onChange={e => setSampleInputs({...sampleInputs, [viewedSample.path]: e.target.value})}
+                  placeholder={'每行一条，例如 PEPTIDE，或 PEPTIDE,2,12.5,0.95'} />
+              </label>
+              <p className="muted">只填序列时，在公共靶标表或本针采集记录中查找。新靶标请填序列、电荷、RT（min）、1/K0。留空沿用公共 CSV。</p>
+              {sampleErrors[viewedSample.path] && <p className="error" role="alert">{sampleErrors[viewedSample.path]}</p>}
+            </div>}
+            {!showOxtTargets && preview.target_error && <div role="alert" className="pane-alert error">{preview.target_error}</div>}
             <Table rows={(showScheduleOnly ? preview.schedule : targetRows).map(t => ({
               ...t, rt_window: rtPreview(t),
-              ionStatus: fixedOxt ? (t.charge === 1 ? ionLevels.map(([level]) =>
-                `${level.toUpperCase()} ${ionSelectionLabel(level, activeAlgorithm, ionRanks[`${level}_top`])}`).join(' / ')
-                : t.ionStatus)
-                : t.products?.length ? t.products.length + ' 个指定碎片' : '按模板选取',
+              acquisition_im_range: t.acquisition_im_range?.join('–') || '—',
+              rt_source: t.rt_source || (t.rt != null ? '模板' : '—'),
+              precursor_use: t.charge === 1 ? '定量' : '诊断',
+              ionStatus: t.products?.length ? t.products.length + ' 个指定碎片' : '按模板选取',
             }))}
-              columns={targetColumns}
-              empty={preview.groups.length ? '匹配模板后显示靶标。' : '添加原始样品后加载靶标。'} />
+              columns={targetColumns} columnLabels={showOxtTargets ? {rt_window: 'RT 参考窗 (min)'} : {}}
+              empty={manualTemplate ? '载入靶标后显示预览。' : '请先载入预设。'} />
           </Pane>
         </div>
         <aside className="inspector" aria-label="采集与运行">
-          <Pane title="参数匹配" detail={preview.groups.length ? preview.groups.length + ' 种方法' : null}>
-            {!preview.groups.length && <p className="empty">
-              {invalid ? '请补齐原始数据文件。' : '载入样品后匹配参数模板。'}
-            </p>}
-            {preview.groups.map((group, i) => <div className="method" key={i}>
-              <dl className="properties">
-                <div><dt>仪器</dt><dd>{group.method.instrument} · {group.method.mode}</dd></div>
-                {group.method.lc_method && <div><dt>LC 方法</dt><dd>{group.method.lc_method}</dd></div>}
-                {group.method.ms_method && <div><dt>MS 方法</dt><dd>{group.method.ms_method}</dd></div>}
-                <div><dt>采集范围</dt><dd>m/z {group.method.scan_min}–{group.method.scan_max}</dd></div>
-                <div><dt>样品数</dt><dd>{group.samples.length} 针</dd></div>
-              </dl>
-              {!group.matches.length ? <div className="method-choice">
-                <p className="warning">未匹配到参数模板</p>
-                <button type="button" onClick={() => useMethod(group)}>按此采集方法新建</button>
-              </div> : group.choice ? <div className="method-choice">
-                <span className="valid">自动匹配</span>
-                <strong>{group.matches[0].name} v{group.matches[0].version}</strong>
-              </div> : <label className="method-choice warning">模板匹配不唯一，请选择本批模板
-                <select value={choices[i] || ''} aria-label="选择本批模板" disabled={running || starting}
-                  onChange={e => setChoices({...choices, [i]: e.target.value})}>
-                  <option value="">请选择</option>
-                  {group.matches.map(t => <option key={t.id} value={t.id}>{t.name} v{t.version}</option>)}
-                </select>
-              </label>}
-            </div>)}
-          </Pane>
           <RunPanel job={job} cancel={() => action(() => call('cancel'))} results={() => navigate('结果', job.id)} />
+          {oxtOptions && preview.oxt_settings && <OxtRunSettings settings={preview.oxt_settings} targets={preview.oxt_targets}
+            algorithmId={activeAlgorithmId} ms1Extraction={ms1Extraction} ms2Ppm={effectiveMs2Ppm}
+            ionRanks={ionRanks} rtError={rtError} />}
+          {manualTemplate && !manualTemplate.workflow && <Pane title="本次定量核对">
+            <div className="pane-body">
+              <MethodExtraction template={manualTemplate} scheduledWidths={preview.targets.some(t => t.rt_width != null)} />
+            </div>
+          </Pane>}
         </aside>
       </>}
       {page === '参数模板' && <>
@@ -715,7 +859,8 @@ function App() {
         </Pane>
         <div className="settings-panes">
           <Pane title="已保存模板" detail={templates.length + ' 个版本'} className="template-library">
-            <div className="template-list">{templates.map(t => <details key={t.id}>
+            <div className="template-list">{ready && !templates.length && <p className="empty">暂无已保存模板。</p>}
+            {templates.map(t => <details key={t.id}>
               <summary>
                 <strong>{t.name}</strong>
                 <span>v{t.version} · {t.instrument}{t.enabled === false ? ' · 已停用' : ''}</span>
@@ -739,7 +884,9 @@ function App() {
                   <button type="button" onClick={() => action(async () => {
                     await call('set_template_enabled', t.id, t.enabled === false);
                     setTemplates((await call('state')).templates);
-                  })}>{t.enabled === false ? '启用匹配' : '停用匹配'}</button>
+                  })}>{t.enabled === false ? '启用模板' : '停用模板'}</button>
+                  <button type="button" className="danger" disabled={deleting || (running && job.template_ids?.includes(t.id))}
+                    onClick={() => setTemplateToDelete(t)}>删除模板…</button>
                 </div>
               </div>
             </details>)}</div>
@@ -849,9 +996,13 @@ function App() {
                   <div><dt>已导入</dt><dd>{current.completed} / {current.total} 针</dd></div>}
                 <div><dt>阶段</dt><dd>{current.stage}</dd></div>
                 {resultAlgorithm && <div><dt>积分算法</dt><dd>{resultAlgorithm.name}</dd></div>}
-                {hasRatioPlot && resultAlgorithm && ionLevels.map(([level, type]) => <div key={level}>
-                  <dt>{level.toUpperCase()} 定量{type}</dt><dd>{ionSelectionLabel(level, resultAlgorithm)}</dd>
+                {hasRatioPlot && resultQuantitation && ionLevels.map(([level, type]) => <div key={level}>
+                  <dt>{level.toUpperCase()} 定量{type}</dt><dd>{ionSelectionLabel(level, resultQuantitation)}</dd>
                 </div>)}
+                {current.quantitation && <div><dt>MS1 色谱提取</dt>
+                  <dd>{ms1ExtractionLabels[current.quantitation.ms1_extraction]}</dd></div>}
+                {current.quantitation?.ms2_ppm != null && <div><dt>MS2 色谱提取</dt>
+                  <dd>Centroided {current.quantitation.ms2_ppm} ppm</dd></div>}
                 {current.rt_file && <div><dt>采集预设</dt><dd>{current.rt_file}</dd></div>}
                 {current.rt_search_window && <div><dt>RT 搜峰范围</dt>
                   <dd>{rtInterval(...current.rt_search_window)} min</dd></div>}

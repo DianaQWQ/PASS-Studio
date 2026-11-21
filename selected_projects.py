@@ -28,7 +28,7 @@ def selections(folder, project_path):
     replicates = [(name, samples[name]) for name in project["replicates"]]
     verify_replicates(source, replicates)
     document = source.read_bytes()
-    results, _ = oxt.read_run_integrations(BytesIO(document), replicates, route, run.get("integration_algorithm", {}))
+    results, _ = oxt.read_run_integrations(BytesIO(document), replicates, route, oxt.run_quantitation(run))
     groups = {}
     for name, sample in replicates:
         selected = tuple(results[name]["heavy"]["areas"])

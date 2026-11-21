@@ -2,57 +2,43 @@
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable
 import csv
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from shutil import copyfile
 from statistics import median
 import xml.etree.ElementTree as ET
 
 import oxt
-from peak_rules import integrated_area, propose, read_xics, unresolved
+from peak_rules import apex_search_limits, integrated_area, propose, read_xics, unresolved
 from templates import ROOT, read_json, write_xml
 
 BOUNDARY_SEQUENCE = "CYIQNCPLG[-1]-[Disulfide Bond@1-6]"
+MS1_TOF = {"mass_analyzer": "tof", "res": "30000"}
 
 
 @dataclass(frozen=True)
 class IntegrationAlgorithm:
     name: str
     plan: Callable | None = None
-    ms1_ions: tuple[str, ...] = ("M", "M+1")
-    ms1_extraction: tuple[str, str] | None = None
-    ms2_top: int = 0
-    ms1_top: int = 0
 
 
-def configure_ion_ranks(algorithm, choices, *, paired_template):
-    choices = {} if choices is None else choices
-    limits = oxt.ion_rank_limits()
-    if not isinstance(choices, dict) or choices.keys() - limits.keys():
-        raise ValueError("无法识别定量离子设置")
-    for key, count in choices.items():
-        if type(count) is not int or not 0 <= count <= limits[key]:
-            level = key[:3].upper()
-            raise ValueError(f"{level} 定量离子数须为 1–{limits[key]}，也可选择跟随算法")
-    if not paired_template and any(choices.values()):
-        raise ValueError("按重标峰面积选离子适用于配对轻重标的 OXT 模板")
-    return replace(algorithm, **{key: count for key, count in choices.items() if count})
-
-
-def prepare_template(source, destination, level, algorithm, *, rt_window=None):
-    adjust_ms1 = level == "ms1" and (algorithm.ms1_extraction or algorithm.ms1_ions != ("M", "M+1"))
-    if not adjust_ms1 and rt_window is None:
+def prepare_template(source, destination, level, quantitation, *, rt_window=None):
+    tof = level == "ms1" and quantitation["ms1_extraction"] == "tof30000"
+    fixed_m = level == "ms1" and quantitation["ms1_ions"] == ("M",)
+    ms2_ppm = quantitation.get("ms2_ppm") if level == "ms2" else None
+    if not (tof or fixed_m or ms2_ppm is not None) and rt_window is None:
         copyfile(source, destination)
         return
     doc = ET.parse(source).getroot()
     full_scan = doc.find(".//transition_full_scan")
-    if adjust_ms1 and algorithm.ms1_extraction:
-        analyzer, resolution = algorithm.ms1_extraction
-        full_scan.attrib.update(precursor_mass_analyzer=analyzer, precursor_res=resolution)
-    if adjust_ms1:
+    if tof:
+        full_scan.attrib.update({f"precursor_{key}": value for key, value in MS1_TOF.items()})
+    if ms2_ppm is not None:
+        full_scan.set("product_res", str(ms2_ppm))
+    if fixed_m:
         for precursor in doc.findall(".//peptide/precursor[@charge='1']"):
             for transition in precursor.findall("transition"):
-                transition.set("quantitative", str(oxt.transition_name(transition) in algorithm.ms1_ions).lower())
+                transition.set("quantitative", str(oxt.transition_name(transition) == "M").lower())
     if rt_window is not None:
         # Skyline schedules at the peptide level. Restrict only the peak-search document
         # to z1 so the diagnostic z2 traces remain available in the final project.
@@ -66,14 +52,6 @@ def prepare_template(source, destination, level, algorithm, *, rt_window=None):
         full_scan.attrib.update(retention_time_filter_type="scheduling_windows",
                                 retention_time_filter_length=str((end - start) / 2))
     write_xml(doc, destination)
-
-
-def ms2_profile(preset, settings, top):
-    return preset | {
-        "target": preset["target"] | {"product_mz": oxt.candidate_masses(settings)},
-        "window": preset["window"] | {"minimum_window_fwhm_s": 2.5, "minimum_light_search_s": 3.0},
-        "calibration": {"extraction": "PRM Centroided 10 ppm", "quantitation": f"Top {top} matching fragment pairs"},
-    }
 
 
 def align_products(xics, ions, profile):
@@ -104,38 +82,35 @@ def align_products(xics, ions, profile):
     return times, aligned
 
 
-def rank_estimate(times, traces, ions, start, end, top):
-    areas = {label: {ion: integrated_area(traces[label, ion], times, start, end) for ion in ions}
+def estimate_ratio(times, traces, selected, start, end, count):
+    areas = {label: {ion: integrated_area(traces[label, ion], times, start, end) for ion in selected}
              for label in oxt.LABELS}
-    selected = oxt.rank_ions(areas)[:top]
-    return oxt.paired_ratio(areas, selected, top), selected
+    return oxt.paired_ratio(areas, selected, count)
 
 
-def score_ranked_ions(result, aligned, ions, profile, top, level):
+def score_selected_ions(result, aligned, selected, profile, count, level):
     times, traces = aligned
     start, end = (min(range(len(times)), key=lambda i: abs(times[i] - t * 60))
                   for t in result["boundaries_min"])
-    ratio, selected = rank_estimate(times, traces, ions, start, end, top)
+    ratio = estimate_ratio(times, traces, selected, start, end, count)
     reason = result["reasons"]
     result["boundary_sensitivity"] = None
     if ratio is None:
         reason.append("insufficient_positive_top_isotopes" if level == "ms1" else "insufficient_positive_top_fragments")
     else:
         shift = profile["review"]["boundary_perturbation_scans"]
-        variants = [rank_estimate(times, traces, ions, a, b, top)
+        variants = [estimate_ratio(times, traces, selected, a, b, count)
                     for a in range(max(0, start - shift), start + shift + 1)
                     for b in range(end - shift, min(len(times), end + shift + 1)) if a < b]
-        values = [value for value, _ in variants if value is not None]
+        values = [value for value in variants if value is not None]
         change = max((abs(value / ratio - 1) for value in values), default=0.0)
         if values:
             result["boundary_sensitivity"] = {"ratio_range": [min(values), max(values)],
                                               "maximum_relative_change": change}
         if not values or len(values) != len(variants) or change > profile["review"]["maximum_neighbor_ratio_change"]:
             reason.append("ratio_sensitive_to_boundary")
-        if any(set(order) != set(selected) for _, order in variants):
-            reason.append("isotope_rank_sensitive_to_boundary" if level == "ms1" else "fragment_rank_sensitive_to_boundary")
     result.update(candidate_ratio=ratio, screened_ratio=ratio if not reason else None,
-                  status="review" if reason else "passes_screening", estimated_selected_ions=selected)
+                  status="review" if reason else "passes_screening")
     result.pop("light_area_estimate", None)
     result.pop("heavy_area_estimate", None)
     return result
@@ -145,7 +120,7 @@ def paired_ions(xics):
     return sorted(ion for label, ion in xics if label == "light" and ("heavy", ion) in xics)
 
 
-def propose_ms2(xics, profile, top):
+def propose_ms2(xics, profile, selected, count):
     ions = paired_ions(xics)
     if not ions:
         return unresolved("insufficient_paired_fragments")
@@ -157,37 +132,72 @@ def propose_ms2(xics, profile, top):
                  for label in oxt.LABELS}
     result = propose(composite, profile, check_sensitivity=False)
     if result["boundaries_min"] is not None:
-        score_ranked_ions(result, aligned, ions, profile, top, "ms2")
+        score_window(result, xics, aligned, selected, profile, count, "ms2")
     return result
 
 
-def propose_ranked_ms1(xics, profile, top):
-    locator = {(label, role): xics[label, ion] for label in oxt.LABELS
-               for ion, role in (("M", "quant"), ("M+1", "confirm")) if (label, ion) in xics}
-    result = propose(locator, profile, check_companion=top > 1, check_sensitivity=False)
-    if result["boundaries_min"] is None:
-        return result
-    ions = paired_ions(xics)
-    aligned = align_products(xics, ions, profile) if len(ions) >= top else None
-    if aligned is not None:
-        return score_ranked_ions(result, aligned, ions, profile, top, "ms1")
-    flag = "insufficient_paired_isotopes" if len(ions) < top else "isotope_rank_comparison_unavailable"
+def score_window(result, xics, aligned, selected, profile, count, level):
+    if len(selected) != count or not set(selected) <= set(paired_ions(xics)):
+        flag = "insufficient_paired_isotopes" if level == "ms1" else "insufficient_paired_fragments"
+    elif aligned is None:
+        flag = "incompatible_scan_grids"
+    else:
+        score_selected_ions(result, aligned, selected, profile, count, level)
+        return
     result["reasons"].append(flag)
     result.update(status="review", candidate_ratio=None, screened_ratio=None)
     result.pop("light_area_estimate", None)
     result.pop("heavy_area_estimate", None)
+
+
+def propose_ms1(xics, profile, selected, count):
+    locator = {(label, role): xics[label, ion] for label in oxt.LABELS
+               for ion, role in (("M", "quant"), ("M+1", "confirm")) if (label, ion) in xics}
+    result = propose(locator, profile, check_companion=count > 1, check_sensitivity=False)
+    if result["boundaries_min"] is None:
+        return result
+    aligned = align_products(xics, selected, profile) if selected and set(selected) <= set(paired_ions(xics)) else None
+    score_window(result, xics, aligned, selected, profile, count, "ms1")
     return result
 
 
-def custom_plan(level, settings, xic, replicates, algorithm, *, rt_center=None, rt_window=None):
+def custom_preset(level, *, rt_center=None, rt_window=None):
     preset = read_json(ROOT / "assets/custom1-ms1.json")
     if rt_window is not None:
         preset["target"].update(expected_rt_min=rt_center, rt_limits_min=rt_window)
     if level == "ms2":
-        preset = ms2_profile(preset, settings, algorithm.ms2_top)
-    elif algorithm.ms1_top:
-        preset["target"]["product_mz"] = oxt.candidate_masses(settings)
-        preset["calibration"]["quantitation"] = f"Top {algorithm.ms1_top} matching isotope pairs"
+        preset["window"].update(minimum_window_fwhm_s=2.5, minimum_light_search_s=3.0)
+    return preset
+
+
+def oxt_preview_settings(template):
+    rt_window = template.get("rt_search_window")
+    preset = custom_preset("ms2", rt_center=template["expected_rt"], rt_window=rt_window)
+    extraction = {}
+    mobility = {}
+    for level, source in oxt.ASSETS.items():
+        document = ET.parse(source)
+        full_scan = document.find(".//transition_full_scan")
+        kind = "precursor" if level == "ms1" else "product"
+        extraction[level] = {key: full_scan.get(f"{kind}_{key}") for key in MS1_TOF}
+        filtering = document.find(".//ion_mobility_filtering")
+        mobility[level] = filtering.attrib if filtering is not None else {}
+    extraction["ms1_tof"] = MS1_TOF
+    return dict(extraction=extraction, mobility=mobility, skyline_rt_window=rt_window,
+                custom_apex_window=[value / 60 for value in apex_search_limits(preset["target"])],
+                custom_window=preset["window"], custom_review=preset["review"])
+
+
+def custom_plan(level, settings, xic, replicates, quantitation, *, rt_center=None, rt_window=None):
+    preset = custom_preset(level, rt_center=rt_center, rt_window=rt_window)
+    preset["target"]["product_mz"] = oxt.candidate_masses(settings)
+    route = "ms1" if level == "ms1" else "ms2_auto"
+    fixed = quantitation["ms1_ions"] if level == "ms1" else oxt.MS2_IONS
+    top = quantitation[f"{level}_top"]
+    selected = quantitation["selected_ions"].get(route, {})
+    full_scan = ET.parse(settings).find(".//transition_full_scan")
+    kind = "precursor" if level == "ms1" else "product"
+    preset["applied_extraction"] = {key: full_scan.get(f"{kind}_{key}") for key in ("mass_analyzer", "res")}
     try:
         xics = read_xics(xic, preset["target"])
     except ValueError as error:
@@ -197,12 +207,10 @@ def custom_plan(level, settings, xic, replicates, algorithm, *, rt_center=None, 
     picks = {}
     for name, sample in replicates:
         paired = xics.get(Path(sample["path"]).name, {})
-        if level == "ms2":
-            picks[name] = propose_ms2(paired, preset, algorithm.ms2_top)
-        elif algorithm.ms1_top:
-            picks[name] = propose_ranked_ms1(paired, preset, algorithm.ms1_top)
-        else:
-            picks[name] = propose(paired, preset)
+        pick = propose_ms1 if level == "ms1" else propose_ms2
+        ions = selected[name] if top else fixed
+        picks[name] = pick(paired, preset, ions, top or len(fixed))
+        picks[name]["selected_ions"] = ions
     return preset, picks
 
 
@@ -219,6 +227,5 @@ def write_boundaries(path, replicates, picks):
 DEFAULT_ALGORITHM = "skyline"
 ALGORITHMS = {
     DEFAULT_ALGORITHM: IntegrationAlgorithm("Skyline 自动积分"),
-    "custom1": IntegrationAlgorithm("自定义积分1", plan=custom_plan, ms1_ions=("M",),
-                                    ms1_extraction=("tof", "30000"), ms2_top=2),
+    "custom1": IntegrationAlgorithm("自定义积分1", plan=custom_plan),
 }

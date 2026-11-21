@@ -9,6 +9,7 @@ from inputs import number, read_targets
 
 ROOT = Path(__file__).resolve().parent
 LEGACY_DEMO_ID = "anther-40min-1.0"
+OXT_STANDARD_ID = "oxt-standard-1.0"
 MATCH_KEYS = ("instrument", "mode", "scan_min", "scan_max", "lc_method", "ms_method")
 DEFAULTS = dict(mode="prm-PASEF", product_min=200, product_max=1600, q1_tolerance=0.055,
                 analyzer="tof", resolution=50000, rt_width=5, im_width=0.3)
@@ -46,20 +47,51 @@ def read_json(path):
 class TemplateStore:
     def __init__(self, directory):
         self.directory = directory
+        self.deleted = directory / ".deleted"
         directory.mkdir(parents=True, exist_ok=True)
-        if not (directory / "oxt-standard-1.0").exists():
-            self.add(OXT | {"sky": str(ROOT / "default-settings.sky")}, "oxt-standard-1.0")
+        if not (directory / OXT_STANDARD_ID).exists() and not (self.deleted / OXT_STANDARD_ID).exists():
+            self.add(OXT | {"sky": str(ROOT / "default-settings.sky")}, OXT_STANDARD_ID)
 
     def list(self):
         oxt = CSF_OXT.copy()
         settings = self.directory / "csf-oxt-enabled.json"
         if settings.exists():
             oxt["enabled"] = read_json(settings)["enabled"]
-        return [oxt] + [read_json(path) for path in sorted(self.directory.glob("*/template.json"))
-                        if path.parent.name != LEGACY_DEMO_ID]
+        templates = [] if (self.deleted / oxt["id"]).exists() else [oxt]
+        for path in sorted(self.directory.glob("*/template.json")):
+            if path.parent.name == LEGACY_DEMO_ID:
+                continue
+            try:
+                templates.append(read_json(path))
+            except FileNotFoundError:
+                # A concurrent delete can archive a version after the directory scan.
+                if not (self.deleted / path.parent.name).is_dir():
+                    raise
+        return templates
 
     def folder(self, template):
         return self.directory / template["id"]
+
+    def delete(self, template_id):
+        if not isinstance(template_id, str) or not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]*", template_id):
+            raise ValueError("模板编号无效")
+        if not any(t["id"] == template_id for t in self.list()):
+            raise ValueError("该模板版本已删除或不存在")
+        root = self.directory.resolve(strict=True)
+        if self.deleted.resolve() != root / ".deleted":
+            raise ValueError("模板归档目录无效")
+        self.deleted.mkdir(exist_ok=True)
+        destination = self.deleted / template_id
+        if destination.resolve() != root / ".deleted" / template_id or destination.exists():
+            raise ValueError("模板归档已存在，请检查模板目录")
+        if template_id == CSF_OXT["id"]:
+            # This template uses shipped assets. Record its removal in this installation.
+            destination.mkdir()
+            return
+        source = self.directory / template_id
+        if source.resolve(strict=True) != root / template_id or read_json(source / "template.json").get("id") != template_id:
+            raise ValueError("模板目录无效")
+        source.rename(destination)
 
     def set_enabled(self, template_id, enabled):
         template = next((item for item in self.list() if item["id"] == template_id), None)

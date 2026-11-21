@@ -15,6 +15,13 @@ def in_range(times, low, high):
     return range(bisect_left(times, low), bisect_right(times, high))
 
 
+def apex_search_limits(target):
+    center = target["expected_rt_min"] * 60
+    half_width = target["rt_search_half_width_s"]
+    low, high = (value * 60 for value in target.get("rt_limits_min", (-math.inf, math.inf)))
+    return max(low, center - half_width), min(high, center + half_width)
+
+
 def read_xics(path, target):
     samples = {}
     csv.field_size_limit(2_000_000)
@@ -144,10 +151,8 @@ def propose(xics, preset, *, check_companion=False, check_sensitivity=True):
     if any(len(xics[key][0]) != len(times) for key in required) or max(deltas) > qc["time_grid_tolerance_s"]:
         return unresolved("incompatible_scan_grids")
     signals = {key: xics[key][1] for key in required}
-    center = target["expected_rt_min"] * 60
-    rt_half = target["rt_search_half_width_s"]
     low, high = (value * 60 for value in target.get("rt_limits_min", (-math.inf, math.inf)))
-    search = in_range(times, max(low, center - rt_half), min(high, center + rt_half))
+    search = in_range(times, *apex_search_limits(target))
     if len(search) < 3:
         return unresolved("missing_rt_search_region")
     heavy = signals["heavy", "quant"]

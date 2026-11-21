@@ -106,6 +106,15 @@ def csv_field_name(value):
     return unicodedata.normalize("NFKC", value).strip().casefold()
 
 
+def acquisition_mobility_range(fields):
+    try:
+        start = number(fields.get("start im [1/k0]", ""), "Start IM")
+        end = number(fields.get("end im [1/k0]", ""), "End IM")
+    except ValueError:
+        return None
+    return [start, end] if start < end else None
+
+
 def read_prm_schedule(path):
     """Read precursor RT centers and full window widths from a Bruker acquisition CSV."""
     reader = csv.DictReader(read_csv(path))
@@ -130,6 +139,7 @@ def read_prm_schedule(path):
             rows.append(dict(mz=number(fields["mass [m/z]"], "m/z"), charge=charge_value(fields["charge"]),
                              rt=number(fields[rt_column], "RT") / scale,
                              rt_width=number(width, "RT Range") / scale if width else None,
+                             acquisition_im_range=acquisition_mobility_range(fields),
                              external_id=fields.get("external id", ""), description=fields.get("description", "")))
         except (ValueError, TypeError) as error:
             raise ValueError(f"采集预设 CSV 第 {reader.line_num} 行：{error}") from error
@@ -168,17 +178,26 @@ def apply_prm_schedule(targets, schedule, *, optional_charges=()):
         index, match = matches[0]
         assigned.add(index)
         values = {"rt": match["rt"], "rt_source": "采集预设"}
+        if match.get("acquisition_im_range"):
+            values["acquisition_im_range"] = match["acquisition_im_range"]
         if match["rt_width"] is not None:
             values["rt_width"] = match["rt_width"]
         scheduled.append(target | values)
     return scheduled
 
 
-def peptide(sequence, charge, q1):
+def residue_masses(sequence):
     parts = RESIDUE.findall(sequence)
     if not parts or "".join(a + (f"[{m}]" if m else "") for a, m in parts) != sequence:
         raise ValueError("序列须使用单字母氨基酸及方括号质量差，例如 C[+57.021464]")
+    if any(a not in AA for a, _ in parts):
+        raise ValueError(f"肽段包含无法识别的氨基酸：{sequence}")
     masses = [AA[a] + (float(m) if m else 0) for a, m in parts]
+    return parts, masses
+
+
+def peptide(sequence, charge, q1):
+    parts, masses = residue_masses(sequence)
     # The supplied Bruker CSV records CAM in Q1 but leaves it out of Description.
     plain = "".join(a for a, _ in parts)
     mz = (sum(masses) + WATER) / charge + PROTON
@@ -246,6 +265,82 @@ def read_targets(path):
     if len({target["kind"] for target in targets.values()}) != 1:
         raise ValueError("同一批请使用同一种靶标导入类型")
     return list(targets.values())
+
+
+def sample_peptides(text, shared, sample_path):
+    """Resolve a sample's requested sequences or explicit sequence/charge/RT/IM rows."""
+    acquisition = None
+    result = {}
+
+    def add(target):
+        identity = target["external_id"] if target["kind"] == "explicit" else canonical(target["sequence"])
+        key = identity, target["charge"]
+        if key in result and result[key] != target:
+            raise ValueError(f"{identity} / z{key[1]} 存在多组前体参数")
+        result[key] = target
+
+    for line_no, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            fields = re.split(r"[,，\s]+", line.strip())
+            sequence = fields[0].upper()
+            if len(fields) not in (1, 4):
+                raise ValueError("每行填写序列，或填写序列、电荷、RT(min)、1/K0 四列")
+            z = charge_value(fields[1]) if len(fields) == 4 else None
+            matches = [t for t in shared if t["sequence"].upper() == sequence and (z is None or t["charge"] == z)]
+            if not matches:
+                matches = [t for t in shared if t["kind"] == "peptide" and t["plain"] == sequence
+                           and (z is None or t["charge"] == z)]
+                if len({t["sequence"] for t in matches}) > 1:
+                    raise ValueError("同一序列有多个修饰形式，请填写修饰后的序列")
+            if matches:
+                for t in matches:
+                    add(t if z is None else t | {"rt": number(fields[2], "RT"), "im": number(fields[3], "1/K0")})
+                continue
+            if z is None:
+                if acquisition is None:
+                    uri = (Path(sample_path) / "analysis.tdf").as_uri() + "?mode=ro&immutable=1"
+                    with closing(sqlite3.connect(uri, uri=True)) as db:
+                        columns = {row[1] for row in db.execute("PRAGMA table_info(PrmTargets)")}
+                        acquisition = (db.execute("SELECT Description, Charge, MonoisotopicMz, Time, OneOverK0 "
+                                                  "FROM PrmTargets").fetchall()
+                                       if {"Description", "Charge", "MonoisotopicMz", "Time", "OneOverK0"} <= columns else [])
+                rows = [(charge_value(z), number(mz, "Q1"), number(rt, "RT") / 60, number(im, "1/K0"))
+                        for desc, z, mz, rt, im in acquisition if (desc or "").strip().upper() == sequence]
+                if not rows:
+                    raise ValueError("未找到同名靶标，请补充电荷、RT(min) 和 1/K0，或载入公共靶标 CSV")
+            else:
+                _, masses = residue_masses(sequence)
+                mz = number((sum(masses) + WATER) / z + PROTON, "Q1")
+                rows = [(z, mz, number(fields[2], "RT"), number(fields[3], "1/K0"))]
+            for z, mz, rt, im in rows:
+                plain, modified, masses, calculated = peptide(sequence, z, mz)
+                target = dict(external_id="", plain=plain, sequence=modified, charge=z, mz=mz,
+                              calculated_mz=calculated, rt=rt, im=im, masses=masses, products=[], kind="peptide")
+                add(target)
+        except (ValueError, TypeError, sqlite3.Error) as error:
+            raise ValueError(f"第 {line_no} 行（{line.strip()}）：{error}") from error
+    if len({t["kind"] for t in result.values()}) > 1:
+        raise ValueError("同一样品请使用同一种靶标导入类型")
+    return list(result.values())
+
+
+def resolve_sample_targets(samples, entries, shared, schedule):
+    assigned, errors = {}, {}
+    for sample in samples:
+        path = sample["path"]
+        if sample["error"] or sample["missing"]:
+            continue
+        try:
+            text = entries.get(path, "").strip()
+            targets = sample_peptides(text, shared, path) if text else shared
+            if not targets:
+                raise ValueError("请填写该样品的目标肽段，或载入公共靶标 CSV")
+            assigned[path] = apply_prm_schedule(targets, schedule) if schedule else targets
+        except (OSError, ValueError) as error:
+            errors[path] = str(error)
+    return assigned, errors
 
 
 def theoretical(target, low, high):

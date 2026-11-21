@@ -1,6 +1,7 @@
 """Skyline command execution, integration exports and run history."""
 import csv
 import hashlib
+import json
 import math
 import os
 import re
@@ -13,9 +14,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from inputs import apply_prm_schedule, canonical, inspect_sample, read_prm_schedule, read_targets, rt_bounds, select_products
+from inputs import (apply_prm_schedule, canonical, inspect_sample, read_prm_schedule, read_targets,
+                    resolve_sample_targets, rt_bounds, select_products)
 import oxt
-from integration_algorithms import ALGORITHMS, DEFAULT_ALGORITHM, configure_ion_ranks, prepare_template, write_boundaries
+from integration_algorithms import ALGORITHMS, DEFAULT_ALGORITHM, oxt_preview_settings, prepare_template, write_boundaries
 from ratio_plot import RATIO_PLOT, render_ratio_plot
 from recycle_bin import recycle
 from templates import LEGACY_DEMO_ID, ROOT, TemplateStore, method_groups, read_json, write_json, write_xml
@@ -264,7 +266,7 @@ class Workbench:
             write_json(self.config_path, self.config() | {"skyline": str(executable)})
         return dict(path=str(executable), version=version, error="")
 
-    def preview(self, paths, target_file, rt_file=""):
+    def preview(self, paths, target_file, rt_file="", template_id=None, sample_inputs=None):
         samples = list({s["path"].casefold(): s for s in map(inspect_sample, paths)}.values())
         targets, target_error = [], ""
         if target_file:
@@ -272,8 +274,17 @@ class Workbench:
                 targets = read_targets(target_file)
             except (OSError, ValueError) as error:
                 target_error = str(error)
-        groups = method_groups(samples, self.templates.list())
-        preset = next((t for g in groups for t in g["matches"] if t.get("workflow") == "oxt"), None)
+        templates = self.templates.list()
+        if template_id is None:
+            groups = method_groups(samples, templates)
+            candidates = templates if not samples else (t for g in groups for t in g["matches"])
+            preset = next((t for t in candidates if t.get("workflow") == "oxt" and t.get("enabled", True)), None)
+        else:
+            chosen = next((t for t in templates if t["id"] == template_id and t.get("enabled", True)), None)
+            if template_id and chosen is None:
+                raise ValueError("此预设引用的模板不存在或已停用")
+            groups = [dict(samples=samples, choice=template_id, matches=[chosen])] if chosen and samples else []
+            preset = chosen if chosen and chosen.get("workflow") == "oxt" else None
         oxt_targets = oxt.preview_targets(preset) if preset else []
         schedule, rt_error, target_rt_error, oxt_rt_error = [], "", "", ""
         if rt_file:
@@ -283,31 +294,42 @@ class Workbench:
                 rt_error = str(error)
         if schedule and preset:
             try:
-                _, oxt_targets = oxt.configure_rt(preset, schedule)
+                preset, oxt_targets = oxt.configure_rt(preset, schedule)
             except ValueError as error:
                 oxt_rt_error = str(error)
-        if schedule and targets:
+        overrides = {s["path"]: sample_inputs[s["path"]] for s in samples
+                     if sample_inputs and sample_inputs.get(s["path"], "").strip()}
+        sample_targets, sample_errors = {}, {}
+        if overrides:
+            if not template_id or preset:
+                raise ValueError("按样品输入目标肽段适用于通用 MS2 模板")
+            sample_targets, sample_errors = resolve_sample_targets(samples, overrides, targets, schedule)
+        elif schedule and targets:
             try:
                 targets = apply_prm_schedule(targets, schedule)
             except ValueError as error:
                 target_rt_error = str(error)
         return dict(samples=samples, groups=groups, oxt_targets=oxt_targets,
+                    oxt_settings=oxt_preview_settings(preset) if preset else None,
+                    sample_targets=sample_targets, sample_errors=sample_errors,
                     targets=targets, peptide_count=len({t["sequence"] for t in targets}),
                     target_error=target_error, schedule=schedule, rt_error=rt_error,
                     target_rt_error=target_rt_error, oxt_rt_error=oxt_rt_error)
 
     def start(self, paths, target_file, choices, output_dir="", algorithm_id=DEFAULT_ALGORITHM, rt_file="",
-              ion_ranks=None):
+              ion_ranks=None, ms1_extraction="template", ms2_ppm=None, template_id=None, sample_inputs=None):
         with self.lock:
             if self.job and self.job["status"] == "running":
                 raise ValueError("当前已有运行中的任务")
-            plan = self.preview(paths, target_file, rt_file)
+            if template_id == "":
+                raise ValueError("请先载入定量预设")
+            plan = self.preview(paths, target_file, rt_file, template_id, sample_inputs)
             samples, groups, targets = plan["samples"], plan["groups"], plan["targets"]
             if not samples or any(s["missing"] or s["error"] for s in samples):
                 raise ValueError("请先完成原始文件检查")
             selected = []
             for i, group in enumerate(groups):
-                chosen = choices.get(str(i)) or group["choice"]
+                chosen = template_id or choices.get(str(i)) or group["choice"]
                 match = next((t for t in group["matches"] if t["id"] == chosen), None)
                 if not match:
                     raise ValueError("每个采集方法都须匹配并选定一个模板")
@@ -318,10 +340,15 @@ class Workbench:
                 raise ValueError("所选积分算法不适用于本批采集模板")
             if fixed_oxt and len(selected) != 1:
                 raise ValueError("请将 CSF OXT 与其他采集方法分成不同任务")
-            algorithm = configure_ion_ranks(algorithm, ion_ranks, paired_template=fixed_oxt)
+            quantitation = oxt.configure_quantitation(ion_ranks, ms1_extraction,
+                                                      paired_template=fixed_oxt, ms2_ppm=ms2_ppm)
             if fixed_oxt and len({Path(s["path"]).name.casefold() for s in samples}) != len(samples):
                 raise ValueError("OXT 任务中每个 .d 文件名须唯一，以便区分 Skyline 中的样品")
-            if not fixed_oxt and not targets:
+            if plan["sample_errors"]:
+                path, reason = next(iter(plan["sample_errors"].items()))
+                raise ValueError(f"{Path(path).name}：{reason}")
+            assigned = plan["sample_targets"]
+            if not fixed_oxt and (plan["target_error"] or not (targets or assigned)):
                 raise ValueError(plan["target_error"] or "请输入 PRM 靶标 CSV")
             rt_error = plan["rt_error"] or plan["oxt_rt_error" if fixed_oxt else "target_rt_error"]
             if rt_error:
@@ -341,13 +368,13 @@ class Workbench:
                        completed=0, projects=[], commands=[], samples=samples, error="",
                        progress_steps=0, progress_active=0.0,
                        workflow="oxt" if fixed_oxt else "ms2", output_folder=str(folder),
-                       integration_algorithm={"id": algorithm_id, "name": algorithm.name,
-                                              "ms1_ions": algorithm.ms1_ions,
-                                              "ms1_top": algorithm.ms1_top, "ms2_top": algorithm.ms2_top},
+                       template_ids=[t["id"] for t in selected],
+                       integration_algorithm={"id": algorithm_id, "name": algorithm.name},
                        skyline_path=str(executable),
-                       target_file="" if fixed_oxt else str(Path(target_file).resolve()))
+                       target_file=str(Path(target_file).resolve()) if target_file and not fixed_oxt else "")
             try:
-                if not fixed_oxt:
+                schedule = []
+                if target_file and not fixed_oxt:
                     shutil.copyfile(target_file, folder / "targets.csv")
                     targets = read_targets(folder / "targets.csv")
                 if rt_file:
@@ -359,14 +386,36 @@ class Workbench:
                         selected[0], _ = oxt.configure_rt(selected[0], schedule)
                         job["rt_search_window"] = selected[0]["rt_search_window"]
                         job["expected_rt"] = selected[0]["expected_rt"]
-                    else:
+                    elif not assigned:
                         targets = apply_prm_schedule(targets, schedule)
+                if assigned:
+                    if targets != plan["targets"] or schedule != plan["schedule"]:
+                        assigned, errors = resolve_sample_targets(samples, sample_inputs, targets, schedule)
+                        if errors:
+                            path, reason = next(iter(errors.items()))
+                            raise ValueError(f"{Path(path).name}：{reason}")
+                    # A Skyline document applies every target to every replicate it contains.
+                    by_targets = {}
+                    for sample in samples:
+                        items = assigned[sample["path"]]
+                        key = json.dumps(items, sort_keys=True)
+                        group = by_targets.setdefault(key, dict(samples=[], targets=items))
+                        group["samples"].append(sample)
+                    groups = list(by_targets.values())
+                    selected = [selected[0]] * len(groups)
+                    job["sample_target_file"] = "sample-targets.json"
+                    write_json(folder / job["sample_target_file"], [
+                        dict(project=f"method-{i:02}/result.sky", samples=[
+                            dict(path=s["path"], input=sample_inputs.get(s["path"], "")) for s in group["samples"]],
+                             targets=[{k: v for k, v in t.items() if k != "masses"} for t in group["targets"]])
+                        for i, group in enumerate(groups, 1)])
                 if fixed_oxt:
+                    job["quantitation"] = quantitation
                     sources = len({Path(sample["path"]).parent for sample in samples})
                     steps_per_level = sources + 1
                     if algorithm.plan:
                         steps_per_level += 2
-                    elif "rt_search_window" in job:
+                    if "rt_search_window" in job:
                         steps_per_level += sources + 1
                     job["progress_total"] = 3 + 2 * steps_per_level
                 else:
@@ -455,7 +504,7 @@ class Workbench:
                 if template.get("workflow") == "oxt":
                     fragment_rows, quant_rows = self._group_oxt(folder, executable, group, template, algorithm)
                 else:
-                    fragment_rows, quant_rows = self._group(folder, i, executable, group, template, targets)
+                    fragment_rows, quant_rows = self._group(folder, i, executable, group, template, group.get("targets", targets))
                 all_fragments.extend(fragment_rows)
                 all_quant.extend(quant_rows)
             if self.cancelled.is_set():
@@ -494,13 +543,13 @@ class Workbench:
             self._advance(folder)
         verify_replicates(document, replicates)
 
-    def _scheduled_oxt_picks(self, folder, executable, level, route, dest, sources, replicates, algorithm, rt_window):
+    def _scheduled_oxt_picks(self, folder, executable, level, route, dest, sources, replicates, quantitation, rt_window):
         with TemporaryDirectory(prefix="rt-search-", dir=dest.resolve()) as temporary:
             settings = Path(temporary) / "scheduled-template.sky"
             document = settings.with_name("scheduled.sky")
-            prepare_template(oxt.ASSETS[level], settings, level, algorithm, rt_window=rt_window)
+            prepare_template(oxt.ASSETS[level], settings, level, quantitation, rt_window=rt_window)
             self._import_oxt_results(folder, executable, settings, document, sources, replicates)
-            results, _ = oxt.read_integrations(document, replicates, route, ms1_ions=algorithm.ms1_ions)
+            results, _ = oxt.read_integrations(document, replicates, route, ms1_ions=quantitation["ms1_ions"])
         low, high = rt_window
         picks = {}
         for name, result in results.items():
@@ -511,12 +560,21 @@ class Workbench:
             picks[name] = {"boundaries_min": bounds}
         return picks
 
+    def _apply_oxt_boundaries(self, folder, executable, document, bounds, replicates, picks, stage):
+        write_boundaries(bounds, replicates, picks)
+        self._update(folder, stage=stage)
+        self._call(folder, executable, f"--in={document}", f"--import-peak-boundaries={bounds}",
+                   "--save", "--verbose-errors", cwd=document.parent)
+        verify_replicates(document, replicates)
+        self._advance(folder)
+
     def _group_oxt(self, folder, executable, group, template, algorithm):
         samples = group["samples"]
         replicates = [(Path(s["path"]).stem, s) for s in samples]
         results = {}
         traces = []
         plans = {}
+        quantitation = self.job["quantitation"]
         rt_window = template.get("rt_search_window")
         metadata = template | {"settings_sha256": {}, "integration_algorithm": self.job["integration_algorithm"]}
         sources = {}
@@ -533,7 +591,7 @@ class Workbench:
             dest = folder / level
             dest.mkdir()
             settings = dest / "template.sky"
-            prepare_template(oxt.ASSETS[level], settings, level, algorithm)
+            prepare_template(oxt.ASSETS[level], settings, level, quantitation)
             metadata["settings_sha256"][level] = hashlib.sha256(settings.read_bytes()).hexdigest()
             write_json(folder / "template.json", metadata)
             document = dest / "automatic.sky"
@@ -541,33 +599,33 @@ class Workbench:
             self._import_oxt_results(folder, executable, settings, document, sources, replicates)
             route = level if level == "ms1" else "ms2_auto"
             picks = None
+            if rt_window is not None:
+                self._update(folder, stage=f"{level.upper()} · 按采集预设 RT 找峰")
+                picks = self._scheduled_oxt_picks(folder, executable, level, route, dest, sources, replicates,
+                                                  quantitation, rt_window)
+                reference_name = "reference-boundaries.tsv" if algorithm.plan else "integration-boundaries.tsv"
+                self._apply_oxt_boundaries(folder, executable, document, dest / reference_name, replicates, picks,
+                                           f"{level.upper()} · 应用 Skyline 参考边界")
+            if quantitation[f"{level}_top"]:
+                reference, _ = oxt.read_run_integrations(document, replicates, route, quantitation)
+                selections = {name: labels["heavy"]["selected_ions"] for name, labels in reference.items()}
+                quantitation = quantitation | {"selected_ions": quantitation["selected_ions"] | {route: selections}}
+                self._update(folder, quantitation=quantitation)
             if algorithm.plan:
                 self._update(folder, stage=f"{title} · 计算积分窗口")
                 xic = dest / "chromatograms.tsv"
                 option = "--chromatogram-precursors" if level == "ms1" else "--chromatogram-products"
                 self._call(folder, executable, f"--in={document}", f"--chromatogram-file={xic}", option, cwd=dest)
-                preset, picks = algorithm.plan(level, settings, xic, replicates, algorithm,
+                preset, picks = algorithm.plan(level, settings, xic, replicates, quantitation,
                                                rt_center=template["expected_rt"], rt_window=rt_window)
                 plans[level] = picks
                 write_json(dest / "integration-preset.json", preset)
                 self._advance(folder)
-            elif rt_window is not None:
-                self._update(folder, stage=f"{title} · 按采集预设 RT 找峰")
-                picks = self._scheduled_oxt_picks(folder, executable, level, route, dest, sources, replicates,
-                                                  algorithm, rt_window)
-            if picks is not None:
-                bounds = dest / "integration-boundaries.tsv"
-                write_boundaries(bounds, replicates, picks)
-                self._update(folder, stage=f"{title} · 应用积分边界")
-                self._call(folder, executable, f"--in={document}", f"--import-peak-boundaries={bounds}",
-                           "--save", "--verbose-errors", cwd=dest)
-                verify_replicates(document, replicates)
-                self._advance(folder)
-            results[level], rows = oxt.read_run_integrations(document, replicates, route,
-                                                             self.job["integration_algorithm"])
-            if algorithm.plan:
-                for row in rows:
-                    row.setdefault("selection_rank", None)
+                self._apply_oxt_boundaries(folder, executable, document, dest / "integration-boundaries.tsv",
+                                           replicates, picks, f"{title} · 应用积分边界")
+            results[level], rows = oxt.read_run_integrations(document, replicates, route, quantitation)
+            for row in rows:
+                row.setdefault("selection_rank", None)
             if picks is not None:
                 for name, result in results[level].items():
                     pick = picks[name]
@@ -583,12 +641,6 @@ class Workbench:
                         raise ValueError(f"Skyline 实际积分边界与算法提议不一致（{name}）")
                     if algorithm.plan:
                         pick["skyline_ratio"] = oxt.proportions(result)[2]
-                        if "selected_ions" in result["heavy"]:
-                            rank = result["heavy"]["selected_ions"]
-                            pick["skyline_selected_ions"] = rank
-                            if "estimated_selected_ions" in pick and set(rank) != set(pick["estimated_selected_ions"]):
-                                verdict = "native_isotope_rank_differs" if level == "ms1" else "native_fragment_rank_differs"
-                                pick["reasons"].append(verdict)
             if algorithm.plan:
                 write_json(dest / "integration-review.json", picks)
             traces.extend(rows)

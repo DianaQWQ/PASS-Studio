@@ -11,6 +11,36 @@ ASSETS = {level: ROOT / "assets" / f"oxt-{level}.sky" for level in ("ms1", "ms2"
 SEQUENCE = "CYIQNCPLG"
 MS2_IONS = ("y3", "b6")
 LABELS = ("light", "heavy")
+DEFAULT_MS1_IONS = ("M", "M+1")
+
+
+def configure_quantitation(choices, ms1_extraction, *, paired_template, ms2_ppm=None):
+    choices = {} if choices is None else choices
+    limits = ion_rank_limits()
+    if not isinstance(choices, dict) or choices.keys() - limits.keys() - {"ms1_fixed"}:
+        raise ValueError("无法识别定量离子设置")
+    fixed_m = choices.get("ms1_fixed", False)
+    if type(fixed_m) is not bool or (fixed_m and choices.get("ms1_top")):
+        raise ValueError("MS1 请选择固定 M 或按重标面积排名")
+    ranks = {key: choices.get(key, 0) for key in limits}
+    for key, count in ranks.items():
+        if type(count) is not int or not 0 <= count <= limits[key]:
+            raise ValueError(f"{key[:3].upper()} 定量离子数须为 1–{limits[key]}，也可使用模板离子")
+    if ms1_extraction not in ("template", "tof30000"):
+        raise ValueError("无法识别 MS1 色谱提取设置")
+    if ms2_ppm is not None and (type(ms2_ppm) not in (int, float) or not math.isfinite(ms2_ppm) or ms2_ppm <= 0):
+        raise ValueError("MS2 提取容差须为正数（ppm）")
+    if not paired_template and (fixed_m or any(ranks.values()) or ms1_extraction != "template" or ms2_ppm is not None):
+        raise ValueError("所选定量设置适用于配对轻重标的 OXT 模板")
+    settings = dict(ms1_ions=("M",) if fixed_m else DEFAULT_MS1_IONS, **ranks,
+                    ms1_extraction=ms1_extraction, selected_ions={})
+    if ms2_ppm is not None:
+        settings["ms2_ppm"] = ms2_ppm
+    return settings
+
+
+def run_quantitation(run):
+    return run.get("quantitation", run.get("integration_algorithm", {}))
 
 
 def transition_name(transition):
@@ -42,7 +72,7 @@ def ion_rank_limits():
 def preview_targets(template):
     return [
         dict(sequence=SEQUENCE, label=p.get("isotope_label", "light"), charge=int(p.attrib["charge"]),
-             mz=float(p.attrib["precursor_mz"]), rt=template["expected_rt"],
+             mz=float(p.attrib["precursor_mz"]), rt=template["expected_rt"] if p.get("charge") == "1" else None,
              ionStatus="M、M+1 / y3⁺、b6⁺" if p.get("charge") == "1" else "诊断",
              external_id="OXT")
         for p in ET.parse(ASSETS["ms2"]).findall(".//peptide/precursor")
@@ -58,6 +88,7 @@ def configure_rt(template, schedule):
             continue
         width = target.get("rt_width", 2 * template["review_rt_radius"])
         target["rt_start"], target["rt_end"] = rt_bounds(target["rt"], width)
+        target["rt_window_source"] = "采集预设" if "rt_width" in target else "模板窗宽"
         if target["charge"] == 1:
             quant[target["label"]] = target
     low = max(t["rt_start"] for t in quant.values())
@@ -109,7 +140,7 @@ def paired_ratio(areas, selected, count):
     return ratio(*(sum(values) for values in paired))
 
 
-def read_integrations(document, replicates, route, *, ms1_ions=("M", "M+1"), ms1_top=0, ms2_top=0,
+def read_integrations(document, replicates, route, *, ms1_ions=DEFAULT_MS1_IONS, ms1_top=0, ms2_top=0,
                       selected_by_sample=None):
     peptide, = ET.parse(document).findall(".//peptide")
     if peptide.get("sequence") != SEQUENCE:
@@ -194,7 +225,9 @@ def read_integrations(document, replicates, route, *, ms1_ions=("M", "M+1"), ms1
 
 
 def read_run_integrations(document, replicates, route, options, *, selected_by_sample=None):
-    return read_integrations(document, replicates, route, ms1_ions=options.get("ms1_ions", ("M", "M+1")),
+    if selected_by_sample is None:
+        selected_by_sample = options.get("selected_ions", {}).get(route)
+    return read_integrations(document, replicates, route, ms1_ions=options.get("ms1_ions", DEFAULT_MS1_IONS),
                              ms1_top=options.get("ms1_top", 0), ms2_top=options.get("ms2_top", 0),
                              selected_by_sample=selected_by_sample)
 

@@ -127,6 +127,11 @@ textarea { display: block; resize: vertical; min-height: 53px; max-height: 100px
 .input-pane, .history-pane { flex: 0 0 auto; }
 .sample-pane { flex: 0 0 auto; max-height: max(106px, 35%); }
 .fill-pane { flex: 1 1 auto; min-height: 75px; }
+.data-panes:has(.sample-peptides) { overflow-y: auto; }
+.fill-pane:has(.sample-peptides) { min-height: 230px; }
+.sample-peptides { display: grid; gap: 5px; padding: 6px 9px; border-bottom: 1px solid var(--grid); }
+.sample-peptides label { display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 7px; align-items: start; }
+.sample-peptides textarea { resize: vertical; min-height: 38px; }
 .pane-alert {
   flex: 0 1 auto;
   max-height: 70px;
@@ -168,9 +173,17 @@ textarea { display: block; resize: vertical; min-height: 53px; max-height: 100px
 .path-field label { display: grid; grid-template-columns: 119px minmax(0, 1fr); gap: 7px; align-items: start; min-width: 0; }
 .path-field label > span { padding: 4px 0; }
 .path-field button { min-width: 65px; }
+.preset-row { display: grid; grid-template-columns: 119px minmax(0, 1fr) auto; gap: 7px; align-items: center; margin-bottom: 8px; }
+.input-pane { max-height: 70%; }
+.input-pane > .pane-body { overflow-y: auto; }
+.task-options { border-top: 1px solid var(--grid); }
+.task-options summary { padding: 6px 0; cursor: pointer; font-weight: 600; }
+.task-options > button { margin-top: 7px; }
 .task-option-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(156px, 1fr)); gap: 6px 10px; }
 .task-option-grid label { display: grid; gap: 4px; min-width: 0; }
 .task-options > p { margin-top: 6px; }
+.task-note { margin-top: 6px; }
+.task-settings-details { margin-top: 7px; border-top: 1px solid var(--grid); }
 .command-bar, .inline-actions {
   flex: 0 0 auto;
   display: flex;

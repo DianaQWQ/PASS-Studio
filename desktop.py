@@ -38,9 +38,7 @@ class DesktopApi:
             for t in store.list()
         ]
         return dict(templates=templates, defaults=DEFAULTS, job=self._backend.status(),
-                    integration_algorithms=[dict(id=key, name=algorithm.name, requires_oxt=bool(algorithm.plan),
-                                                ms1_ions=algorithm.ms1_ions, ms1_top=algorithm.ms1_top,
-                                                ms2_top=algorithm.ms2_top)
+                    integration_algorithms=[dict(id=key, name=algorithm.name, requires_oxt=bool(algorithm.plan))
                                             for key, algorithm in ALGORITHMS.items()],
                     ion_rank_limits=oxt.ion_rank_limits(),
                     default_output_dir=str(self._backend.runs))
@@ -53,8 +51,56 @@ class DesktopApi:
         return self._window.create_file_dialog(webview.FileDialog.OPEN,
                                               file_types=(extensions[kind],)) or []
 
-    def preview(self, paths, target, rt_file=""):
-        return self._backend.preview(paths, target, rt_file)
+    def preview(self, paths, target, rt_file="", template_id="", sample_inputs=None):
+        return self._backend.preview(paths, target, rt_file, template_id, sample_inputs)
+
+    def _validate_preset(self, preset):
+        if not isinstance(preset, dict) or preset.get("format") != "PrmWorkbench.quantitation.v1":
+            raise ValueError("请选择由工作台「另存为预设」生成的 JSON 文件")
+        template = next((t for t in self._backend.templates.list()
+                         if t["id"] == preset.get("template_id") and t.get("enabled", True)), None)
+        if template is None:
+            raise ValueError("预设引用的模板在本机不存在或已停用，请先在「参数模板」中检查")
+        fixed_oxt = template.get("workflow") == "oxt"
+        algorithm_id = preset.get("algorithm")
+        algorithm = ALGORITHMS.get(algorithm_id) if isinstance(algorithm_id, str) else None
+        if not algorithm or (algorithm.plan and not fixed_oxt):
+            raise ValueError("预设的积分算法无效或不适用于该模板")
+        ranks = preset.get("ion_ranks", {})
+        extraction = preset.get("ms1_extraction", "template")
+        ppm = preset.get("ms2_ppm")
+        if not isinstance(ranks, dict) or not isinstance(extraction, str):
+            raise ValueError("预设中的定量参数格式无效")
+        oxt.configure_quantitation(ranks, extraction, paired_template=fixed_oxt, ms2_ppm=ppm)
+        return dict(format=preset["format"], template_id=template["id"], algorithm=algorithm_id,
+                    ion_ranks=ranks, ms1_extraction=extraction, ms2_ppm=ppm)
+
+    def import_preset(self):
+        paths = self._window.create_file_dialog(webview.FileDialog.OPEN, file_types=("定量预设 (*.json)",))
+        if not paths:
+            return None
+        path = Path(paths if isinstance(paths, str) else paths[0])
+        try:
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (UnicodeError, json.JSONDecodeError) as error:
+            raise ValueError("预设文件不是有效的 UTF-8 JSON") from error
+        return dict(name=path.name, settings=self._validate_preset(data))
+
+    def save_preset(self, preset):
+        settings = self._validate_preset(preset)
+        choice = self._window.create_file_dialog(webview.FileDialog.SAVE, save_filename="定量预设.json",
+                                                 file_types=("定量预设 (*.json)",))
+        if not choice:
+            return ""
+        path = Path(choice if isinstance(choice, str) else choice[0])
+        if path.suffix.lower() != ".json":
+            path = path.with_name(path.name + ".json")
+        try:
+            with path.open("x", encoding="utf-8") as stream:
+                json.dump(settings, stream, ensure_ascii=False, indent=2)
+        except FileExistsError as error:
+            raise ValueError("已有同名预设，请另存为新文件") from error
+        return str(path)
 
     def add_template(self, values):
         with self._backend.lock:
@@ -64,14 +110,25 @@ class DesktopApi:
         with self._backend.lock:
             self._backend.templates.set_enabled(template_id, enabled)
 
+    def delete_template(self, template_id):
+        with self._backend.lock:
+            job = self._backend.job
+            if job and job["status"] == "running" and template_id in job["template_ids"]:
+                raise ValueError("正在运行的任务正在使用此模板，请在任务结束后删除")
+            self._backend.templates.delete(template_id)
+
     def set_skyline(self, path):
         return self._backend.set_skyline(path)
 
     def skyline_info(self):
         return self._backend.skyline_info()
 
-    def start(self, paths, target, choices, output_dir="", algorithm_id=DEFAULT_ALGORITHM, rt_file="", ion_ranks=None):
-        return self._backend.start(paths, target, choices, output_dir, algorithm_id, rt_file, ion_ranks)
+    def start(self, paths, target, template_id, output_dir="", algorithm_id=DEFAULT_ALGORITHM, rt_file="",
+              ion_ranks=None, ms1_extraction="template", ms2_ppm=None, sample_inputs=None):
+        if not isinstance(template_id, str) or not template_id:
+            raise ValueError("请先载入定量预设")
+        return self._backend.start(paths, target, {}, output_dir, algorithm_id, rt_file, ion_ranks,
+                                   ms1_extraction, ms2_ppm, template_id, sample_inputs)
 
     def status(self):
         return self._backend.status()
@@ -241,7 +298,7 @@ class DesktopApi:
                     archive.writestr(path.name, report.getvalue().encode("utf-8-sig"))
                 else:
                     archive.write(path, path.name)
-            for name in ("run.json", "template.json", PRM_SCHEDULE_CSV):
+            for name in ("run.json", "template.json", "sample-targets.json", PRM_SCHEDULE_CSV):
                 if (folder / name).is_file():
                     archive.write(folder / name, name)
             for level in ("ms1", "ms2"):

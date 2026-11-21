@@ -158,14 +158,14 @@ def _compare(initial, updated):
     return differences
 
 
-def read_view_results(document, group, route, algorithm):
+def read_view_results(document, group, route, quantitation):
     if document.suffix.lower() != ".sky" or not document.is_file():
         raise ValueError("请先在 Skyline 保存入选离子工程")
     replicates = group["members"]
     file_time = document.stat().st_mtime_ns
     try:
         verify_replicates(document, replicates, require_cache=False)
-        results, traces = oxt.read_run_integrations(document, replicates, route, algorithm,
+        results, traces = oxt.read_run_integrations(document, replicates, route, quantitation,
                                                     selected_by_sample=group["selected"])
     except ParseError as error:
         raise ValueError("读取 Skyline 工程失败，请在 Skyline 保存完成后重试") from error
@@ -180,7 +180,7 @@ def refresh(folder, route, document, group):
     if run.get("workflow") != "oxt" or run["status"] != "complete" or project is None:
         raise ValueError("请选择已完成定量的 OXT Skyline 工程")
     algorithm = run.get("integration_algorithm", {})
-    results, traces = read_view_results(document, group, route, algorithm)
+    results, traces = read_view_results(document, group, route, oxt.run_quantitation(run))
 
     initial = _read_report(folder, "quantification.csv")
     original = {row["replicate"]: row for row in initial}
