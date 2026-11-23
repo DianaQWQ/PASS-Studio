@@ -179,11 +179,19 @@ textarea { display: block; resize: vertical; min-height: 53px; max-height: 100px
 .task-options { border-top: 1px solid var(--grid); }
 .task-options summary { padding: 6px 0; cursor: pointer; font-weight: 600; }
 .task-options > button { margin-top: 7px; }
-.task-option-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(156px, 1fr)); gap: 6px 10px; }
-.task-option-grid label { display: grid; gap: 4px; min-width: 0; }
+.task-option-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 6px 10px; }
+.task-option-grid label, .task-option-field { display: grid; gap: 4px; min-width: 0; align-content: start; }
+.task-option-field > span { color: inherit; }
+.task-option-wide { grid-column: span 2; }
+.task-option-pair { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(74px, 0.85fr); gap: 5px; }
+.task-option-triple { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(58px, 0.7fr) minmax(58px, 0.7fr); gap: 5px; }
+.task-qc-fieldset { margin-top: 7px; padding: 6px 8px 8px; }
+.task-qc-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 6px 10px; }
+.task-qc-grid label { display: grid; gap: 4px; min-width: 0; }
 .task-options > p { margin-top: 6px; }
 .task-note { margin-top: 6px; }
 .task-settings-details { margin-top: 7px; border-top: 1px solid var(--grid); }
+@media (max-width: 720px) { .task-option-wide { grid-column: span 1; } }
 .command-bar, .inline-actions {
   flex: 0 0 auto;
   display: flex;
@@ -273,8 +281,36 @@ tbody tr:hover { background: #eaf2fa; }
 .template-list summary span { display: block; margin-left: 16px; color: var(--muted); font-size: 12px; }
 .template-list .properties > div { grid-template-columns: minmax(100px, 40%) minmax(0, 1fr); }
 .template-edit form, .result-grid { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; }
-.result-plot { flex: 1 1 auto; min-height: 0; padding: 10px; overflow: auto; background: white; }
-.result-plot img { display: block; width: 100%; height: auto; }
+.result-plot-viewer { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; }
+.plot-toolbar { border-top: 0; border-bottom: 1px solid var(--grid); }
+.revision-view + .result-plot-viewer .plot-toolbar { border-top: 1px solid var(--grid); }
+.plot-toolbar button { min-width: 26px; padding: 0 7px; }
+.plot-zoom-value { min-width: 44px; text-align: center; font-variant-numeric: tabular-nums; color: #303e4b; font-weight: 600; }
+.plot-hint { margin-left: auto; font-size: 12px; }
+.result-plot {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  background: #eef2f6;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+.result-plot.dragging { cursor: grabbing; }
+.result-plot:focus-visible { outline-offset: -2px; }
+.result-plot img {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: block;
+  max-width: none;
+  background: #fff;
+  border: 1px solid #d5dde6;
+  box-shadow: 0 1px 6px #18263418;
+  will-change: transform;
+  pointer-events: none;
+}
 .template-edit .form-body { flex: 1 1 auto; }
 .template-edit .path-field label { grid-template-columns: 150px minmax(0, 1fr); }
 fieldset {

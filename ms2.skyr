@@ -16,5 +16,6 @@
     <column name="Results!*.Value.EndTime" />
     <column name="Results!*.Value.MassErrorPPM" />
     <column name="Results!*.Value.Truncated" />
+    <column name="Results!*.Value.PointsAcrossPeak" />
   </view>
 </views>

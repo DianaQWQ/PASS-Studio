@@ -5,7 +5,10 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from inputs import apply_prm_schedule, rt_bounds
-from templates import ROOT
+from quantitation_settings import (below_min_points, configure_generic_quantitation, exceeds_max_ppm,
+                                   normalize_extraction, normalize_integrate_all, normalize_ion_mobility,
+                                   normalize_qc, normalize_rt_filter)
+from templates import CSF_OXT, ROOT
 
 ASSETS = {level: ROOT / "assets" / f"oxt-{level}.sky" for level in ("ms1", "ms2")}
 SEQUENCE = "CYIQNCPLG"
@@ -14,7 +17,9 @@ LABELS = ("light", "heavy")
 DEFAULT_MS1_IONS = ("M", "M+1")
 
 
-def configure_quantitation(choices, ms1_extraction, *, paired_template, ms2_ppm=None):
+def configure_quantitation(choices, ms1_extraction="template", *, paired_template, ms2_ppm=None,
+                           ms2_extraction=None, ion_mobility=None, qc=None, template=None,
+                           integrate_all=None, rt_filter=None):
     choices = {} if choices is None else choices
     limits = ion_rank_limits()
     if not isinstance(choices, dict) or choices.keys() - limits.keys() - {"ms1_fixed"}:
@@ -26,16 +31,26 @@ def configure_quantitation(choices, ms1_extraction, *, paired_template, ms2_ppm=
     for key, count in ranks.items():
         if type(count) is not int or not 0 <= count <= limits[key]:
             raise ValueError(f"{key[:3].upper()} 定量离子数须为 1–{limits[key]}，也可使用模板离子")
-    if ms1_extraction not in ("template", "tof30000"):
-        raise ValueError("无法识别 MS1 色谱提取设置")
-    if ms2_ppm is not None and (type(ms2_ppm) not in (int, float) or not math.isfinite(ms2_ppm) or ms2_ppm <= 0):
-        raise ValueError("MS2 提取容差须为正数（ppm）")
-    if not paired_template and (fixed_m or any(ranks.values()) or ms1_extraction != "template" or ms2_ppm is not None):
-        raise ValueError("所选定量设置适用于配对轻重标的 OXT 模板")
+    if not paired_template:
+        if fixed_m or any(ranks.values()):
+            raise ValueError("定量同位素峰和定量碎片选取仅适用于配对轻重标的 OXT 模板")
+        return configure_generic_quantitation(
+            template or {}, ms1_extraction=ms1_extraction, ms2_extraction=ms2_extraction,
+            ms2_ppm=ms2_ppm, ion_mobility=ion_mobility, qc=qc,
+            integrate_all=integrate_all, rt_filter=rt_filter,
+        )
+    ms1_spec = normalize_extraction(ms1_extraction, allow_tof30000=True, label="MS1 色谱提取")
+    ms2_spec = normalize_extraction(ms2_extraction, legacy_ppm=ms2_ppm, label="MS2 色谱提取")
+    im_spec = normalize_ion_mobility(ion_mobility)
+    ia_spec = normalize_integrate_all(integrate_all)
+    rt_spec = normalize_rt_filter(rt_filter)
+    qc_spec = normalize_qc(qc, template or CSF_OXT)
     settings = dict(ms1_ions=("M",) if fixed_m else DEFAULT_MS1_IONS, **ranks,
-                    ms1_extraction=ms1_extraction, selected_ions={})
-    if ms2_ppm is not None:
-        settings["ms2_ppm"] = ms2_ppm
+                    ms1_extraction=ms1_spec, ms2_extraction=ms2_spec,
+                    ion_mobility=im_spec, integrate_all=ia_spec, rt_filter=rt_spec,
+                    qc=qc_spec, selected_ions={})
+    if ms2_spec["mode"] == "centroided":
+        settings["ms2_ppm"] = ms2_spec["res"]
     return settings
 
 
@@ -70,9 +85,11 @@ def ion_rank_limits():
 
 
 def preview_targets(template):
+    centers = template.get("im_centers") or {}
     return [
         dict(sequence=SEQUENCE, label=p.get("isotope_label", "light"), charge=int(p.attrib["charge"]),
              mz=float(p.attrib["precursor_mz"]), rt=template["expected_rt"] if p.get("charge") == "1" else None,
+             im=number(p.get("explicit_ion_mobility")) if p.get("explicit_ion_mobility") else centers.get(p.attrib["charge"]),
              ionStatus="M、M+1 / y3⁺、b6⁺" if p.get("charge") == "1" else "诊断",
              external_id="OXT")
         for p in ET.parse(ASSETS["ms2"]).findall(".//peptide/precursor")
@@ -83,6 +100,10 @@ def configure_rt(template, schedule):
     targets = apply_prm_schedule(preview_targets(template), schedule, optional_charges=(2,))
     quant = {}
     for target in targets:
+        if target.get("acquisition_im_range"):
+            start, end = target["acquisition_im_range"]
+            target["im"] = round((start + end) / 2, 6)
+            target["im_source"] = "采集预设"
         if "rt_source" not in target:
             target["rt"] = None
             continue
@@ -95,14 +116,15 @@ def configure_rt(template, schedule):
     high = min(t["rt_end"] for t in quant.values())
     if low >= high:
         raise ValueError("采集预设的一价轻、重标 RT 窗口没有重叠，请核对预设。")
-    return template | {"expected_rt": quant["heavy"]["rt"], "rt_search_window": [low, high]}, targets
+    im_centers = {f"{t['charge']}:{t['label']}": t["im"] for t in targets if t.get("im") is not None}
+    return template | {"expected_rt": quant["heavy"]["rt"], "rt_search_window": [low, high], "im_centers": im_centers}, targets
 
 
-def rt_outside(result, template):
+def rt_outside(result, template, *, radius=None):
     expected = template["expected_rt"]
-    radius = template["review_rt_radius"]
     low, high = template.get("rt_search_window", (-math.inf, math.inf))
-    low, high = max(low, expected - radius), min(high, expected + radius)
+    if radius is not None:
+        low, high = max(low, expected - radius), min(high, expected + radius)
     return any(stats["rt"] is not None and not low <= stats["rt"] <= high for stats in result.values())
 
 
@@ -246,9 +268,26 @@ def proportions(result):
     return light_total, heavy_total, value
 
 
+def ratio_dotp(result):
+    """Compute Skyline's NormalizedContrastAngle(sqrt(L), sqrt(H)) across >=2 paired ions."""
+    light, heavy = result["light"]["areas"], result["heavy"]["areas"]
+    ions = [ion for ion in heavy if ion in light]
+    if len(ions) < 2:
+        return None
+    la = [light[ion] for ion in ions]
+    ha = [heavy[ion] for ion in ions]
+    if any(v is None or v < 0 for v in la + ha) or not any(v > 0 for v in la) or not any(v > 0 for v in ha):
+        return None
+    sl = [math.sqrt(v) for v in la]
+    sh = [math.sqrt(v) for v in ha]
+    cos = sum(x * y for x, y in zip(sl, sh)) / math.sqrt(sum(x * x for x in sl) * sum(y * y for y in sh))
+    return 1.0 - 2.0 / math.pi * math.acos(min(1.0, max(-1.0, cos)))
+
+
 def route_values(route, result):
     light, heavy, value = proportions(result)
-    fields = {f"{route}_ratio": value, f"{route}_light_area": light, f"{route}_heavy_area": heavy}
+    fields = {f"{route}_ratio": value, f"{route}_light_area": light, f"{route}_heavy_area": heavy,
+              f"{route}_rdotp": ratio_dotp(result)}
     for label in LABELS:
         stats = result[label]
         fields.update({f"{route}_{label}_{field}": stats.get(field) for field in ("rt", "start", "end")})
@@ -300,34 +339,71 @@ REVIEW_LABELS = {
 }
 
 
-def summary_rows(replicates, template, ms1, ms2, plans=None):
+def evaluate_route_qc(route, result, template, qc=None, *, traces=(), plan=None, check_idotp=True):
+    """Evaluate all QC flags for one OXT route using configurable or template thresholds."""
+    route_flags = []
+    if flag := ion_review_flag(result):
+        route_flags.append(flag)
+    min_fragments = (qc or {}).get("min_fragments")
+    if route == "ms2_auto" and min_fragments:
+        paired_positive = sum(
+            1 for ion, area in result["heavy"]["areas"].items()
+            if area is not None and area > 0 and (result["light"]["areas"].get(ion) or 0) > 0
+        )
+        if paired_positive < min_fragments:
+            route_flags.append(f"定量碎片少于 {min_fragments} 个")
+    rt_radius = qc["rt_tolerance_min"] if qc and "rt_tolerance_min" in qc else template.get("review_rt_radius")
+    if rt_outside(result, template, radius=rt_radius):
+        route_flags.append("RT 超窗")
+    if plan:
+        route_flags.extend(REVIEW_LABELS.get(reason, reason) for reason in plan["reasons"])
+    min_idotp = qc["min_idotp"] if qc and "min_idotp" in qc else template.get("review_idotp")
+    if route == "ms1" and check_idotp and min_idotp is not None and any(
+        stats["idotp"] is not None and stats["idotp"] < min_idotp for stats in result.values()
+    ):
+        route_flags.append("同位素匹配度低")
+    min_rdotp = (qc or {}).get("min_rdotp")
+    rdotp = ratio_dotp(result)
+    if min_rdotp is not None and rdotp is not None and rdotp < min_rdotp:
+        route_flags.append("轻重比一致性低")
+    active = [t for t in traces if t.get("quantitative") == "是" and t.get("area") is not None and t["area"] > 0]
+    if any(exceeds_max_ppm(t.get("mass_error_ppm"), qc) for t in active):
+        route_flags.append("质量误差超限")
+    if any(below_min_points(t.get("points_across"), qc) for t in active):
+        route_flags.append("采样点数不足")
+    return list(dict.fromkeys(route_flags))
+
+
+def summary_rows(replicates, template, ms1, ms2, plans=None, *, traces=(), qc=None):
+    by_route_rep = {}
+    for trace in traces:
+        by_route_rep.setdefault((trace["route"], trace["replicate"]), []).append(trace)
     rows = []
     for replicate, sample in replicates:
         row = dict(sample=sample_name(sample), replicate=replicate, sequence=SEQUENCE, charge=1)
         flags = []
         for route, title, result in (("ms1", "MS1", ms1[replicate]), ("ms2_auto", "MS2 自动", ms2[replicate])):
             level = "ms1" if route == "ms1" else "ms2"
-            route_flags = []
             row.update(route_values(route, result))
             value = row[f"{route}_ratio"]
-            if flag := ion_review_flag(result):
-                route_flags.append(flag)
-            if rt_outside(result, template):
-                route_flags.append("RT 超窗")
+            plan = plans[level][replicate] if plans else None
+            route_flags = evaluate_route_qc(
+                route, result, template, qc,
+                traces=by_route_rep.get((route, replicate), ()),
+                plan=plan, check_idotp=not plans,
+            )
             if plans:
-                plan = plans[level][replicate]
-                route_flags.extend(REVIEW_LABELS.get(reason, reason) for reason in plan["reasons"])
-                row[f"{level}_integration_status"] = ("无候选窗口" if plan["boundaries_min"] is None
-                                                      else "待复核" if route_flags or value is None else "通过筛查")
-                row[f"{level}_screened_ratio"] = (value if row[f"{level}_integration_status"] == "通过筛查" else None)
+                row[f"{level}_integration_status"] = (
+                    "无候选窗口" if plan["boundaries_min"] is None
+                    else "待复核" if route_flags or value is None else "通过筛查"
+                )
+                row[f"{level}_screened_ratio"] = value if row[f"{level}_integration_status"] == "通过筛查" else None
                 title = level.upper()
-            elif route == "ms1" and any(stats["idotp"] is not None and stats["idotp"] < template["review_idotp"]
-                                        for stats in result.values()):
-                route_flags.append("同位素匹配度低")
-            flags.extend(f"{title} {flag}" for flag in dict.fromkeys(route_flags))
+            flags.extend(f"{title} {flag}" for flag in route_flags)
         if "rt_search_window" in template:
             low, high = template["rt_search_window"]
-            row.update(expected_rt=template["expected_rt"], rt_start=low, rt_end=high, rt_source="采集预设")
+            row.update(expected_rt=template["expected_rt"], rt_start=low, rt_end=high,
+                       rt_source=template.get("rt_window_source", "采集预设"))
         row.update(qc="待复核 · " + "；".join(flags) if flags else "未触发规则", path=sample["path"])
         rows.append(row)
     return rows

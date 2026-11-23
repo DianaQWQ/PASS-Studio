@@ -26,7 +26,7 @@
     <transition_settings>
       <transition_prediction precursor_mass_type="Monoisotopic" fragment_mass_type="Monoisotopic" optimize_by="None" />
       <transition_filter precursor_charges="1,2" product_charges="1,2" precursor_adducts="[M+H]" product_adducts="[M+]" fragment_types="b,y" small_molecule_fragment_types="f,p" fragment_range_first="ion 1" fragment_range_last="last ion" precursor_mz_window="3" />
-      <ion_mobility_filtering use_spectral_library_ion_mobility_values="true" />
+      <ion_mobility_filtering use_spectral_library_ion_mobility_values="true" window_width_calc_type="fixed_width" fixed_width="0.1" />
       <transition_libraries ion_match_tolerance="0.5" min_ion_count="10" ion_count="10" pick_from="all_plus" />
       <transition_integration integrate_all="true" />
       <transition_instrument min_mz="150" max_mz="1250" mz_match_tolerance="0.01" />
@@ -53,7 +53,7 @@
           <site peptide_index="0" index_aa="5" />
         </crosslink>
       </crosslinks>
-      <precursor charge="1" calc_neutral_mass="1006.436457" precursor_mz="1007.443733" auto_manage_children="false" collision_energy="0" modified_sequence="CYIQNCPLG[-0.984016]-[-2.01565@1-6]">
+      <precursor charge="1" calc_neutral_mass="1006.436457" precursor_mz="1007.443733" explicit_ion_mobility="1.5" explicit_ion_mobility_units="inverse_K0_Vsec_per_cm2" auto_manage_children="false" collision_energy="0" modified_sequence="CYIQNCPLG[-0.984016]-[-2.01565@1-6]">
         <transition fragment_type="y" fragment_ordinal="3" calc_neutral_mass="284.184841" product_charge="1" cleavage_aa="P">
           <precursor_mz>1007.443733</precursor_mz>
           <product_mz>285.192117</product_mz>
@@ -80,7 +80,7 @@
           <collision_energy>0</collision_energy>
         </transition>
       </precursor>
-      <precursor charge="1" isotope_label="heavy" calc_neutral_mass="1011.467841" precursor_mz="1012.475117" auto_manage_children="false" collision_energy="0" modified_sequence="CYIQNCPL[+3.01883]G[+1.028537]-[-2.01565@1-6]">
+      <precursor charge="1" isotope_label="heavy" calc_neutral_mass="1011.467841" precursor_mz="1012.475117" explicit_ion_mobility="1.5" explicit_ion_mobility_units="inverse_K0_Vsec_per_cm2" auto_manage_children="false" collision_energy="0" modified_sequence="CYIQNCPL[+3.01883]G[+1.028537]-[-2.01565@1-6]">
         <transition fragment_type="y" fragment_ordinal="3" calc_neutral_mass="289.216224" product_charge="1" cleavage_aa="P">
           <precursor_mz>1012.475117</precursor_mz>
           <product_mz>290.2235</product_mz>
@@ -107,7 +107,7 @@
           <collision_energy>0</collision_energy>
         </transition>
       </precursor>
-      <precursor charge="2" calc_neutral_mass="1006.436457" precursor_mz="504.225505" auto_manage_children="false" collision_energy="0" modified_sequence="CYIQNCPLG[-0.984016]-[-2.01565@1-6]">
+      <precursor charge="2" calc_neutral_mass="1006.436457" precursor_mz="504.225505" explicit_ion_mobility="0.85" explicit_ion_mobility_units="inverse_K0_Vsec_per_cm2" auto_manage_children="false" collision_energy="0" modified_sequence="CYIQNCPLG[-0.984016]-[-2.01565@1-6]">
         <transition fragment_type="y" quantitative="false" fragment_ordinal="3" calc_neutral_mass="284.184841" product_charge="1" cleavage_aa="P">
           <precursor_mz>504.225505</precursor_mz>
           <product_mz>285.192117</product_mz>
@@ -149,7 +149,7 @@
           <collision_energy>0</collision_energy>
         </transition>
       </precursor>
-      <precursor charge="2" isotope_label="heavy" calc_neutral_mass="1011.467841" precursor_mz="506.741196" auto_manage_children="false" collision_energy="0" modified_sequence="CYIQNCPL[+3.01883]G[+1.028537]-[-2.01565@1-6]">
+      <precursor charge="2" isotope_label="heavy" calc_neutral_mass="1011.467841" precursor_mz="506.741196" explicit_ion_mobility="0.85" explicit_ion_mobility_units="inverse_K0_Vsec_per_cm2" auto_manage_children="false" collision_energy="0" modified_sequence="CYIQNCPL[+3.01883]G[+1.028537]-[-2.01565@1-6]">
         <transition fragment_type="y" quantitative="false" fragment_ordinal="3" calc_neutral_mass="289.216224" product_charge="1" cleavage_aa="P">
           <precursor_mz>506.741196</precursor_mz>
           <product_mz>290.2235</product_mz>

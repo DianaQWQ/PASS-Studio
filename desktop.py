@@ -68,12 +68,28 @@ class DesktopApi:
             raise ValueError("预设的积分算法无效或不适用于该模板")
         ranks = preset.get("ion_ranks", {})
         extraction = preset.get("ms1_extraction", "template")
+        ms2_extraction = preset.get("ms2_extraction")
         ppm = preset.get("ms2_ppm")
-        if not isinstance(ranks, dict) or not isinstance(extraction, str):
+        ion_mobility = preset.get("ion_mobility")
+        integrate_all = preset.get("integrate_all")
+        rt_filter = preset.get("rt_filter")
+        qc = preset.get("qc")
+        if not isinstance(ranks, dict):
             raise ValueError("预设中的定量参数格式无效")
-        oxt.configure_quantitation(ranks, extraction, paired_template=fixed_oxt, ms2_ppm=ppm)
+        configured = oxt.configure_quantitation(
+            ranks, extraction, paired_template=fixed_oxt, ms2_ppm=ppm,
+            ms2_extraction=ms2_extraction, ion_mobility=ion_mobility, qc=qc, template=template,
+            integrate_all=integrate_all, rt_filter=rt_filter,
+        )
         return dict(format=preset["format"], template_id=template["id"], algorithm=algorithm_id,
-                    ion_ranks=ranks, ms1_extraction=extraction, ms2_ppm=ppm)
+                    ion_ranks=ranks,
+                    ms1_extraction=configured.get("ms1_extraction", {"mode": "template"}),
+                    ms2_extraction=configured["ms2_extraction"],
+                    ion_mobility=configured["ion_mobility"],
+                    integrate_all=configured.get("integrate_all"),
+                    rt_filter=configured["rt_filter"],
+                    qc=configured["qc"],
+                    ms2_ppm=configured.get("ms2_ppm"))
 
     def import_preset(self):
         paths = self._window.create_file_dialog(webview.FileDialog.OPEN, file_types=("定量预设 (*.json)",))
@@ -124,11 +140,14 @@ class DesktopApi:
         return self._backend.skyline_info()
 
     def start(self, paths, target, template_id, output_dir="", algorithm_id=DEFAULT_ALGORITHM, rt_file="",
-              ion_ranks=None, ms1_extraction="template", ms2_ppm=None, sample_inputs=None):
+              ion_ranks=None, ms1_extraction="template", ms2_ppm=None, sample_inputs=None,
+              ms2_extraction=None, ion_mobility=None, qc=None, integrate_all=None, rt_filter=None):
         if not isinstance(template_id, str) or not template_id:
             raise ValueError("请先载入定量预设")
         return self._backend.start(paths, target, {}, output_dir, algorithm_id, rt_file, ion_ranks,
-                                   ms1_extraction, ms2_ppm, template_id, sample_inputs)
+                                   ms1_extraction, ms2_ppm, template_id, sample_inputs,
+                                   ms2_extraction=ms2_extraction, ion_mobility=ion_mobility, qc=qc,
+                                   integrate_all=integrate_all, rt_filter=rt_filter)
 
     def status(self):
         return self._backend.status()
@@ -189,7 +208,7 @@ class DesktopApi:
             if not matches:
                 return None
             path = Path(matches if isinstance(matches, str) else matches[0])
-        with self._backend.lock:
+        with self._backend.results_lock:
             folder, view_root, selection = self._selected_view(run_id, project, replicate)
             route, source, _, group = selection
             if path is None:
@@ -215,7 +234,7 @@ class DesktopApi:
         return [{key: group[key] for key in ("replicate", "ions", "samples")} for group in groups]
 
     def open_skyline_ions(self, run_id, project, replicate=None):
-        with self._backend.lock:
+        with self._backend.results_lock:
             _, view_root, selection = self._selected_view(run_id, project, replicate)
             path = selected_projects.group_view(view_root, self._backend.skyline(), selection, create=True)
             try:

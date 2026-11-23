@@ -1,6 +1,6 @@
 # prm-PASEF 定量工作台交接
 
-本机工作目录为 `D:\skyline\PrmWorkbench`。本文记录 2026-11-21 的本地工作版本，界面版本号为 `1.1.0`。最新后端和 OXT 模板包含本地改动，交付或搬迁应以这份工作目录为准。
+本机工作目录为 `D:\skyline\PrmWorkbench`。本文记录 2026-11-23 的本地工作版本，界面版本号为 `1.2.0`。最新后端和 OXT 模板包含本地改动，交付或搬迁应以这份工作目录为准。
 
 ## 启动和构建
 
@@ -21,8 +21,8 @@ npm.cmd --prefix frontend run build
 
 1. 在 **新建任务** 选择同一采集方法的 Bruker `.d` 文件夹。2026-10-12 的 CSF OXT 数据使用 **CSF OXT · 40 min** 模板，内置 `CYIQNCPLG` 的轻重标和一价、二价前体。一价用于定量，二价可供诊断。
 2. 在 **采集预设 CSV（预期 RT）** 选择 `prmPasefTargets.csv`。文件中的 `RT [s]` 和总窗宽 `RT Range [s]` 按秒读取，按 Q1 m/z 和电荷匹配。该批预设的一价轻标和重标 RT 分别为 22.4 和 22.5 min，一价共用采集窗口为 20.0–24.9 min。留空时用模板中的预期 RT 22.6 min。
-3. 在 **定量设置** 分别选择积分边界算法、MS1 色谱提取和定量离子。需要只用 M 时选 **固定 M**。选择按重标面积排名时，先用 Skyline 参考窗口锁定每针的轻重标配对离子，再应用所选算法的边界。
-4. 选择结果输出目录并开始分析。**轻/重比值** 展示两路 L/H 和质控。**离子峰面积** 显示实际入选的轻重标离子，完整诊断峰面积可查 `fragments.csv`。**比值图** 展示样本与 L/H。
+3. 在 **定量设置** 分别选择积分边界算法、MS1/MS2 色谱提取、全离子对共同积分（Integrate All）、提取 RT 范围、离子淌度过滤、定量离子及质控阈值。MS1 需要只用 M 时选 **固定 M**；使用 **自定义积分1** 按重标面积排名时，先确定主峰边界再按主峰内 Skyline 实测重标净面积锁定每针的轻重标配对离子。
+4. 选择结果输出目录并开始分析。**轻/重比值** 展示两路 L/H、rdotp 和质控。**离子峰面积** 显示实际入选的轻重标离子，完整诊断峰面积可查 `fragments.csv`。**比值图** 展示样本与 L/H，支持左键拖动、滚轮缩放与快捷视图切换。
 5. 手调时从对应路线点 **查看入选离子**，在 Skyline 保存边界后回工作台点 **更新积分**。在 Skyline 另存时，用 **选择 .sky…** 关联另存文件。若不同样本的入选离子组合不同，分别选择对应样品组。更新沿用已选离子，生成调整前后对照、报告和新比值图。
 
 ## 积分和质控口径
@@ -43,11 +43,13 @@ L/H 是入选轻标峰面积之和除以入选重标峰面积之和。按排名�
 
 | 路径 | 用途 |
 | --- | --- |
-| `desktop.py`、`frontend/src/` | 桌面桥接和 React 界面，峰面积表筛选及分页在 `DesktopApi.table` |
-| `engine.py`、`inputs.py`、`templates.py` | 任务编排、SkylineCmd、采集预设解析和方法匹配 |
-| `assets/oxt-ms1.sky`、`assets/oxt-ms2.sky`、`oxt.py` | OXT 的 Skyline 模板和定量汇总 |
+| `desktop.py`、`frontend/src/` | 桌面桥接和 React 界面，峰面积表筛选及分页在 `DesktopApi.table`，比值图交互视图在 `RatioPlot` |
+| `engine.py`、`inputs.py`、`templates.py` | 任务编排、SkylineCmd、采集预设解析和方法匹配（失败调用栈同时写入 `skyline.log` 与 `run.json`） |
+| `quantitation_settings.py` | MS1/MS2 提取、离子淌度过滤、Integrate All、提取 RT 范围及质控阈值的校验与 Skyline XML 写入 |
+| `assets/oxt-ms1.sky`、`assets/oxt-ms2.sky`、`oxt.py` | OXT 的 Skyline 模板（默认固定 0.1 1/K0 淌度过滤）和定量汇总 |
 | `integration_algorithms.py`、`peak_rules.py` | 算法注册、XIC 对齐、选峰和边界稳定性检查 |
 | `selected_projects.py`、`integration_updates.py`、`ratio_plot.py` | 入选离子工程、手调报告版本和比值图 |
+| `tests/`、`pyproject.toml` | 单元测试套件（`python -m unittest discover -s tests`） |
 | `data/templates/`、`data/config.json` | 本机模板和 SkylineCmd 配置。`config.json` 在保存配置后生成 |
 | `data/runs/`、`data/run-locations/` | 默认结果目录和自定义输出路径索引 |
 | `data/selected-results/` | Skyline 查看副本、色谱缓存和已保存工程的关联。副本可能含手调边界 |

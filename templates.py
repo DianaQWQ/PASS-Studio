@@ -12,7 +12,7 @@ LEGACY_DEMO_ID = "anther-40min-1.0"
 OXT_STANDARD_ID = "oxt-standard-1.0"
 MATCH_KEYS = ("instrument", "mode", "scan_min", "scan_max", "lc_method", "ms_method")
 DEFAULTS = dict(mode="prm-PASEF", product_min=200, product_max=1600, q1_tolerance=0.055,
-                analyzer="tof", resolution=50000, rt_width=5, im_width=0.3)
+                analyzer="tof", resolution=50000, rt_width=5, im_width=0.3, integrate_all=True)
 OXT = DEFAULTS | dict(
     name="OXT 标准品 · 20 min", version="1.0", instrument="timsTOF HT",
     scan_min=150, scan_max=1250, lc_method="20min_sunshine_25_75_45%.m",
@@ -24,8 +24,12 @@ CSF_OXT = dict(
     name="CSF OXT · 40 min", version="1.0", instrument="timsTOF HT", mode="prm-PASEF",
     scan_min=150, scan_max=1250, lc_method="40min_SS_25_75_0.15.m",
     ms_method="prm_CSF_OXT_100ms_5min_SS_40minRT.m",
-    analyzer="centroided", resolution=10, expected_rt=22.6, review_rt_radius=0.5,
-    review_idotp=0.9,
+    ms1_analyzer="centroided", ms1_resolution=10,
+    analyzer="centroided", resolution=10,
+    im_mode="fixed_width", im_width=0.1, im_centers={"1": 1.5, "2": 0.85},
+    integrate_all=True,
+    expected_rt=22.6, review_rt_radius=0.5,
+    review_idotp=0.9, review_rdotp=0.9, min_fragments=2,
 )
 
 
@@ -125,7 +129,7 @@ class TemplateStore:
         if source.suffix.casefold() != ".sky":
             raise ValueError("模板必须是 Skyline .sky 文件")
         template.update(id=template_id or uuid4().hex, source_sky=str(source), has_library=False,
-                        enabled=True)
+                        enabled=True, integrate_all=bool(values.get("integrate_all", True)))
         root = prepare_settings(source, template)
         library_path = values.get("library") or ""
         if library_path:
@@ -161,6 +165,14 @@ def prepare_settings(source, t):
     inst = ts.find("transition_instrument")
     inst.attrib.update(min_mz=str(int(t["product_min"])), max_mz=str(int(t["product_max"])),
                        mz_match_tolerance=str(t["q1_tolerance"]))
+    ti = ts.find("transition_integration")
+    if ti is None:
+        ti = ET.Element("transition_integration")
+        ts.insert(list(ts).index(inst), ti)
+    if t.get("integrate_all", True):
+        ti.set("integrate_all", "true")
+    else:
+        ti.attrib.pop("integrate_all", None)
     filt = ts.find("transition_filter")
     filt.attrib.update(auto_select="false", fragment_types="b,y",
                        small_molecule_fragment_types="f", fragment_range_first="ion 1",

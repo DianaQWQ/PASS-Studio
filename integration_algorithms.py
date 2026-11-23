@@ -10,6 +10,7 @@ import xml.etree.ElementTree as ET
 
 import oxt
 from peak_rules import apex_search_limits, integrated_area, propose, read_xics, unresolved
+from quantitation_settings import apply_skyline_settings, normalize_extraction
 from templates import ROOT, read_json, write_xml
 
 BOUNDARY_SEQUENCE = "CYIQNCPLG[-1]-[Disulfide Bond@1-6]"
@@ -22,23 +23,25 @@ class IntegrationAlgorithm:
     plan: Callable | None = None
 
 
-def prepare_template(source, destination, level, quantitation, *, rt_window=None):
-    tof = level == "ms1" and quantitation["ms1_extraction"] == "tof30000"
-    fixed_m = level == "ms1" and quantitation["ms1_ions"] == ("M",)
-    ms2_ppm = quantitation.get("ms2_ppm") if level == "ms2" else None
-    if not (tof or fixed_m or ms2_ppm is not None) and rt_window is None:
-        copyfile(source, destination)
-        return
+def prepare_template(source, destination, level, quantitation, *, rt_window=None, im_centers=None, expected_rt=None):
     doc = ET.parse(source).getroot()
-    full_scan = doc.find(".//transition_full_scan")
-    if tof:
-        full_scan.attrib.update({f"precursor_{key}": value for key, value in MS1_TOF.items()})
-    if ms2_ppm is not None:
-        full_scan.set("product_res", str(ms2_ppm))
+    ms1_spec = normalize_extraction(quantitation.get("ms1_extraction"), allow_tof30000=True, label="MS1 色谱提取")
+    ms2_spec = normalize_extraction(
+        quantitation.get("ms2_extraction"), legacy_ppm=quantitation.get("ms2_ppm"), label="MS2 色谱提取",
+    )
+    changed = apply_skyline_settings(
+        doc, level=level, ms1_extraction=ms1_spec, ms2_extraction=ms2_spec,
+        ion_mobility=quantitation.get("ion_mobility"), im_centers=im_centers,
+        integrate_all=quantitation.get("integrate_all"),
+        rt_filter=None if rt_window is not None else quantitation.get("rt_filter"),
+        expected_rt=expected_rt,
+    )
+    fixed_m = level == "ms1" and tuple(quantitation.get("ms1_ions", ())) == ("M",)
     if fixed_m:
         for precursor in doc.findall(".//peptide/precursor[@charge='1']"):
             for transition in precursor.findall("transition"):
                 transition.set("quantitative", str(oxt.transition_name(transition) == "M").lower())
+        changed = True
     if rt_window is not None:
         # Skyline schedules at the peptide level. Restrict only the peak-search document
         # to z1 so the diagnostic z2 traces remain available in the final project.
@@ -49,8 +52,13 @@ def prepare_template(source, destination, level, quantitation, *, rt_window=None
         start, end = rt_window
         peptide.attrib.update(explicit_retention_time=str((start + end) / 2),
                               explicit_retention_time_window=str(end - start))
+        full_scan = doc.find(".//transition_full_scan")
         full_scan.attrib.update(retention_time_filter_type="scheduling_windows",
                                 retention_time_filter_length=str((end - start) / 2))
+        changed = True
+    if not changed:
+        copyfile(source, destination)
+        return
     write_xml(doc, destination)
 
 
@@ -120,6 +128,33 @@ def paired_ions(xics):
     return sorted(ion for label, ion in xics if label == "light" and ("heavy", ion) in xics)
 
 
+def _rank_window_ions(xics, profile, boundaries_min, count, aligned=None):
+    """Rank paired ions by estimated heavy area inside the proposed peak boundaries."""
+    ions = paired_ions(xics)
+    if not ions:
+        return ()
+    areas = {label: {} for label in oxt.LABELS}
+    if aligned is not None:
+        times, traces = aligned
+        start, end = (min(range(len(times)), key=lambda i: abs(times[i] - t * 60)) for t in boundaries_min)
+        if start < end:
+            for ion in ions:
+                if ("heavy", ion) in traces and ("light", ion) in traces:
+                    for label in oxt.LABELS:
+                        areas[label][ion] = integrated_area(traces[label, ion], times, start, end)
+    else:
+        for ion in ions:
+            single = align_products(xics, (ion,), profile)
+            if single is None:
+                continue
+            times, traces = single
+            start, end = (min(range(len(times)), key=lambda i: abs(times[i] - t * 60)) for t in boundaries_min)
+            if start < end:
+                for label in oxt.LABELS:
+                    areas[label][ion] = integrated_area(traces[label, ion], times, start, end)
+    return tuple(oxt.rank_ions(areas)[:count])
+
+
 def propose_ms2(xics, profile, selected, count):
     ions = paired_ions(xics)
     if not ions:
@@ -132,7 +167,11 @@ def propose_ms2(xics, profile, selected, count):
                  for label in oxt.LABELS}
     result = propose(composite, profile, check_sensitivity=False)
     if result["boundaries_min"] is not None:
-        score_window(result, xics, aligned, selected, profile, count, "ms2")
+        chosen = _rank_window_ions(xics, profile, result["boundaries_min"], count, aligned) if selected is None else selected
+        result["selected_ions"] = list(chosen)
+        score_window(result, xics, aligned, chosen, profile, count, "ms2")
+    else:
+        result["selected_ions"] = list(selected) if selected is not None else []
     return result
 
 
@@ -155,9 +194,12 @@ def propose_ms1(xics, profile, selected, count):
                for ion, role in (("M", "quant"), ("M+1", "confirm")) if (label, ion) in xics}
     result = propose(locator, profile, check_companion=count > 1, check_sensitivity=False)
     if result["boundaries_min"] is None:
+        result["selected_ions"] = list(selected) if selected is not None else []
         return result
-    aligned = align_products(xics, selected, profile) if selected and set(selected) <= set(paired_ions(xics)) else None
-    score_window(result, xics, aligned, selected, profile, count, "ms1")
+    chosen = _rank_window_ions(xics, profile, result["boundaries_min"], count) if selected is None else selected
+    result["selected_ions"] = list(chosen)
+    aligned = align_products(xics, chosen, profile) if chosen and set(chosen) <= set(paired_ions(xics)) else None
+    score_window(result, xics, aligned, chosen, profile, count, "ms1")
     return result
 
 
@@ -208,9 +250,9 @@ def custom_plan(level, settings, xic, replicates, quantitation, *, rt_center=Non
     for name, sample in replicates:
         paired = xics.get(Path(sample["path"]).name, {})
         pick = propose_ms1 if level == "ms1" else propose_ms2
-        ions = selected[name] if top else fixed
+        ions = selected.get(name) if top else fixed
         picks[name] = pick(paired, preset, ions, top or len(fixed))
-        picks[name]["selected_ions"] = ions
+        picks[name].setdefault("selected_ions", list(ions) if ions is not None else [])
     return preset, picks
 
 

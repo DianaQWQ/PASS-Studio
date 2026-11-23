@@ -19,6 +19,7 @@ const labels = {
   path: '原始 .d', status: '文件检查', ionStatus: '离子对', scan_range: '采集 m/z',
   label: '轻/重标', route: '计算来源', quantitative: '定量离子', boundary_source: '积分来源',
   points_across: '采样点数', ms1_ratio: 'MS1 自动 L/H', ms2_auto_ratio: 'MS2 自动 L/H',
+  ms1_rdotp: 'MS1 rdotp', ms2_auto_rdotp: 'MS2 自动 rdotp',
   ms1_integration_status: 'MS1 积分质控', ms2_integration_status: 'MS2 积分质控',
   ms1_screened_ratio: 'MS1 筛查通过 L/H', ms2_screened_ratio: 'MS2 筛查通过 L/H',
   ms1_selected_ions: 'MS1 入选同位素', ms2_selected_ions: 'MS2 入选碎片', selection_rank: '重标面积排名', description: '说明',
@@ -45,11 +46,12 @@ const numericColumns = new Set(['charge', 'mz', 'calculated_mz', 'rt', 'im', 'pr
   'area', 'observed_rt', 'expected_rt', 'inverse_k0', 'start_rt', 'end_rt', 'rt_start', 'rt_end', 'mass_error_ppm']);
 const resultColumns = {
   quant: ['sample', 'sequence', 'charge', 'precursor_mz', 'ms2_area', 'detected_fragments', 'total_fragments', 'qc'],
-  fragments: ['sample', 'sequence', 'charge', 'precursor_mz', 'fragment', 'product_charge', 'product_mz', 'area', 'observed_rt', 'qc'],
+  fragments: ['sample', 'sequence', 'charge', 'precursor_mz', 'fragment', 'product_charge', 'product_mz',
+    'area', 'observed_rt', 'points_across', 'mass_error_ppm', 'qc'],
 };
 const oxtColumns = {
-  quant: ['sample', 'ms1_ratio', 'ms1_selected_ions', 'ms1_integration_status', 'ms2_auto_ratio',
-    'ms2_selected_ions', 'ms2_integration_status', 'qc'],
+  quant: ['sample', 'ms1_ratio', 'ms1_rdotp', 'ms1_selected_ions', 'ms1_integration_status', 'ms2_auto_ratio',
+    'ms2_auto_rdotp', 'ms2_selected_ions', 'ms2_integration_status', 'qc'],
   fragments: ['sample', 'route', 'label', 'charge', 'fragment', 'product_charge', 'product_mz',
     'quantitative', 'selection_rank', 'area', 'observed_rt', 'start_rt', 'end_rt'],
 };
@@ -72,6 +74,134 @@ function ionSelectionLabel(level, quantitation) {
 }
 
 const ms1ExtractionLabels = {template: 'Centroided 10 ppm', tof30000: 'TOF 30,000'};
+const emptyQcForm = {
+  min_idotp: '', min_rdotp: '', min_fragments: '', rt_tolerance_min: '', max_ppm: '', min_points: '',
+};
+const defaultImForm = {mode: 'fixed_width', width: '0.1', resolving_power: '50', width_zero: '0.05', width_max: '0.25'};
+const defaultRtFilterForm = {mode: 'template', half_width: '2.5'};
+const defaultIonRanks = {ms1_top: 2, ms2_top: 2, ms1_fixed: false};
+
+function isPositiveNumber(value) {
+  return value !== '' && value != null && Number.isFinite(Number(value)) && Number(value) > 0;
+}
+function isNonNegativeNumber(value) {
+  return value !== '' && value != null && Number.isFinite(Number(value)) && Number(value) >= 0;
+}
+function isIntegerValue(value, min = 0) {
+  return value !== '' && value != null && Number.isFinite(Number(value)) && Number.isInteger(Number(value)) && Number(value) >= min;
+}
+function templateDefaults(template) {
+  if (!template) return null;
+  if (template.workflow === 'oxt') {
+    return {
+      ms1: {mass_analyzer: template.ms1_analyzer || 'centroided', res: template.ms1_resolution ?? 10},
+      ms2: {mass_analyzer: template.analyzer || 'centroided', res: template.resolution ?? 10},
+      im: {mode: template.im_mode || 'fixed_width', width: template.im_width ?? 0.1},
+      integrate_all: template.integrate_all ?? true,
+      rt_width: null,
+    };
+  }
+  return {
+    ms1: null,
+    ms2: {mass_analyzer: template.analyzer || 'tof', res: template.resolution ?? 50000},
+    im: {mode: template.im_mode || 'fixed_width', width: template.im_width ?? 0.3},
+    integrate_all: template.integrate_all ?? true,
+    rt_width: template.rt_width ?? null,
+  };
+}
+function qcDefaults(template) {
+  if (!template) return {...emptyQcForm};
+  if (template.workflow === 'oxt') {
+    return {
+      min_idotp: String(template.review_idotp ?? 0.9),
+      min_rdotp: String(template.review_rdotp ?? 0.9),
+      min_fragments: String(template.min_fragments ?? 2),
+      rt_tolerance_min: String(template.review_rt_radius ?? 0.5),
+      max_ppm: '',
+      min_points: '',
+    };
+  }
+  return {min_idotp: '', min_rdotp: '', min_fragments: '3', rt_tolerance_min: '', max_ppm: '', min_points: ''};
+}
+function extractionSpecLabel(spec, fallback) {
+  if (!spec || spec === 'template' || spec.mode === 'template') return fallback ? extractionLabel(fallback) : '按模板';
+  if (spec === 'tof30000') return 'TOF 30,000';
+  if (!isPositiveNumber(spec.res)) return '请填写正数';
+  return extractionLabel({mass_analyzer: spec.mode || spec.mass_analyzer, res: spec.res});
+}
+function imFilterLabel(spec, fallback) {
+  if (!spec || spec === 'template' || spec.mode === 'template') {
+    return fallback ? `固定 ${fallback.width} 1/K0（模板）` : '按模板';
+  }
+  if (spec.mode === 'none') return '不启用';
+  if (spec.mode === 'fixed_width') return isPositiveNumber(spec.width) ? `固定 ${spec.width} 1/K0` : '请填写正数';
+  if (spec.mode === 'resolving_power') return isPositiveNumber(spec.resolving_power) ? `分辨率 ${spec.resolving_power}` : '请填写正数';
+  if (spec.mode === 'linear_range') {
+    return isNonNegativeNumber(spec.width_zero) && isPositiveNumber(spec.width_max)
+      ? `线性 ${spec.width_zero}–${spec.width_max} 1/K0` : '请填写有效范围';
+  }
+  return '按模板';
+}
+function buildExtractionPayload(spec) {
+  if (!spec || spec.mode === 'template') return {mode: 'template'};
+  return {mode: spec.mode, res: Number(spec.res)};
+}
+function buildImPayload(spec) {
+  if (!spec || spec.mode === 'template') return {mode: 'template'};
+  if (spec.mode === 'none') return {mode: 'none'};
+  if (spec.mode === 'fixed_width') return {mode: 'fixed_width', width: Number(spec.width)};
+  if (spec.mode === 'resolving_power') return {mode: 'resolving_power', resolving_power: Number(spec.resolving_power)};
+  return {mode: 'linear_range', width_zero: Number(spec.width_zero), width_max: Number(spec.width_max)};
+}
+function integrateAllLabel(value) {
+  if (value == null) return '按模板';
+  return value ? '开启（Integrate All）' : '关闭';
+}
+function rtFilterLabel(spec, {template, hasSchedule} = {}) {
+  if (!spec || spec === 'template' || spec.mode === 'template') {
+    if (template?.workflow === 'oxt') return hasSchedule ? '按采集预设窗' : '全梯度扫描（模板）';
+    if (template?.rt_width != null) return `按模板 ±${template.rt_width / 2} min（全宽 ${template.rt_width} min）`;
+    return '按模板 / 采集预设';
+  }
+  if (spec.mode === 'none') return '全部扫描（不限 RT）';
+  if (spec.mode === 'scheduling_windows') {
+    return isPositiveNumber(spec.half_width)
+      ? `预期 RT ± ${spec.half_width} min（全宽 ${Number(spec.half_width) * 2} min）`
+      : '请填写正数';
+  }
+  return '按模板 / 采集预设';
+}
+function buildRtFilterPayload(spec) {
+  if (!spec || spec.mode === 'template') return {mode: 'template'};
+  if (spec.mode === 'none') return {mode: 'none'};
+  return {mode: 'scheduling_windows', half_width: Number(spec.half_width)};
+}
+function buildQcPayload(form, isOxt) {
+  const optFloat = v => (v === '' || v == null ? null : Number(v));
+  const optInt = v => (v === '' || v == null ? null : Number(v));
+  const minFrags = optInt(form.min_fragments);
+  return {
+    min_idotp: isOxt ? optFloat(form.min_idotp) : null,
+    min_rdotp: isOxt ? optFloat(form.min_rdotp) : null,
+    min_fragments: minFrags === 0 ? null : minFrags,
+    rt_tolerance_min: optFloat(form.rt_tolerance_min),
+    max_ppm: optFloat(form.max_ppm),
+    min_points: optInt(form.min_points),
+  };
+}
+function qcSummaryText(qc, {isOxt, algorithmId} = {}) {
+  if (!qc) return '默认规则';
+  const items = [];
+  if (isOxt && qc.min_idotp != null) {
+    items.push(`MS1 idotp ≥ ${qc.min_idotp}${algorithmId === 'custom1' ? '（仅自动/手调）' : ''}`);
+  }
+  if (isOxt && qc.min_rdotp != null) items.push(`rdotp ≥ ${qc.min_rdotp}`);
+  if (qc.min_fragments != null && qc.min_fragments > 0) items.push(`MS2 碎片 ≥ ${qc.min_fragments}`);
+  if (qc.rt_tolerance_min != null) items.push(`RT 偏差 ≤ ±${qc.rt_tolerance_min} min`);
+  if (qc.max_ppm != null) items.push(`质量误差 ≤ ${qc.max_ppm} ppm`);
+  if (qc.min_points != null) items.push(`采样点 ≥ ${qc.min_points}`);
+  return items.length ? items.join(' · ') : '无额外阈值限制';
+}
 
 const rtInterval = (start, end) => `${start.toFixed(3)}–${end.toFixed(3)}`;
 function rtPreview(row) {
@@ -129,53 +259,169 @@ function extractionLabel({mass_analyzer, res}) {
   return `${mass_analyzer.toUpperCase()} ${resolution}`;
 }
 
-function MethodExtraction({template, scheduledWidths}) {
+function ExtractionControl({label, spec, templateSpec, disabled, unsupportedLabel, invalid, onChange}) {
+  const active = !!templateSpec;
+  const mode = active ? (spec.mode === 'template' ? templateSpec.mass_analyzer : spec.mode) : '';
+  const shownRes = active ? (spec.mode === 'template' ? templateSpec.res : spec.res) : '';
+  return <div className="task-option-field task-option-wide">
+    <span>{label}</span>
+    <div className="task-option-pair">
+      <select aria-label={`${label}类型`} value={mode} disabled={disabled || !active}
+        onChange={e => {
+          const nextMode = e.target.value;
+          const fallbackRes = nextMode === 'tof'
+            ? (templateSpec?.mass_analyzer === 'tof' ? templateSpec.res : 30000)
+            : (templateSpec?.mass_analyzer === 'centroided' ? templateSpec.res : 10);
+          onChange({mode: nextMode, res: nextMode === mode ? spec.res : String(fallbackRes)});
+        }}>
+        {!active && <option value="">{unsupportedLabel || '请先选择模板'}</option>}
+        <option value="centroided">Centroided (ppm)</option>
+        <option value="tof">TOF (分辨率)</option>
+      </select>
+      <input type="number" step="any" aria-label={`${label}数值`}
+        value={shownRes} placeholder={mode === 'tof' ? '分辨率' : mode === 'centroided' ? 'ppm' : '—'}
+        disabled={disabled || !active} aria-invalid={active && invalid}
+        onChange={e => onChange({mode, res: e.target.value})} />
+    </div>
+  </div>;
+}
+
+function IonMobilityControl({spec, templateIm, disabled, invalid, onChange}) {
+  const active = !!templateIm;
+  const mode = active ? (spec.mode === 'template' ? (templateIm.mode || 'fixed_width') : spec.mode) : '';
+  const linear = mode === 'linear_range';
+  return <div className="task-option-field task-option-wide">
+    <span>离子淌度过滤</span>
+    <div className={linear ? 'task-option-triple' : 'task-option-pair'}>
+      <select aria-label="离子淌度过滤模式" value={mode} disabled={disabled || !active}
+        onChange={e => onChange({...spec, mode: e.target.value})}>
+        {!active && <option value="">请先选择模板</option>}
+        <option value="none">不启用</option>
+        <option value="fixed_width">固定窗宽 (1/K0)</option>
+        <option value="resolving_power">分辨率 (RP)</option>
+        <option value="linear_range">线性范围 (1/K0)</option>
+      </select>
+      {(!active || mode === 'none') && <input type="text" aria-label="离子淌度过滤参数"
+        value={!active ? '' : '不启用'}
+        placeholder="—" disabled />}
+      {active && mode === 'fixed_width' && <input type="number" step="any" aria-label="固定淌度窗宽"
+        value={spec.width} placeholder="1/K0" disabled={disabled} aria-invalid={invalid}
+        onChange={e => onChange({...spec, width: e.target.value})} />}
+      {active && mode === 'resolving_power' && <input type="number" step="any" aria-label="淌度分辨率"
+        value={spec.resolving_power} placeholder="如 50" disabled={disabled} aria-invalid={invalid}
+        onChange={e => onChange({...spec, resolving_power: e.target.value})} />}
+      {active && linear && <>
+        <input type="number" step="any" aria-label="0 处淌度窗宽" title="IM = 0 处窗宽 (1/K0)"
+          value={spec.width_zero} placeholder="0 处" disabled={disabled} aria-invalid={invalid}
+          onChange={e => onChange({...spec, width_zero: e.target.value})} />
+        <input type="number" step="any" aria-label="最大处淌度窗宽" title="最大 IM 处窗宽 (1/K0)"
+          value={spec.width_max} placeholder="最大处" disabled={disabled} aria-invalid={invalid}
+          onChange={e => onChange({...spec, width_max: e.target.value})} />
+      </>}
+    </div>
+  </div>;
+}
+
+function RtFilterControl({spec, template, hasSchedule, disabled, invalid, onChange}) {
+  const active = !!template;
+  const mode = active ? (spec.mode || 'template') : '';
+  const defaultHint = !active ? ''
+    : template.workflow === 'oxt' ? (hasSchedule ? '按采集预设' : '全梯度')
+    : template.rt_width != null ? (hasSchedule ? `CSV / ±${template.rt_width / 2} min` : `±${template.rt_width / 2} min`)
+    : '按模板';
+  return <div className="task-option-field task-option-wide">
+    <span>提取 RT 范围</span>
+    <div className="task-option-pair">
+      <select aria-label="提取 RT 范围模式" value={mode} disabled={disabled || !active}
+        onChange={e => {
+          const nextMode = e.target.value;
+          const fallbackHalf = String(template?.rt_width != null ? template.rt_width / 2 : 2.5);
+          onChange({mode: nextMode, half_width: spec.half_width || fallbackHalf});
+        }}>
+        {!active && <option value="">请先选择模板</option>}
+        <option value="template">按模板 / 采集预设</option>
+        <option value="none">全部扫描（不限 RT）</option>
+        <option value="scheduling_windows">预期 RT ± (min)</option>
+      </select>
+      {(!active || mode !== 'scheduling_windows') && <input type="text" aria-label="提取 RT 范围说明"
+        value={!active ? '' : mode === 'none' ? '全梯度' : defaultHint}
+        placeholder="—" disabled />}
+      {active && mode === 'scheduling_windows' && <input type="number" step="any" min="0" aria-label="提取 RT 半宽"
+        value={spec.half_width} placeholder="±min" disabled={disabled} aria-invalid={invalid}
+        onChange={e => onChange({...spec, half_width: e.target.value})} />}
+    </div>
+  </div>;
+}
+
+function MethodExtraction({template, ms2Ext, imFilter, integrateAll, rtFilter, qcPayload, scheduledWidths}) {
+  const defaults = templateDefaults(template);
+  const effectiveMs2 = extractionSpecLabel(ms2Ext, defaults.ms2);
+  const effectiveIm = imFilterLabel(imFilter, defaults.im);
+  const effectiveRt = rtFilterLabel(rtFilter, {template}) +
+    ((!rtFilter || rtFilter.mode === 'template') && scheduledWidths ? ' · 有采集窗宽的前体按 CSV' : '');
   return <dl className="properties">
-    <div><dt>MS2 色谱提取</dt><dd>{extractionLabel({
-      mass_analyzer: template.analyzer, res: template.resolution,
-    })} · m/z {template.product_min}–{template.product_max}</dd></div>
-    <div><dt>RT 全窗宽</dt><dd>{template.rt_width} min
-      {scheduledWidths && ' · 有采集窗宽的前体按 CSV'}</dd></div>
-    <div><dt>淌度提取窗</dt><dd>{template.im_width} 1/K0（全宽）</dd></div>
+    <div><dt>MS2 色谱提取</dt><dd>{effectiveMs2} · m/z {template.product_min}–{template.product_max}</dd></div>
+    <div><dt>提取 RT 范围</dt><dd>{effectiveRt}</dd></div>
+    <div><dt>共同积分</dt><dd>{integrateAllLabel(integrateAll)}</dd></div>
+    <div><dt>离子淌度过滤</dt><dd>{effectiveIm}</dd></div>
+    <div><dt>质控阈值</dt><dd>{qcSummaryText(qcPayload, {isOxt: false})}</dd></div>
   </dl>;
 }
 
-function OxtRunSettings({settings, targets, algorithmId, ms1Extraction, ms2Ppm, ionRanks, rtError}) {
-  const {extraction, mobility, skyline_rt_window: skylineWindow, custom_apex_window: apexWindow,
+function OxtRunSettings({settings, template, targets, algorithmId, ms1Ext, ms2Ext, imFilter, integrateAll, rtFilter, qcPayload, ionRanks, rtError}) {
+  const {extraction, skyline_rt_window: skylineWindow, custom_apex_window: apexWindow,
     custom_window: windowRules, custom_review: review} = settings;
+  const defaults = templateDefaults(template);
   const custom = algorithmId === 'custom1';
   const onePlus = targets.filter(target => target.charge === 1);
   const light = onePlus.find(target => target.label === 'light');
   const heavy = onePlus.find(target => target.label === 'heavy');
   const usesRanking = ionRanks.ms1_top || ionRanks.ms2_top;
-  const ms1 = extraction[ms1Extraction === 'tof30000' ? 'ms1_tof' : 'ms1'];
-  const ms2 = ms2Ppm > 0 ? extractionLabel({...extraction.ms2, res: ms2Ppm}) : '请填写正数容差';
+  const ms1Label = extractionSpecLabel(ms1Ext, defaults?.ms1 || extraction.ms1);
+  const ms2Label = extractionSpecLabel(ms2Ext, defaults?.ms2 || extraction.ms2);
+  const imLabel = imFilterLabel(imFilter, defaults?.im);
+  const imCenters = onePlus.length
+    ? `1+ ${light?.im ?? 1.5} / 2+ ${targets.find(t => t.charge === 2)?.im ?? 0.85} 1/K0`
+    : '1+ 1.5 / 2+ 0.85 1/K0';
+  const rtMode = rtFilter?.mode || 'template';
+  const customRtWindow = rtMode === 'scheduling_windows' && isPositiveNumber(rtFilter?.half_width) && heavy?.rt != null
+    ? [Math.max(0, heavy.rt - Number(rtFilter.half_width)), heavy.rt + Number(rtFilter.half_width)] : null;
+  const effectiveWindow = rtMode === 'none' ? null : rtMode === 'scheduling_windows' ? customRtWindow : skylineWindow;
+  const effectiveApex = rtMode === 'template' ? apexWindow
+    : heavy?.rt == null ? apexWindow
+    : effectiveWindow ? [Math.max(effectiveWindow[0], heavy.rt - 0.3), Math.min(effectiveWindow[1], heavy.rt + 0.3)]
+    : [Math.max(0, heavy.rt - 0.3), heavy.rt + 0.3];
+  const skylineWindowText = rtError ? '—'
+    : rtMode === 'none' ? '全部扫描（不限 RT 窗口）'
+    : rtMode === 'scheduling_windows'
+      ? (effectiveWindow ? `${rtInterval(...effectiveWindow)} min（预期 RT ± ${rtFilter.half_width} min）` : '请填写正数')
+    : skylineWindow ? `${rtInterval(...skylineWindow)} min（轻、重标 RT 窗交集）`
+    : '随 Skyline 模板提取的色谱范围';
   return <Pane title="本次定量核对">
     <div className="pane-body">
       <dl className="properties">
         <div><dt>预期 RT</dt><dd>{rtError ? '请核对采集预设' :
           `轻标 ${light.rt} / 重标 ${heavy.rt} min（${heavy.rt_source || '模板'}）`}</dd></div>
-        <div><dt>Skyline 搜峰范围</dt><dd>{rtError ? '—' : skylineWindow
-          ? `${rtInterval(...skylineWindow)} min（轻、重标 RT 窗交集）`
-          : '随 Skyline 模板提取的色谱范围'}</dd></div>
-        <div><dt>自定义找峰顶</dt><dd>{!custom || rtError ? '—' : apexWindow[0] < apexWindow[1]
-          ? `${rtInterval(...apexWindow)} min` : '与共同 RT 窗口无有效重叠'}</dd></div>
-        <div><dt>色谱提取</dt><dd>{`MS1 ${extractionLabel(ms1)}\nMS2 ${ms2}`}</dd></div>
+        <div><dt>提取 RT / 搜峰</dt><dd>{skylineWindowText}</dd></div>
+        <div><dt>自定义找峰顶</dt><dd>{!custom || rtError ? '—' : effectiveApex[0] < effectiveApex[1]
+          ? `${rtInterval(...effectiveApex)} min` : '与提取 RT 窗口无有效重叠'}</dd></div>
+        <div><dt>色谱提取</dt><dd>{`MS1 ${ms1Label}\nMS2 ${ms2Label}`}</dd></div>
         <div><dt>定量前体</dt><dd>1+ 轻、重标 · 2+ 供诊断</dd></div>
         <div><dt>定量离子</dt><dd>{ionLevels.map(([level]) =>
           `${level.toUpperCase()} ${ionRanks[`${level}_top`] ? '' : '固定 '}${ionSelectionLabel(level, ionRanks)}`).join('\n')}</dd></div>
       </dl>
-      {usesRanking ? <p className="task-note muted">每针在 Skyline 参考边界内按重标净面积排名并锁定离子，轻标使用同一组对应离子。</p> : null}
+      {usesRanking ? <p className="task-note muted">{custom
+        ? '每针先由自定义积分1 确定主峰边界，再按主峰内重标净面积排名并锁定离子，轻标使用同一组对应离子。'
+        : '每针在 Skyline 积分边界内按重标净面积排名并锁定离子，轻标使用同一组对应离子。'}</p> : null}
       <section className="task-settings-details" aria-label="面积、比值与复核规则">
         <dl className="properties">
-          <div><dt>淌度提取</dt><dd>{ionLevels.map(([level]) => {
-            const {fixed_width: width, use_spectral_library_ion_mobility_values: useLibrary} = mobility[level];
-            const options = width ? `固定全宽 ${width} 1/K0` : '无固定提取窗宽';
-            return `${level.toUpperCase()} ${options}${useLibrary === 'true' ? ' · 启用谱库淌度选项' : ''}`;
-          }).join('\n')}</dd></div>
+          <div><dt>共同积分</dt><dd>{integrateAllLabel(integrateAll)}</dd></div>
+          <div><dt>离子淌度过滤</dt><dd>{`${imLabel}\n中心值：${imCenters}`}</dd></div>
+          <div><dt>质控阈值</dt><dd>{qcSummaryText(qcPayload, {isOxt: true, algorithmId})}</dd></div>
           <div><dt>面积与 L/H</dt><dd>使用 Skyline 扣背景后的净面积。L/H = 轻标面积和 ÷ 重标面积和。</dd></div>
-          <div><dt>缺峰</dt><dd>缺峰会列入质控。固定离子按可用面积求和，两侧面积和均为正时给出比值。
-            {usesRanking ? ' 按排名定量时，配对数不足或任一入选面积缺失、非正，L/H 留空。' : ''}</dd></div>
+          <div><dt>缺峰</dt><dd>{ionRanks.ms1_top && ionRanks.ms2_top
+            ? '缺峰会列入质控。按重标面积排名定量时，配对数不足或任一入选面积缺失、非正，L/H 留空。'
+            : `缺峰会列入质控。固定离子按可用面积求和，两侧面积和均为正时给出比值。${usesRanking ? ' 按排名定量时，配对数不足或任一入选面积缺失、非正，L/H 留空。' : ''}`}</dd></div>
           <div><dt>自定义候选边界</dt><dd>轻、重标共用边界，至少 {windowRules.minimum_scans} 个采样点。
               窗宽为重标半高峰宽的 {windowRules.total_width_fwhm.join('–')} 倍，
               MS2 计算时半高峰宽下限为 {windowRules.minimum_window_fwhm_s} s。</dd></div>
@@ -187,28 +433,257 @@ function OxtRunSettings({settings, targets, algorithmId, ms1Extraction, ms2Ppm, 
   </Pane>;
 }
 
+const PLOT_PAD = 16;
+const PLOT_MIN_SCALE = 0.5;
+const PLOT_MAX_SCALE = 6;
+
 function RatioPlot({id, status, updated}) {
   const [source, setSource] = useState('');
   const [error, setError] = useState('');
+  const [imgSize, setImgSize] = useState({w: 0, h: 0});
+  const [viewSize, setViewSize] = useState({w: 0, h: 0});
+  const [view, setView] = useState({scale: 1, x: 0, y: 0});
+  const [dragging, setDragging] = useState(false);
+  const viewportRef = useRef(null);
+  const imgRef = useRef(null);
+  const dragRef = useRef(null);
+  const initializedRef = useRef(false);
+  const metricsRef = useRef({imgSize: {w: 0, h: 0}, viewSize: {w: 0, h: 0}, fitScale: 1});
 
   useEffect(() => {
     if (status !== 'complete') return;
     let active = true;
+    initializedRef.current = false;
     setSource('');
     setError('');
+    setImgSize({w: 0, h: 0});
+    setView({scale: 1, x: 0, y: 0});
     call('ratio_plot', id, updated).then(data => { if (active) setSource(data); })
       .catch(e => { if (active) setError(e.message || String(e)); });
     return () => { active = false; };
   }, [id, status, updated]);
+
+  useEffect(() => {
+    const node = viewportRef.current;
+    if (!node) return;
+    const updateSize = () => {
+      const rect = node.getBoundingClientRect();
+      setViewSize(prev => (prev.w === rect.width && prev.h === rect.height
+        ? prev : {w: rect.width, h: rect.height}));
+    };
+    updateSize();
+    const observer = new ResizeObserver(updateSize);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [source]);
+
+  useEffect(() => {
+    const img = imgRef.current;
+    if (source && img && img.complete && img.naturalWidth > 0) {
+      setImgSize({w: img.naturalWidth, h: img.naturalHeight});
+    }
+  }, [source]);
+
+  const ready = imgSize.w > 0 && imgSize.h > 0 && viewSize.w > 0 && viewSize.h > 0;
+  const fitScale = ready
+    ? Math.min(
+      Math.max(1, viewSize.w - PLOT_PAD * 2) / imgSize.w,
+      Math.max(1, viewSize.h - PLOT_PAD * 2) / imgSize.h,
+    )
+    : 1;
+  metricsRef.current = {imgSize, viewSize, fitScale};
+
+  const clampPos = (x, y, scale, metrics = metricsRef.current) => {
+    const {imgSize: img, viewSize: vp, fitScale: base} = metrics;
+    if (!img.w || !vp.w) return {x, y};
+    const rw = img.w * base * scale;
+    const rh = img.h * base * scale;
+    const cx = (vp.w - rw) / 2;
+    const cy = (vp.h - rh) / 2;
+    const edgePad = 40;
+    const slack = 80;
+    const minX = Math.min(vp.w - rw - edgePad, cx - slack);
+    const maxX = Math.max(edgePad, cx + slack);
+    const minY = Math.min(vp.h - rh - edgePad, cy - slack);
+    const maxY = Math.max(edgePad, cy + slack);
+    return {
+      x: Math.min(maxX, Math.max(minX, x)),
+      y: Math.min(maxY, Math.max(minY, y)),
+    };
+  };
+
+  const centerAt = (scale, {alignLeft = false} = {}) => {
+    const {imgSize: img, viewSize: vp, fitScale: base} = metricsRef.current;
+    if (!img.w || !vp.w) return;
+    const clampedScale = Math.min(PLOT_MAX_SCALE, Math.max(PLOT_MIN_SCALE, scale));
+    const rw = img.w * base * clampedScale;
+    const rh = img.h * base * clampedScale;
+    const rawX = alignLeft && rw > vp.w - PLOT_PAD * 2 ? PLOT_PAD : (vp.w - rw) / 2;
+    const rawY = (vp.h - rh) / 2;
+    setView({scale: clampedScale, ...clampPos(rawX, rawY, clampedScale)});
+  };
+
+  const zoomAt = (nextScale, anchorX, anchorY) => {
+    const clampedScale = Math.min(PLOT_MAX_SCALE, Math.max(PLOT_MIN_SCALE, nextScale));
+    setView(prev => {
+      const ratio = clampedScale / prev.scale;
+      const nx = anchorX - (anchorX - prev.x) * ratio;
+      const ny = anchorY - (anchorY - prev.y) * ratio;
+      return {scale: clampedScale, ...clampPos(nx, ny, clampedScale)};
+    });
+  };
+
+  useEffect(() => {
+    if (!ready) return;
+    const rw = imgSize.w * fitScale;
+    const rh = imgSize.h * fitScale;
+    if (!initializedRef.current) {
+      initializedRef.current = true;
+      setView({scale: 1, x: (viewSize.w - rw) / 2, y: (viewSize.h - rh) / 2});
+      return;
+    }
+    setView(prev => (Math.abs(prev.scale - 1) < 0.001
+      ? {scale: 1, x: (viewSize.w - rw) / 2, y: (viewSize.h - rh) / 2}
+      : {scale: prev.scale, ...clampPos(prev.x, prev.y, prev.scale)}));
+  }, [ready, imgSize.w, imgSize.h, viewSize.w, viewSize.h, fitScale]);
+
+  useEffect(() => {
+    const node = viewportRef.current;
+    if (!node) return;
+    const onWheel = event => {
+      const metrics = metricsRef.current;
+      if (!metrics.imgSize.w || !metrics.viewSize.w) return;
+      event.preventDefault();
+      if (event.shiftKey || (Math.abs(event.deltaX) > Math.abs(event.deltaY) && !event.ctrlKey)) {
+        const dx = event.shiftKey && !event.deltaX ? -event.deltaY : -event.deltaX;
+        const dy = event.shiftKey ? 0 : -event.deltaY;
+        setView(prev => ({scale: prev.scale, ...clampPos(prev.x + dx, prev.y + dy, prev.scale, metrics)}));
+        return;
+      }
+      const rect = node.getBoundingClientRect();
+      const anchorX = event.clientX - rect.left;
+      const anchorY = event.clientY - rect.top;
+      const factor = Math.max(0.75, Math.min(1.35, Math.exp(-event.deltaY * 0.0018)));
+      setView(prev => {
+        const nextScale = Math.min(PLOT_MAX_SCALE, Math.max(PLOT_MIN_SCALE, prev.scale * factor));
+        const ratio = nextScale / prev.scale;
+        const nx = anchorX - (anchorX - prev.x) * ratio;
+        const ny = anchorY - (anchorY - prev.y) * ratio;
+        return {scale: nextScale, ...clampPos(nx, ny, nextScale, metrics)};
+      });
+    };
+    node.addEventListener('wheel', onWheel, {passive: false});
+    return () => node.removeEventListener('wheel', onWheel);
+  }, [source]);
+
+  const fitHeightScale = ready
+    ? Math.min(PLOT_MAX_SCALE, Math.max(1, Math.max(1, viewSize.h - PLOT_PAD * 2) / (imgSize.h * fitScale)))
+    : 1;
+
+  const onPointerDown = event => {
+    if (!ready || (event.pointerType === 'mouse' && event.button !== 0)) return;
+    event.preventDefault();
+    event.currentTarget.focus({preventScroll: true});
+    event.currentTarget.setPointerCapture(event.pointerId);
+    dragRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      originX: view.x,
+      originY: view.y,
+    };
+    setDragging(true);
+  };
+
+  const onPointerMove = event => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const dx = event.clientX - drag.startX;
+    const dy = event.clientY - drag.startY;
+    setView(prev => ({scale: prev.scale, ...clampPos(drag.originX + dx, drag.originY + dy, prev.scale)}));
+  };
+
+  const endDrag = event => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    dragRef.current = null;
+    setDragging(false);
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+  };
+
+  const onDoubleClick = event => {
+    if (!ready) return;
+    if (Math.abs(view.scale - 1) > 0.05) {
+      centerAt(1);
+      return;
+    }
+    const rect = event.currentTarget.getBoundingClientRect();
+    zoomAt(Math.max(2, fitHeightScale), event.clientX - rect.left, event.clientY - rect.top);
+  };
+
+  const onKeyDown = event => {
+    if (!ready) return;
+    const step = event.shiftKey ? 160 : 80;
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      setView(prev => ({scale: prev.scale, ...clampPos(prev.x + step, prev.y, prev.scale)}));
+    } else if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      setView(prev => ({scale: prev.scale, ...clampPos(prev.x - step, prev.y, prev.scale)}));
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      setView(prev => ({scale: prev.scale, ...clampPos(prev.x, prev.y + step, prev.scale)}));
+    } else if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      setView(prev => ({scale: prev.scale, ...clampPos(prev.x, prev.y - step, prev.scale)}));
+    } else if (event.key === '+' || event.key === '=') {
+      event.preventDefault();
+      zoomAt(view.scale * 1.25, viewSize.w / 2, viewSize.h / 2);
+    } else if (event.key === '-' || event.key === '_') {
+      event.preventDefault();
+      zoomAt(view.scale / 1.25, viewSize.w / 2, viewSize.h / 2);
+    } else if (event.key === '0') {
+      event.preventDefault();
+      centerAt(1);
+    }
+  };
 
   if (status !== 'complete') return <p className="empty">
     {status === 'running' ? '任务完成后显示比值图。' : '此运行暂无比值图。'}
   </p>;
   if (error) return <p className="pane-alert error" role="alert">{error}</p>;
   if (!source) return <p className="empty" role="status">正在读取比值图…</p>;
-  return <div className="result-plot">
-    <img src={source} alt="各样本的 MS1 和 MS2 轻标／重标峰面积比"
-      onError={() => setError('无法显示此任务的比值图。')} />
+  const renderedWidth = ready ? imgSize.w * fitScale * view.scale : undefined;
+  const renderedHeight = ready ? imgSize.h * fitScale * view.scale : undefined;
+  return <div className="result-plot-viewer">
+    <div className="command-bar plot-toolbar" role="toolbar" aria-label="比值图视图控制">
+      <button type="button" disabled={!ready || view.scale <= PLOT_MIN_SCALE + 0.01}
+        aria-label="缩小" onClick={() => zoomAt(view.scale / 1.25, viewSize.w / 2, viewSize.h / 2)}>−</button>
+      <span className="plot-zoom-value" aria-live="polite">{Math.round(view.scale * 100)}%</span>
+      <button type="button" disabled={!ready || view.scale >= PLOT_MAX_SCALE - 0.01}
+        aria-label="放大" onClick={() => zoomAt(view.scale * 1.25, viewSize.w / 2, viewSize.h / 2)}>+</button>
+      <button type="button" disabled={!ready} onClick={() => centerAt(1)}>适应窗口</button>
+      {fitHeightScale > 1.05 && <button type="button" disabled={!ready}
+        onClick={() => centerAt(fitHeightScale, {alignLeft: true})}>铺满高度</button>}
+      <button type="button" disabled={!ready} onClick={() => centerAt(2, {alignLeft: true})}>200%</button>
+      <span className="plot-hint muted">左键拖动阅览 · 滚轮缩放 · 双击放大/复位</span>
+    </div>
+    <div ref={viewportRef} className={'result-plot' + (dragging ? ' dragging' : '')}
+      tabIndex={0} role="region" aria-label="可拖动缩放的比值图画布"
+      onPointerDown={onPointerDown} onPointerMove={onPointerMove}
+      onPointerUp={endDrag} onPointerCancel={endDrag}
+      onDoubleClick={onDoubleClick} onKeyDown={onKeyDown}>
+      <img ref={imgRef} src={source} alt="各样本的 MS1 和 MS2 轻标／重标峰面积比" draggable={false}
+        style={ready ? {
+          width: `${renderedWidth}px`,
+          height: `${renderedHeight}px`,
+          transform: `translate3d(${view.x}px, ${view.y}px, 0)`,
+        } : {visibility: 'hidden'}}
+        onLoad={e => setImgSize({w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight})}
+        onError={() => setError('无法显示此任务的比值图。')} />
+    </div>
   </div>;
 }
 
@@ -384,9 +859,13 @@ function App() {
   const [integrationAlgorithms, setIntegrationAlgorithms] = useState([]);
   const [algorithmId, setAlgorithmId] = useState('skyline');
   const [ionRankLimits, setIonRankLimits] = useState({});
-  const [ionRanks, setIonRanks] = useState({});
-  const [ms1Extraction, setMs1Extraction] = useState('template');
-  const [ms2Ppm, setMs2Ppm] = useState(null);
+  const [ionRanks, setIonRanks] = useState({...defaultIonRanks});
+  const [ms1Ext, setMs1Ext] = useState({mode: 'centroided', res: ''});
+  const [ms2Ext, setMs2Ext] = useState({mode: 'centroided', res: ''});
+  const [imFilter, setImFilter] = useState({...defaultImForm});
+  const [integrateAll, setIntegrateAll] = useState(true);
+  const [rtFilter, setRtFilter] = useState({...defaultRtFilterForm});
+  const [qcForm, setQcForm] = useState({...emptyQcForm});
   const [manualTemplateId, setManualTemplateId] = useState('');
   const [preview, setPreview] = useState(emptyPreview);
   const [presetFile, setPresetFile] = useState('');
@@ -435,10 +914,27 @@ function App() {
   const rtPath = rtSchedule.trim().replace(/^"(.*)"$/, '$1');
   const invalid = preview.samples.some(sample => sample.missing.length || sample.error);
   const manualTemplate = templates.find(template => template.id === manualTemplateId && template.enabled !== false);
+  const tplDefaults = templateDefaults(manualTemplate);
   const oxtOptions = manualTemplate?.workflow === 'oxt';
   const activeAlgorithmId = oxtOptions ? algorithmId : 'skyline';
-  const effectiveMs2Ppm = ms2Ppm ?? preview.oxt_settings?.extraction.ms2.res ?? '10';
-  const invalidMs2Ppm = !Number.isFinite(Number(effectiveMs2Ppm)) || Number(effectiveMs2Ppm) <= 0;
+  const invalidMs1 = oxtOptions && ms1Ext.mode !== 'template' && !isPositiveNumber(ms1Ext.res);
+  const invalidMs2 = !!manualTemplate && ms2Ext.mode !== 'template' && !isPositiveNumber(ms2Ext.res);
+  const invalidIm = !!manualTemplate && (
+    (imFilter.mode === 'fixed_width' && !isPositiveNumber(imFilter.width)) ||
+    (imFilter.mode === 'resolving_power' && !isPositiveNumber(imFilter.resolving_power)) ||
+    (imFilter.mode === 'linear_range' && (!isNonNegativeNumber(imFilter.width_zero) || !isPositiveNumber(imFilter.width_max)))
+  );
+  const invalidRtFilter = !!manualTemplate && rtFilter.mode === 'scheduling_windows' && !isPositiveNumber(rtFilter.half_width);
+  const invalidQc = !!manualTemplate && (
+    (oxtOptions && qcForm.min_idotp !== '' && (!isPositiveNumber(qcForm.min_idotp) || Number(qcForm.min_idotp) > 1)) ||
+    (oxtOptions && qcForm.min_rdotp !== '' && (!isPositiveNumber(qcForm.min_rdotp) || Number(qcForm.min_rdotp) > 1)) ||
+    (qcForm.min_fragments !== '' && !isIntegerValue(qcForm.min_fragments, 0)) ||
+    (qcForm.rt_tolerance_min !== '' && !isPositiveNumber(qcForm.rt_tolerance_min)) ||
+    (qcForm.max_ppm !== '' && !isPositiveNumber(qcForm.max_ppm)) ||
+    (qcForm.min_points !== '' && !isIntegerValue(qcForm.min_points, 1))
+  );
+  const invalidSettings = invalidMs1 || invalidMs2 || invalidIm || invalidRtFilter || invalidQc;
+  const qcPayload = manualTemplate ? buildQcPayload(qcForm, oxtOptions) : null;
   const controlsDisabled = !ready || running || starting;
   const resultAlgorithm = current?.integration_algorithm;
   const resultQuantitation = current?.quantitation || resultAlgorithm;
@@ -456,14 +952,14 @@ function App() {
   const showScheduleOnly = !targetRows.length && !!preview.schedule.length;
   const targetColumns = showScheduleOnly
     ? ['external_id', 'description', 'mz', 'charge', 'rt', 'rt_window', 'acquisition_im_range']
-    : [...(showOxtTargets ? ['sequence', 'label', 'charge', 'mz', 'rt']
+    : [...(showOxtTargets ? ['sequence', 'label', 'charge', 'mz', 'rt', 'im']
       : ['sequence', 'charge', 'mz', 'calculated_mz', 'rt']),
       ...(preview.schedule.length ? ['rt_window', 'acquisition_im_range'] : []),
       ...(showOxtTargets ? ['rt_source', 'precursor_use'] : ['im', 'ionStatus', 'external_id'])];
   const canStart = ready && !running && !checking && !starting && preview.samples.length &&
     manualTemplate && preview.groups[0]?.choice === manualTemplate.id &&
     targetRows.length && !invalid && !rtError && (oxtOptions || !preview.target_error) &&
-    !Object.keys(sampleErrors).length && (!oxtOptions || !invalidMs2Ppm);
+    !Object.keys(sampleErrors).length && !invalidSettings;
   const preferredColumns = (hasRatioPlot ? oxtColumns : resultColumns)[resultMode] || [];
   const resultOrder = preferredColumns.filter(key => result.columns.includes(key));
   const orderedColumns = resultOrder.length ? [...resultOrder, ...result.columns.filter(key => !resultOrder.includes(key))]
@@ -621,11 +1117,76 @@ function App() {
     setMessage('已复制参数。请填写新的版本号。');
   };
   const loadPreset = (templateId, settings = {}, name = '') => {
+    const template = templates.find(item => item.id === templateId);
+    const isOxt = template?.workflow === 'oxt';
+    const defaults = templateDefaults(template);
+    const rawMs1 = settings.ms1_extraction;
+    const nextMs1 = !isOxt ? {mode: 'centroided', res: ''}
+      : rawMs1 === 'tof30000' ? {mode: 'tof', res: '30000'}
+      : rawMs1 && typeof rawMs1 === 'object' && rawMs1.mode && rawMs1.mode !== 'template'
+        ? {mode: rawMs1.mode, res: String(rawMs1.res ?? '')}
+        : {mode: defaults.ms1.mass_analyzer, res: String(defaults.ms1.res)};
+    const rawMs2 = settings.ms2_extraction;
+    const nextMs2 = !template ? {mode: 'centroided', res: ''}
+      : rawMs2 && typeof rawMs2 === 'object' && rawMs2.mode && rawMs2.mode !== 'template'
+        ? {mode: rawMs2.mode, res: String(rawMs2.res ?? '')}
+        : settings.ms2_ppm != null
+          ? {mode: 'centroided', res: String(settings.ms2_ppm)}
+          : {mode: defaults.ms2.mass_analyzer, res: String(defaults.ms2.res)};
+    const rawIm = settings.ion_mobility;
+    const rawImMode = rawIm && typeof rawIm === 'object' ? rawIm.mode : null;
+    const nextIm = {
+      ...defaultImForm,
+      mode: !template || !rawImMode || rawImMode === 'template' ? (defaults?.im?.mode || 'fixed_width') : rawImMode,
+      width: String(template?.im_width ?? 0.1),
+      ...(rawIm && typeof rawIm === 'object' ? {
+        ...(rawIm.width != null ? {width: String(rawIm.width)} : {}),
+        ...(rawIm.resolving_power != null ? {resolving_power: String(rawIm.resolving_power)} : {}),
+        ...(rawIm.width_zero != null ? {width_zero: String(rawIm.width_zero)} : {}),
+        ...(rawIm.width_max != null ? {width_max: String(rawIm.width_max)} : {}),
+      } : {}),
+    };
+    const baseQc = qcDefaults(template);
+    const savedQc = settings.qc && typeof settings.qc === 'object' ? settings.qc : {};
+    const nextQc = Object.fromEntries(Object.keys(baseQc).map(key => {
+      if (Object.hasOwn(savedQc, key)) {
+        return [key, savedQc[key] == null ? '' : String(savedQc[key])];
+      }
+      return [key, baseQc[key]];
+    }));
+    if (!isOxt) {
+      nextQc.min_idotp = '';
+      nextQc.min_rdotp = '';
+    }
+    const savedRanks = settings.ion_ranks && typeof settings.ion_ranks === 'object' ? settings.ion_ranks : {};
+    const nextIonRanks = isOxt ? (savedRanks.ms1_fixed ? {
+      ms1_fixed: true,
+      ms1_top: 0,
+      ms2_top: savedRanks.ms2_top ? Number(savedRanks.ms2_top) : 2,
+    } : {
+      ms1_fixed: false,
+      ms1_top: savedRanks.ms1_top ? Number(savedRanks.ms1_top) : 2,
+      ms2_top: savedRanks.ms2_top ? Number(savedRanks.ms2_top) : 2,
+    }) : {};
+    const nextIntegrateAll = typeof settings.integrate_all === 'boolean'
+      ? settings.integrate_all : (defaults?.integrate_all ?? true);
+    const defaultHalfWidth = String(template?.rt_width != null ? template.rt_width / 2 : 2.5);
+    const rawRt = settings.rt_filter;
+    const rawRtMode = rawRt && typeof rawRt === 'object' ? rawRt.mode : null;
+    const nextRtFilter = {
+      mode: !template || !rawRtMode ? 'template' : rawRtMode,
+      half_width: rawRt && typeof rawRt === 'object' && rawRt.half_width != null
+        ? String(rawRt.half_width) : defaultHalfWidth,
+    };
     setManualTemplateId(templateId);
     setAlgorithmId(settings.algorithm || 'skyline');
-    setIonRanks(settings.ion_ranks || {});
-    setMs1Extraction(settings.ms1_extraction || 'template');
-    setMs2Ppm(settings.ms2_ppm ?? null);
+    setIonRanks(nextIonRanks);
+    setMs1Ext(nextMs1);
+    setMs2Ext(nextMs2);
+    setImFilter(nextIm);
+    setIntegrateAll(nextIntegrateAll);
+    setRtFilter(nextRtFilter);
+    setQcForm(nextQc);
     setPresetFile(name);
   };
   const importPreset = () => action(async () => {
@@ -646,10 +1207,17 @@ function App() {
     }
   });
   const savePreset = () => action(async () => {
+    const ms2Spec = buildExtractionPayload(ms2Ext);
     const path = await call('save_preset', {
       format: 'PrmWorkbench.quantitation.v1', template_id: manualTemplate.id, algorithm: activeAlgorithmId,
-      ion_ranks: oxtOptions ? ionRanks : {}, ms1_extraction: oxtOptions ? ms1Extraction : 'template',
-      ms2_ppm: oxtOptions ? Number(effectiveMs2Ppm) : null,
+      ion_ranks: oxtOptions ? ionRanks : {},
+      ms1_extraction: oxtOptions ? buildExtractionPayload(ms1Ext) : {mode: 'template'},
+      ms2_extraction: ms2Spec,
+      ion_mobility: buildImPayload(imFilter),
+      integrate_all: integrateAll,
+      rt_filter: buildRtFilterPayload(rtFilter),
+      qc: qcPayload,
+      ms2_ppm: ms2Spec.mode === 'centroided' ? ms2Spec.res : null,
     });
     if (path) setMessage('定量预设已保存至 ' + path);
   });
@@ -657,9 +1225,14 @@ function App() {
     setStarting(true);
     try {
       const output = outputDirectory.trim().replace(/^"(.*)"$/, '$1');
+      const ms2Spec = buildExtractionPayload(ms2Ext);
       const next = await call('start', paths, oxtOptions ? '' : targetPath, manualTemplate.id, output,
-        activeAlgorithmId, rtPath, oxtOptions ? ionRanks : {}, oxtOptions ? ms1Extraction : 'template',
-        oxtOptions && ms2Ppm != null ? Number(ms2Ppm) : null, perSample ? sampleInputs : {});
+        activeAlgorithmId, rtPath, oxtOptions ? ionRanks : {},
+        oxtOptions ? buildExtractionPayload(ms1Ext) : {mode: 'template'},
+        ms2Spec.mode === 'centroided' ? ms2Spec.res : null,
+        perSample ? sampleInputs : {},
+        ms2Spec, buildImPayload(imFilter), qcPayload,
+        integrateAll, buildRtFilterPayload(rtFilter));
       setLogs(''); setJob(next); setShowLog(true);
     }
     finally { setStarting(false); }
@@ -734,36 +1307,53 @@ function App() {
                         disabled={item.requires_oxt && !oxtOptions}>{item.name}</option>)}
                     </select>
                   </label>
-                  <label><span>MS1 色谱提取</span>
-                    <select value={oxtOptions ? ms1Extraction : ''} disabled={controlsDisabled || !oxtOptions}
-                      onChange={e => setMs1Extraction(e.target.value)}>
-                      {!oxtOptions && <option value="">不适用</option>}
-                      <option value="template">{preview.oxt_settings
-                        ? extractionLabel(preview.oxt_settings.extraction.ms1) : ms1ExtractionLabels.template}</option>
-                      <option value="tof30000">{preview.oxt_settings
-                        ? extractionLabel(preview.oxt_settings.extraction.ms1_tof) : ms1ExtractionLabels.tof30000}</option>
+                  <ExtractionControl label="MS1 色谱提取" spec={ms1Ext}
+                    templateSpec={oxtOptions ? tplDefaults?.ms1 : null}
+                    unsupportedLabel={manualTemplate ? '不适用（仅 MS2 模板）' : '请先选择模板'}
+                    disabled={controlsDisabled || !oxtOptions} invalid={invalidMs1}
+                    onChange={setMs1Ext} />
+                  <ExtractionControl label="MS2 色谱提取" spec={ms2Ext}
+                    templateSpec={tplDefaults?.ms2}
+                    disabled={controlsDisabled || !manualTemplate} invalid={invalidMs2}
+                    onChange={setMs2Ext} />
+                  <label title="Skyline Integrate All：强制所有定量与定性离子对按同一峰边界积分，避免低丰度碎片跳过积分">
+                    <span>全离子对共同积分</span>
+                    <select value={manualTemplate ? String(integrateAll) : ''}
+                      disabled={controlsDisabled || !manualTemplate}
+                      onChange={e => setIntegrateAll(e.target.value === 'true')}>
+                      {!manualTemplate && <option value="">请先选择模板</option>}
+                      <option value="true">开启（推荐）</option>
+                      <option value="false">关闭</option>
                     </select>
                   </label>
-                  <label><span>MS2 Centroided 容差 (ppm)</span>
-                    <input type="number" step="any" value={oxtOptions ? effectiveMs2Ppm : ''}
-                      placeholder="按预设" disabled={controlsDisabled || !oxtOptions}
-                      aria-invalid={oxtOptions && invalidMs2Ppm}
-                      onChange={e => setMs2Ppm(e.target.value)} />
-                  </label>
+                  <RtFilterControl spec={rtFilter} template={manualTemplate}
+                    hasSchedule={!!preview.schedule.length}
+                    disabled={controlsDisabled || !manualTemplate} invalid={invalidRtFilter}
+                    onChange={setRtFilter} />
+                  <IonMobilityControl spec={imFilter} templateIm={tplDefaults?.im}
+                    disabled={controlsDisabled || !manualTemplate} invalid={invalidIm}
+                    onChange={setImFilter} />
                   {ionLevels.map(([level, type]) => {
                     const key = `${level}_top`;
+                    const selectedValue = !oxtOptions ? ''
+                      : level === 'ms1' && ionRanks.ms1_fixed ? 'M'
+                      : ionRanks[key] || 2;
                     return <label key={key}><span>{level.toUpperCase()} 定量{type}</span>
-                      <select value={!oxtOptions ? '' : level === 'ms1' && ionRanks.ms1_fixed ? 'M' : ionRanks[key] || 0}
+                      <select value={selectedValue}
                         disabled={controlsDisabled || !oxtOptions}
                         onChange={e => {
-                          const value = e.target.value;
-                          setIonRanks(previous => ({
-                            ...previous, [key]: value === 'M' ? 0 : Number(value),
-                            ...(level === 'ms1' ? {ms1_fixed: value === 'M'} : {}),
-                          }));
+                          const raw = e.target.value;
+                          if (level === 'ms1' && raw === 'M') {
+                            setIonRanks(previous => ({...previous, ms1_fixed: true, ms1_top: 0}));
+                          } else {
+                            setIonRanks(previous => ({
+                              ...previous,
+                              [key]: Number(raw),
+                              ...(level === 'ms1' ? {ms1_fixed: false} : {}),
+                            }));
+                          }
                         }}>
                         {!oxtOptions && <option value="">{level === 'ms1' ? '不适用' : '按靶标和采集方法选取'}</option>}
-                        <option value={0}>固定 {ionSelectionLabel(level)}</option>
                         {level === 'ms1' && <option value="M">固定 M</option>}
                         {Array.from({length: ionRankLimits[key] || 0}, (_, i) => i + 1).map(count =>
                           <option key={count} value={count}>重标面积前 {count} 对</option>)}
@@ -771,10 +1361,63 @@ function App() {
                     </label>;
                   })}
                 </div>
+                <fieldset className="task-qc-fieldset">
+                  <legend>质控阈值</legend>
+                  <div className="task-qc-grid">
+                    <label><span>MS1 最低 idotp{oxtOptions && activeAlgorithmId === 'custom1' ? '（仅自动/手调）' : ''}</span>
+                      <input type="number" step="0.01" min="0" max="1"
+                        value={oxtOptions ? qcForm.min_idotp : ''}
+                        placeholder={oxtOptions ? '不限' : '不适用'}
+                        disabled={controlsDisabled || !oxtOptions}
+                        aria-invalid={oxtOptions && qcForm.min_idotp !== '' && (!isPositiveNumber(qcForm.min_idotp) || Number(qcForm.min_idotp) > 1)}
+                        onChange={e => setQcForm({...qcForm, min_idotp: e.target.value})} />
+                    </label>
+                    <label><span>最低 rdotp</span>
+                      <input type="number" step="0.01" min="0" max="1"
+                        value={oxtOptions ? qcForm.min_rdotp : ''}
+                        placeholder={oxtOptions ? '不限' : '不适用'}
+                        disabled={controlsDisabled || !oxtOptions}
+                        aria-invalid={oxtOptions && qcForm.min_rdotp !== '' && (!isPositiveNumber(qcForm.min_rdotp) || Number(qcForm.min_rdotp) > 1)}
+                        onChange={e => setQcForm({...qcForm, min_rdotp: e.target.value})} />
+                    </label>
+                    <label><span>最少 MS2 碎片数</span>
+                      <input type="number" step="1" min="0"
+                        value={manualTemplate ? qcForm.min_fragments : ''}
+                        placeholder={manualTemplate ? '不限' : '请先选择模板'}
+                        disabled={controlsDisabled || !manualTemplate}
+                        aria-invalid={!!manualTemplate && qcForm.min_fragments !== '' && !isIntegerValue(qcForm.min_fragments, 0)}
+                        onChange={e => setQcForm({...qcForm, min_fragments: e.target.value})} />
+                    </label>
+                    <label><span>RT 允许偏差 (±min)</span>
+                      <input type="number" step="any" min="0"
+                        value={manualTemplate ? qcForm.rt_tolerance_min : ''}
+                        placeholder={manualTemplate ? '按 RT 窗' : '请先选择模板'}
+                        disabled={controlsDisabled || !manualTemplate}
+                        aria-invalid={!!manualTemplate && qcForm.rt_tolerance_min !== '' && !isPositiveNumber(qcForm.rt_tolerance_min)}
+                        onChange={e => setQcForm({...qcForm, rt_tolerance_min: e.target.value})} />
+                    </label>
+                    <label><span>最大质量误差 (ppm)</span>
+                      <input type="number" step="any" min="0"
+                        value={manualTemplate ? qcForm.max_ppm : ''}
+                        placeholder={manualTemplate ? '不限' : '请先选择模板'}
+                        disabled={controlsDisabled || !manualTemplate}
+                        aria-invalid={!!manualTemplate && qcForm.max_ppm !== '' && !isPositiveNumber(qcForm.max_ppm)}
+                        onChange={e => setQcForm({...qcForm, max_ppm: e.target.value})} />
+                    </label>
+                    <label><span>最少采样点数</span>
+                      <input type="number" step="1" min="1"
+                        value={manualTemplate ? qcForm.min_points : ''}
+                        placeholder={manualTemplate ? '不限' : '请先选择模板'}
+                        disabled={controlsDisabled || !manualTemplate}
+                        aria-invalid={!!manualTemplate && qcForm.min_points !== '' && !isIntegerValue(qcForm.min_points, 1)}
+                        onChange={e => setQcForm({...qcForm, min_points: e.target.value})} />
+                    </label>
+                  </div>
+                </fieldset>
                 <button type="button" onClick={savePreset}
-                  disabled={controlsDisabled || !manualTemplate || (oxtOptions && invalidMs2Ppm)}>另存为预设…</button>
+                  disabled={controlsDisabled || !manualTemplate || invalidSettings}>另存为预设…</button>
               </details>
-              {oxtOptions && invalidMs2Ppm && <p className="error" role="alert">请在定量设置中填写大于零的 MS2 提取容差。</p>}
+              {invalidSettings && <p className="error" role="alert">请检查定量设置中的数值：提取参数和误差/RT 阈值须大于零，dotp 须在 (0, 1] 内，计数须为有效整数。</p>}
             </div>
             <div className="command-bar">
               <button className="primary" type="button" onClick={start} disabled={!canStart}>
@@ -829,12 +1472,15 @@ function App() {
         </div>
         <aside className="inspector" aria-label="采集与运行">
           <RunPanel job={job} cancel={() => action(() => call('cancel'))} results={() => navigate('结果', job.id)} />
-          {oxtOptions && preview.oxt_settings && <OxtRunSettings settings={preview.oxt_settings} targets={preview.oxt_targets}
-            algorithmId={activeAlgorithmId} ms1Extraction={ms1Extraction} ms2Ppm={effectiveMs2Ppm}
+          {oxtOptions && preview.oxt_settings && <OxtRunSettings settings={preview.oxt_settings} template={manualTemplate}
+            targets={preview.oxt_targets} algorithmId={activeAlgorithmId} ms1Ext={ms1Ext} ms2Ext={ms2Ext}
+            imFilter={imFilter} integrateAll={integrateAll} rtFilter={rtFilter} qcPayload={qcPayload}
             ionRanks={ionRanks} rtError={rtError} />}
           {manualTemplate && !manualTemplate.workflow && <Pane title="本次定量核对">
             <div className="pane-body">
-              <MethodExtraction template={manualTemplate} scheduledWidths={preview.targets.some(t => t.rt_width != null)} />
+              <MethodExtraction template={manualTemplate} ms2Ext={ms2Ext} imFilter={imFilter}
+                integrateAll={integrateAll} rtFilter={rtFilter} qcPayload={qcPayload}
+                scheduledWidths={preview.targets.some(t => t.rt_width != null)} />
             </div>
           </Pane>}
         </aside>
@@ -872,9 +1518,12 @@ function App() {
                     .map(key => <div key={key}><dt>{labels[key]}</dt><dd>{t[key] || '—'}</dd></div>)}
                   {t.workflow === 'oxt' ? <>
                     <div><dt>提取</dt><dd>MS1、MS2 均为 Centroided · 10 ppm</dd></div>
+                    <div><dt>淌度过滤</dt><dd>固定 {t.im_width ?? 0.1} 1/K0（1+ 1.5 / 2+ 0.85）</dd></div>
+                    <div><dt>共同积分</dt><dd>{integrateAllLabel(t.integrate_all ?? true)}</dd></div>
                     <div><dt>MS1 定量</dt><dd>一价轻/重标的 M、M+1</dd></div>
                     <div><dt>MS2 定量</dt><dd>一价轻/重标的 y3⁺、b6⁺</dd></div>
                   </> : <>
+                    <div><dt>共同积分</dt><dd>{integrateAllLabel(t.integrate_all ?? true)}</dd></div>
                     <div><dt>已验证离子对</dt><dd>{t.has_library ? '已附加' : '—'}</dd></div>
                     <div><dt>来源项目</dt><dd>{t.source_sky}</dd></div>
                   </>}
@@ -999,10 +1648,23 @@ function App() {
                 {hasRatioPlot && resultQuantitation && ionLevels.map(([level, type]) => <div key={level}>
                   <dt>{level.toUpperCase()} 定量{type}</dt><dd>{ionSelectionLabel(level, resultQuantitation)}</dd>
                 </div>)}
-                {current.quantitation && <div><dt>MS1 色谱提取</dt>
-                  <dd>{ms1ExtractionLabels[current.quantitation.ms1_extraction]}</dd></div>}
-                {current.quantitation?.ms2_ppm != null && <div><dt>MS2 色谱提取</dt>
-                  <dd>Centroided {current.quantitation.ms2_ppm} ppm</dd></div>}
+                {hasRatioPlot && current.quantitation && <div><dt>MS1 色谱提取</dt>
+                  <dd>{extractionSpecLabel(current.quantitation.ms1_extraction, templateDefaults(current.projects?.[0]?.template)?.ms1 || {mass_analyzer: 'centroided', res: 10})}</dd></div>}
+                {(current.quantitation?.ms2_extraction || current.quantitation?.ms2_ppm != null) && <div><dt>MS2 色谱提取</dt>
+                  <dd>{current.quantitation.ms2_extraction
+                    ? extractionSpecLabel(current.quantitation.ms2_extraction, templateDefaults(current.projects?.[0]?.template)?.ms2)
+                    : `Centroided ${current.quantitation.ms2_ppm} ppm`}</dd></div>}
+                {current.quantitation?.integrate_all != null && <div><dt>共同积分</dt>
+                  <dd>{integrateAllLabel(current.quantitation.integrate_all)}</dd></div>}
+                {current.quantitation?.rt_filter && <div><dt>提取 RT 范围</dt>
+                  <dd>{rtFilterLabel(current.quantitation.rt_filter, {
+                    template: current.projects?.[0]?.template,
+                    hasSchedule: !!current.rt_file,
+                  })}</dd></div>}
+                {current.quantitation?.ion_mobility && <div><dt>离子淌度过滤</dt>
+                  <dd>{imFilterLabel(current.quantitation.ion_mobility, templateDefaults(current.projects?.[0]?.template)?.im)}</dd></div>}
+                {current.quantitation?.qc && <div><dt>质控阈值</dt>
+                  <dd>{qcSummaryText(current.quantitation.qc, {isOxt: hasRatioPlot, algorithmId: resultAlgorithm?.id})}</dd></div>}
                 {current.rt_file && <div><dt>采集预设</dt><dd>{current.rt_file}</dd></div>}
                 {current.rt_search_window && <div><dt>RT 搜峰范围</dt>
                   <dd>{rtInterval(...current.rt_search_window)} min</dd></div>}

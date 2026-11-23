@@ -118,21 +118,15 @@ def _qc(flags):
     return "待复核 · " + "；".join(flags) if flags else "未触发规则"
 
 
-def _updated_row(row, original, result, route, template):
+def _updated_row(row, original, result, route, template, *, qc=None, traces=()):
     level = _level(route)
     values = oxt.route_values(route, result)
     changed = _different(original, row | values, route)
     other_flags = [flag for flag in _flags(row) if not flag.startswith(level + " ")]
     if changed:
-        flags = []
-        if flag := oxt.ion_review_flag(result):
-            flags.append(flag)
-        if oxt.rt_outside(result, template):
-            flags.append("RT 超窗")
-        if route == "ms1" and any(stats["idotp"] is not None and stats["idotp"] < template["review_idotp"]
-                                  for stats in result.values()):
-            flags.append("同位素匹配度低")
-        flags = [f"{level} {flag}" for flag in flags]
+        flags = [f"{level} {flag}" for flag in oxt.evaluate_route_qc(
+            route, result, template, qc, traces=traces, check_idotp=True,
+        )]
     else:
         flags = [flag for flag in _flags(original) if flag.startswith(level + " ")]
     status, screened = (f"{level.lower()}_{suffix}" for suffix in ("integration_status", "screened_ratio"))
@@ -180,7 +174,11 @@ def refresh(folder, route, document, group):
     if run.get("workflow") != "oxt" or run["status"] != "complete" or project is None:
         raise ValueError("请选择已完成定量的 OXT Skyline 工程")
     algorithm = run.get("integration_algorithm", {})
-    results, traces = read_view_results(document, group, route, oxt.run_quantitation(run))
+    quantitation = oxt.run_quantitation(run)
+    results, traces = read_view_results(document, group, route, quantitation)
+    traces_by_rep = {}
+    for trace in traces:
+        traces_by_rep.setdefault(trace["replicate"], []).append(trace)
 
     initial = _read_report(folder, "quantification.csv")
     original = {row["replicate"]: row for row in initial}
@@ -191,7 +189,8 @@ def refresh(folder, route, document, group):
     for row in previous:
         name = row["replicate"]
         if name in results:
-            new = _updated_row(row, original[name], results[name], route, project["template"])
+            new = _updated_row(row, original[name], results[name], route, project["template"],
+                               qc=quantitation.get("qc"), traces=traces_by_rep.get(name, ()))
             if _different(row, new, route):
                 row = new
                 changed.add(name)
