@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -7,13 +8,33 @@ from unittest.mock import patch
 from app.desktop_api import DesktopState
 from app.desktop_resources import ResourceSampler
 from app.desktop_separated import families, validate,dispatch
-from app.desktop_custom import module_catalog, table
+from app.desktop_custom import _read_preview, module_catalog, table
 from app.column_bindings import resolve_column
 from app.proteomics import PipelineError
 from app.desktop_workspace import recipe,workspace_key,write_json
 
 
 class WorkspaceTests(unittest.TestCase):
+    def test_preview_cache_paginates_and_detects_same_size_same_timestamp_edit(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'preview.csv'
+            path.write_text('ID,Value\n' + ''.join(f'row{i:03d},{i:03d}\n' for i in range(100)), encoding='utf-8')
+            spec = {'path': str(path)}
+            with patch('app.desktop_custom._read_preview', wraps=_read_preview) as reader:
+                first = table(spec)
+                second = table({**spec, 'offset': 50})
+                self.assertEqual(first['rows'][0], [2, ['row000', '000']])
+                self.assertEqual(second['rows'][0], [52, ['row050', '050']])
+                self.assertEqual(second['original_rows'][0][0], 51)
+                self.assertEqual(reader.call_count, 1)
+                snapshot = path.stat()
+                path.write_bytes(path.read_bytes().replace(b'row000', b'new000', 1))
+                os.utime(path, ns=(snapshot.st_atime_ns, snapshot.st_mtime_ns))
+                self.assertEqual(table(spec)['rows'][0][1][0], 'new000')
+                self.assertEqual(reader.call_count, 2)
+                self.assertEqual(table({**spec, 'header_row': 2})['rows'][0][0], 3)
+                self.assertEqual(reader.call_count, 3)
+
     def test_unconvertible_task_identity_is_rejected_instead_of_matching_another_task(self):
         value={'schema_version':1,'module':'pca','sources':{},'values':{},'results':{'generic_pca':{'status':'complete'}}}
         original=json.dumps(value)

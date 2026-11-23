@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { api } from "./api";
+import { discardDraft, scheduleDraft } from "./draftSaves";
 import CustomInputForm, {
   CheckView,
   defaultValue,
@@ -103,14 +104,18 @@ export default function SeparatedWorkspace({
   onRestored,
   activeModule,
   onTransferConsumed,
+  resultsRevision = 0,
+  suspendDraft = false,
 }: {
   onTransferConsumed?: () => void;
   activeModule?: string;
   restoreTask?: string;
   onRestored?: () => void;
   page: "analysis" | "plot";
+  suspendDraft?: boolean;
   workspace: { project: string; results_root: string };
   progress: BatchProgress;
+  resultsRevision?: number;
   running: boolean;
   onResults: (task: string) => void;
   transfer?: { task: string; graph: string };
@@ -131,8 +136,6 @@ export default function SeparatedWorkspace({
     [expected, setExpected] = useState("");
   const [copyTarget, setCopyTarget] = useState("");
   const [draftState, setDraftState] = useState("已恢复配置");
-  const saveQueue = useRef<Promise<unknown>>(Promise.resolve()),
-    saveRevision = useRef(0);
   useEffect(() => {
     let live = true;
     void api<Catalog>("custom/separated-catalog", { page })
@@ -157,35 +160,23 @@ export default function SeparatedWorkspace({
     if (activeModule) setDraft((d) => d && { ...d, module: activeModule });
   }, [activeModule, catalog]);
   useEffect(() => {
-    if (progress.job?.task_id)
+    if (progress.job?.task_id || resultsRevision)
       void api<Task[]>("tasks")
         .then(setTasks)
         .catch((e) => setError(e.message));
-  }, [progress.job?.task_id]);
-  useEffect(() => {
-    if (!draft || !catalog || blocked) return;
+  }, [progress.job?.task_id, resultsRevision]);
+  useLayoutEffect(() => {
+    if (!draft || !catalog || blocked || suspendDraft) return;
     setDraftState("保存中…");
-    const revision = ++saveRevision.current;
-    const timer = setTimeout(() => {
-      saveQueue.current = saveQueue.current
-        .catch(() => undefined)
-        .then(() =>
-          api("custom/separated-draft", {
-            page,
-            workspace,
-            config: draft,
-          }),
-        )
-        .then(() => {
-          if (revision === saveRevision.current) setDraftState("配置已保存");
-        })
-        .catch((e) => {
-          setError(e.message);
-          setBlocked(true);
-        });
-    }, 500);
-    return () => clearTimeout(timer);
-  }, [draft, catalog, blocked, page, workspace]);
+    scheduleDraft(page, {
+      write: () => api("custom/separated-draft", { page, workspace, config: draft }),
+      saved: () => setDraftState("配置已保存"),
+      failed: (e) => {
+        setDraftState("配置未保存");
+        setError(e.message);
+      },
+    });
+  }, [draft, catalog, blocked, page, workspace, suspendDraft]);
   useEffect(() => {
     const j = progress.job;
     if (j?.id === expected && j.status !== "running" && j.task_id)
@@ -546,6 +537,7 @@ export default function SeparatedWorkspace({
                 <button
                   onClick={() =>
                     void perform(async () => {
+                      await discardDraft(page);
                       await api("custom/separated-draft", {
                         page,
                         workspace,

@@ -7,8 +7,9 @@ def write(p,v):p.write_text(json.dumps(v,ensure_ascii=False,indent=2),encoding='
 def finalize_workspace(root, forms):
     """Accept only observed complete workspace evidence; never promote to clean OS."""
     import re
-    package=root/'release/ProMS PASS';exe=package/'ProMS PASS.exe'
+    package=root/'release/ProMS PASS'
     release=read(package/'RELEASE.json');runtime=read(root/'runtime-check.json');gui=read(root/'gui-check.json')
+    exe=package/release['entry']
     special=read(forms/'workspace-specialist-verification.json');general=read(forms/'workspace-general-verification.json');interactions=read(forms/'workspace-interactions-verification.json')
     restored=read(forms/'workspace-restore-verification.json');david_batch=read(forms/'david-batch-verification.json')
     writexl=read(root/'writexl-check.json');legacy=read(root/'legacy-channel-check.json')
@@ -70,7 +71,7 @@ def finalize_general(root):
     """Collect only observed checks for the React-only general plotting build."""
     import re
     import pefile
-    package=root/'release/ProMS PASS';exe=package/'ProMS PASS.exe'
+    package=root/'release/ProMS PASS';release=read(package/'RELEASE.json');exe=package/release['entry']
     runtime=read(root/'runtime-check.json');gui=read(root/('gui-check-final.json' if (root/'gui-check-final.json').is_file() else 'gui-check.json'))
     science=read(root/'frozen R scientific check/verification.json')
     forms=root/'frozen 通用 表单验收';general=read(forms/'general-verification.json')
@@ -82,7 +83,7 @@ def finalize_general(root):
     assert science['status']=='passed' and general['status']=='passed' and connection['legacy_modules_absent']
     assert len(general['modules'])==9 and all(m['status']=='passed' for m in general['modules'].values())
     assert read(root/'writexl-check.json')['status']=='passed'
-    release=read(package/'RELEASE.json');version=release['version']
+    version=release['version']
     pe=pefile.PE(str(exe));versions={}
     for group in pe.FileInfo:
         for entry in group:
@@ -133,7 +134,8 @@ def main():
         finalize_workspace(Path(args.root).resolve(),Path(args.workspace_forms).resolve());return
     if args.general:
         finalize_general(Path(args.root).resolve());return
-    root=Path(args.root).resolve();package=root/'release/ProMS PASS';exe=package/'ProMS PASS.exe'
+    root=Path(args.root).resolve();package=root/'release/ProMS PASS'
+    release=read(package/'RELEASE.json');exe=package/release['entry']
     runtime=read(root/'frozen-self-test-04.json');science=read(root/'frozen 中文 空格 validation-04/verification.json');gui=read(root/'frozen-ui-04.json');unit=read(root/'unit-tests-final.json')
     if not runtime['r']['ready'] or science['status']!='passed' or gui['status']!='passed' or unit['failures'] or unit['errors']:raise RuntimeError('Verification did not pass')
     verification=package/'verification';verification.mkdir(exist_ok=True)
@@ -155,7 +157,6 @@ def main():
     text += '\npywebview 6.2.1 adaptation: official .NET Core SDK assemblies and public single-directory FolderBrowserDialog. Adapter source: third-party-licenses/pywebview-coreclr-adapter.py. Scientific code is unchanged.\n'
     text += 'WebView2 privacy: https://privacy.microsoft.com/en-us/privacystatement. Runtime is redistributed separately under its own terms.\n'
     notice.write_text(text,encoding='utf-8')
-    release=read(package/'RELEASE.json')
     summary={'status':'passed_local_candidate_checks','host':platform.platform(),'architecture':platform.machine(),
         'elevated':bool(ctypes.windll.shell32.IsUserAnAdmin()),'clean_windows':'NOT_RUN',
         'clean_windows_reason':'No clean Windows VM, Windows Sandbox or external clean Windows host available.',

@@ -1,10 +1,12 @@
 # ProMS PASS
 
-当前源码为 **v2026.11.12.1**，在 v2026.11.11.5 候选基础上继续完成 React 工作区。采用“数据分析”和“绘图”分离的结构，独立批处理、结果库和设置保留。所有操作在 React 内完成，不提供旧 Tk 窗口通道；原 Python/R 方法、默认阈值、编号规则和绘图模板保留。
+当前版本为 **v2026.11.23.1**。窗口底部显示整体任务进度。结果库可在确认目录后将已结束的任务移入 Windows 回收站。
 
-本机源码入口：双击 `D:\xukaiqi\ProMS-PASS\.work\Start-Latest-Source.cmd`，使用已配置的隔离 Python/R；通用源码入口为本目录 `Start-ProMS-PASS.cmd`（首次使用按[开发文档](docs/DEVELOPMENT.md#环境与源码运行)准备依赖并构建前端）。本机辅助脚本不纳入分发。
+React 工作区采用“数据分析”和“绘图”分离的结构，保留独立批处理、结果库和设置。全部操作通过 React 工作台完成，统计和绘图沿用原 Python/R 运行器。
 
-Windows x64 便携候选版输出在新的 `D:\xukaiqi\output\ProMS-PASS-portable-20261112-v6`；准确 EXE、ZIP、校验和及本机验收记录见[开发文档](docs/DEVELOPMENT.md#react-完整工作区v202611121)。完整解压 ZIP 后双击 `ProMS PASS/ProMS PASS.exe`，保留同级 `_internal`，无需安装 Python、R、Node.js、.NET 或 WebView2。下载入口：[GitHub 预发布 v2026.11.12.1](https://github.com/DianaQWQ/ProMS-PASS/releases/tag/v2026.11.12.1)；源码分支：[`codex/react-workspace-v2026.11.12.1`](https://github.com/DianaQWQ/ProMS-PASS/tree/codex/react-workspace-v2026.11.12.1)。旧包保留。**干净 Windows 验收未执行**；本机冻结 EXE、受限 PATH 和重新解压验证不能代替干净系统验收。
+源码入口为本目录的 `Start-ProMS-PASS.cmd`。首次使用按[开发文档](docs/DEVELOPMENT.md#环境与源码运行)准备依赖并构建前端。
+
+本机固定入口为项目根目录的 `启动最新版.cmd` 或 `ProMS PASS.lnk`。Windows x64 便携版位于 `releases/2026.11.23.1`。完整解压 ZIP 后双击 `ProMS PASS/ProMS PASS v2026.11.23.1.exe`，并保留同级 `_internal`。本机验证范围见随包 `RELEASE.json`。
 
 数据分析直接列出 MaxQuant 整理、蛋白组预处理、乙酰化组预处理、位点数量统计及 DAVID 富集分析。DAVID 可选择独立前景／背景文件或粘贴列表，也可从结果库选择原分析结果；两种来源分别保存配置。预览展示完整实际提交清单及问题，只有填写自己的注册邮箱并明确确认才会联网。富集完成后优先显示带成员基因名的 Excel 结果表，可明确传递到 GO 或 KEGG 绘图。自定义 GeneID—Gene name 映射用于成员名称显示，不改变富集统计或 CSV。
 
@@ -87,6 +89,10 @@ GO、KEGG 新组合默认本地绘图 Benjamini≤1；原预设显式保存的�
 图形输出 PNG/PDF/SVG，PCA PDF 使用矢量几何和嵌入字体。R SVG 的文字可能转为轮廓。`figure-export.json` 记录样式、实际 PNG 尺寸/DPI 和文件校验值。详情见[方法文档](docs/METHODS.md#论文样式与导出)。预览支持缩放、拖动、适合窗口；预览操作不改变导出文件。
 
 ## 结果在哪里
+
+窗口底部的进度条在各页面持续显示。批处理按实际步骤推进，未提供总量的任务显示活动条。
+
+在“结果库”选择已结束的任务，点击“删除结果…”，核对完整目录后点击“移入回收站”。仍被其他任务引用的结果会提示先处理引用任务。
 
 新界面任务直接写入“所选结果根目录 / 项目 / 数据集 / 任务文件夹 / 完整结果 / 比较名称 / 执行序号_中文模块名”。任务文件夹通常由时间和任务名生成。自定义 GO/KEGG 可填写自己的任务文件夹名称，生成后界面显示实际路径。表格、图像、参数和日志一起保存，不再向软件 `runs` 重复保存一套。未绑定界面输出上下文的独立 API/CLI 仍使用技术默认目录。
 

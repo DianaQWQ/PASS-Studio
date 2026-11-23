@@ -115,15 +115,16 @@ fieldset {
 
 /* Fixed application chrome; each workspace scrolls below its toolbar. */
 .app-shell {
+  --task-progress-height: 6px;
   display: flex;
-  height: 100vh;
+  height: calc(100vh - var(--task-progress-height));
   overflow: hidden;
 }
 .sidebar {
   width: 180px;
   flex: none;
   position: fixed;
-  inset: 0 auto 0 0;
+  inset: 0 auto var(--task-progress-height) 0;
   display: flex;
   flex-direction: column;
   background: #f2f3f5;
@@ -206,7 +207,7 @@ fieldset {
   margin-left: 180px;
   flex: 1;
   min-width: 0;
-  height: 100vh;
+  height: 100%;
   display: flex;
   flex-direction: column;
 }
@@ -276,6 +277,56 @@ kbd {
   color: #636a73;
   font-size: 11px;
 }
+.status-task-percent {
+  padding-right: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.task-progress {
+  appearance: none;
+  display: block;
+  position: fixed;
+  inset: auto 0 0;
+  width: 100%;
+  height: var(--task-progress-height);
+  border: 0;
+  border-radius: 0;
+  background: #d6dce2;
+  accent-color: #0077c4;
+}
+.task-progress::-webkit-progress-bar { background: #d6dce2; }
+.task-progress::-webkit-progress-value { background: #0077c4; }
+.task-progress::-moz-progress-bar { background: #0077c4; }
+.task-progress:indeterminate::-webkit-progress-bar {
+  background: linear-gradient(90deg, transparent 0 30%, #0077c4 30% 58%, transparent 58%) 0 / 180% 100% #d6dce2;
+  animation: task-progress-sweep 1.25s linear infinite;
+}
+@keyframes task-progress-sweep {
+  from { background-position: 100% 0; }
+  to { background-position: -100% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .task-progress:indeterminate::-webkit-progress-bar { animation: none; }
+}
+.delete-result-button { color: #a5252d; }
+.delete-result-dialog {
+  margin: auto;
+  width: min(520px, 90vw);
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: white;
+  color: #30353b;
+  font-size: 13px;
+}
+.delete-result-dialog::backdrop { background: #18263450; }
+.delete-result-dialog h2 { margin-bottom: 6px; font-size: 15px; font-weight: 600; }
+.delete-result-path {
+  margin: 10px 0;
+  padding: 8px;
+  background: #f2f3f5;
+  overflow-wrap: anywhere;
+}
+.delete-result-actions { display: flex; justify-content: flex-end; align-items: center; gap: 12px; }
 .workspace-statusbar button {
   border: 0;
   background: transparent;

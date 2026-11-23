@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import mimetypes
 import os
@@ -36,17 +37,19 @@ class DesktopState:
         self.settings_path = Path(settings_path or base / 'web-workspace-settings.json')
         self.settings = {'project': '默认项目', 'results_root': str(base / '项目结果'), 'rscript': ''}
         self.original_rscript = os.environ.get('PROMS_PASS_RSCRIPT')
-        legacy = base / 'workspace-settings.json'
-        if legacy.is_file():
-            old = json.loads(legacy.read_text(encoding='utf-8'))
-            self.settings.update(project=old.get('project_name') or '默认项目',
-                                 results_root=old.get('results_root') or self.settings['results_root'])
-        if self.settings_path.is_file():
-            saved = json.loads(self.settings_path.read_text(encoding='utf-8'))
-            self.settings.update({k: saved[k] for k in self.settings if k in saved})
+        self.settings_backup = self.settings_path.with_suffix('.last-good.json')
+        self.settings_recovery = ''
+        self._unreadable_settings = None
+        self._load_settings(base / 'workspace-settings.json')
         if self.portable:
             # Old optional R-path preferences must not redirect a relocated portable build.
             self.settings['rscript'] = ''
+        if not self._unreadable_settings and self.settings_path.is_file() and not self.settings_backup.exists():
+            try:
+                write_json(self.settings_backup, self.settings)
+            except OSError:
+                # A read-only profile can still start with valid saved settings.
+                pass
         self.lock = threading.RLock()
         self.monitor = RuntimeMonitor()
         from app.desktop_resources import ResourceSampler
@@ -67,6 +70,69 @@ class DesktopState:
         self._job_started = None
         if self.settings.get('rscript', ''):
             os.environ['PROMS_PASS_RSCRIPT'] = self.settings.get('rscript', '')
+
+    def _load_settings(self, legacy):
+        def read(path, legacy_project=False):
+            raw = json.loads(path.read_text(encoding='utf-8-sig'))
+            if not isinstance(raw, dict):
+                raise ValueError('配置必须是对象')
+            if legacy_project:
+                raw = {
+                    'project': raw.get('project_name') or self.settings['project'],
+                    'results_root': raw.get('results_root') or self.settings['results_root'],
+                }
+            values = {k: raw[k] for k in self.settings if k in raw}
+            if not all(isinstance(value, str) for value in values.values()):
+                raise ValueError('配置字段类型无效')
+            if ('project' in values and not 1 <= len(values['project'].strip()) <= 100 or
+                    'results_root' in values and not Path(values['results_root']).is_absolute()):
+                raise ValueError('项目或结果位置无效')
+            return values
+
+        errors = (OSError, ValueError)
+        if legacy.is_file():
+            try:
+                self.settings.update(read(legacy, legacy_project=True))
+            except errors:
+                self._unreadable_settings = legacy
+        if self.settings_path.is_file():
+            try:
+                self.settings.update(read(self.settings_path))
+                self._unreadable_settings = None
+            except errors:
+                self._unreadable_settings = self.settings_path
+        if self._unreadable_settings:
+            self.settings_recovery = '工作区设置无法读取，已保留原文件。请核对项目名称和结果位置后确认恢复。'
+            if self.settings_backup.is_file():
+                try:
+                    backup = read(self.settings_backup)
+                    if not {'project', 'results_root'} <= backup.keys():
+                        raise ValueError('恢复备份缺少项目或结果位置')
+                    self.settings.update(backup)
+                    self.settings_recovery = '工作区设置无法读取，已临时载入上次有效设置。请核对后确认恢复。'
+                except errors:
+                    pass
+
+    def _write_settings(self, candidate, *, recover=False):
+        if self._unreadable_settings:
+            if not recover:
+                raise ValueError('工作区设置需要恢复，请先在设置页确认。')
+            original = self._unreadable_settings.read_bytes()
+            checksum = hashlib.sha256(original).hexdigest()
+            backup = self.settings_path.parent / 'draft-backups' / f'{self._unreadable_settings.name}.{checksum}.bak'
+            backup.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                with backup.open('xb') as handle:
+                    handle.write(original)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+            except FileExistsError:
+                if backup.read_bytes() != original:
+                    raise
+        write_json(self.settings_backup, candidate)
+        write_json(self.settings_path, candidate)
+        self._unreadable_settings = None
+        self.settings_recovery = ''
 
     @property
     def library(self):
@@ -90,6 +156,7 @@ class DesktopState:
             draft, draft_error = None, '分析草稿未能读取，原文件已保留：' + str(exc)
         workflow_drafts, workflow_error = self.workflow_modules()
         return {'version':APP_VERSION, 'portable':self.portable, 'settings': dict(self.settings), 'runtime': runtime,
+                'settings_recovery': self.settings_recovery,
                 'workflow_drafts':workflow_drafts,'workflow_draft_error':workflow_error,
                 'draft': draft, 'draft_error': draft_error, 'presets': preset_catalog(),
                 'analysis_defaults': read_settings(CONFIG_DIR / 'analysis-defaults.csv'),
@@ -107,7 +174,7 @@ class DesktopState:
             if not project or len(project) > 100 or not root or not Path(root).is_absolute():
                 raise ValueError('请填写项目名称和绝对路径的结果保存位置。')
             candidate = {**self.settings, 'project': project, 'results_root': str(Path(root).resolve())}
-            write_json(self.settings_path, candidate)
+            self._write_settings(candidate, recover=values.get('recover') is True)
             self.settings = candidate
             return dict(self.settings)
 
@@ -133,7 +200,7 @@ class DesktopState:
             if values.get('save'):
                 if path and not report['available']: return report
                 candidate = {**self.settings, 'rscript': path}
-                write_json(self.settings_path, candidate)
+                self._write_settings(candidate)
                 self.settings = candidate
                 if path: os.environ['PROMS_PASS_RSCRIPT'] = path
                 elif self.original_rscript is not None: os.environ['PROMS_PASS_RSCRIPT'] = self.original_rscript
@@ -361,6 +428,19 @@ class DesktopState:
             raise ValueError('结果位置已不存在。')
         os.startfile(path)
         return {'opened': True}
+
+    def recycle_result(self, values):
+        task_id, folder = values.get('task'), values.get('folder')
+        if not isinstance(task_id, str) or not isinstance(folder, str) or not folder:
+            raise ValueError('请选择任务并确认结果目录。')
+        with self.lock:
+            if self.job and self.job['status'] == 'running':
+                raise ValueError('请等待当前任务结束后再删除结果。')
+            self.library.recycle_task(self.settings['project'], task_id, folder)
+            if self.job and self.job.get('task_id') == task_id:
+                self.job = None
+                self.events.clear()
+        return {'recycled': True}
 
     def choose(self, kind):
         if kind not in {'folder', 'file'}:
@@ -628,6 +708,7 @@ class DesktopHandler(BaseHTTPRequestHandler):
                 state.cancel_event.set()
                 result = {'requested': True}
             elif path == '/api/open': result = state.open_result(values)
+            elif path == '/api/results/recycle': result = state.recycle_result(values)
             else: return self._reply({'error': '未找到接口。'}, 404)
             self._reply(result)
         except (ValueError, KeyError, OSError, PipelineError) as error:

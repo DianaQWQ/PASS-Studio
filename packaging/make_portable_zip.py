@@ -17,12 +17,13 @@ def main() -> None:
     package = Path(args.package).resolve()
     archive_path = Path(args.output).resolve()
     if archive_path.is_relative_to(package): raise SystemExit('ZIP must be outside the package folder')
-    if not (package / "ProMS PASS.exe").is_file():
-        raise SystemExit(f"Package executable missing: {package}")
     if not (package / "_internal").is_dir():
         raise SystemExit(f"Package runtime missing: {package}")
     for name in ('RELEASE.json','README-运行说明.txt','THIRD-PARTY-NOTICES.txt','verification/summary.json'):
         if not (package/name).is_file():raise SystemExit('Missing distribution evidence or notice: '+name)
+    entry = json.loads((package / 'RELEASE.json').read_text(encoding='utf-8'))['entry']
+    if Path(entry).name != entry or Path(entry).suffix.lower() != '.exe' or not (package / entry).is_file():
+        raise SystemExit(f"Package executable missing or invalid: {entry}")
     forbidden={'web-workspace-settings.json','workspace-settings.json','user-preferences.json','web-workspace-settings-analysis.json','web-workspace-settings-batch.json','web-workspace-settings-custom.json','web-workspace-settings-plotting.json','更多分析工具.cmd','Start-Legacy.cmd'}
     for path in package.rglob('*'):
         if path.is_file() and (path.name in forbidden or (path.name.startswith('web-workspace-settings') and path.suffix=='.json') or path.relative_to(package).parts[0] in {'runs','logs','presets','.work','node_modules','项目结果'}):

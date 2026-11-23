@@ -1,13 +1,22 @@
 """React custom analysis workspace; all execution stays in registered runners."""
 from dataclasses import asdict
+from collections import OrderedDict
 import copy
 import json
 import math
 from pathlib import Path
+from sys import getsizeof
+from threading import RLock
 
 from app.desktop_workspace import workspace_key, write_json, save_project_draft
 from app.proteomics import PipelineError
 from app.custom_inputs import bindings
+from app.input_import import digest
+
+_preview_tables = OrderedDict()
+_preview_lock = RLock()
+_preview_cache_bytes = 64 * 1024**2
+_preview_max_file_bytes = 32 * 1024**2
 
 
 def module_catalog(scope='omics'):
@@ -59,9 +68,8 @@ def shape(value, scope='all'):
     return result
 
 
-def table(values):
+def _read_preview(spec):
     from app.david_custom import inspect_source
-    spec = {k:values[k] for k in ('path','text','sheet','header_row','has_header') if k in values}
     path=Path(spec.get('path',''))
     if path.suffix.lower()=='.xlsx' and path.is_file() and spec.get('sheet'):
         from app.xlsx_reader import load_workbook
@@ -69,8 +77,43 @@ def table(values):
         try: sheets=list(book.sheetnames)
         finally: book.close()
         if spec['sheet'] not in sheets:
-            return {'source':str(path),'sheets':sheets,'sheet':spec['sheet'],'needs_sheet':True,'columns':[],'rows':[],'row_count':0,'limited':False}
-    data = inspect_source(spec)
+            return {'source':str(path),'sheets':sheets,'sheet':spec['sheet'],'needs_sheet':True,'columns':[],'rows':[]}
+    return inspect_source(spec)
+
+
+def _preview(spec):
+    # Only the display API uses this cache. Checks and runs read the input afresh.
+    if not spec.get('path') or spec.get('text'):
+        return _read_preview(spec)
+    path = Path(spec['path']).expanduser().resolve()
+    if not path.is_file() or path.stat().st_size > _preview_max_file_bytes:
+        return _read_preview(spec)
+    # A content digest also detects changes made with the same size and timestamp.
+    fingerprint = digest(path)
+    key = (str(path), fingerprint, spec.get('sheet'), spec.get('header_row', 1), spec.get('has_header', True))
+    with _preview_lock:
+        if key in _preview_tables:
+            _preview_tables.move_to_end(key)
+            return _preview_tables[key][0]
+        data = _read_preview({**spec, 'path': str(path)})
+        if data.get('needs_sheet') or fingerprint != digest(path):
+            return data
+        # Include both sets of rows and count shared values conservatively.
+        size = sum(getsizeof(records) + sum(
+            getsizeof((number, row)) + getsizeof(row) + sum(map(getsizeof, row))
+            for number, row in records
+        ) for records in (data.get('original_rows', ()), data['rows']))
+        if size <= _preview_cache_bytes:
+            while _preview_tables and (len(_preview_tables) >= 3 or
+                    size + sum(entry[1] for entry in _preview_tables.values()) > _preview_cache_bytes):
+                _preview_tables.popitem(last=False)
+            _preview_tables[key] = data, size
+        return data
+
+
+def table(values):
+    spec = {k:values[k] for k in ('path','text','sheet','header_row','has_header') if k in values}
+    data = _preview(spec)
     offset=max(0,int(values.get('offset',0)))
     def clean(v):
         if isinstance(v,float) and not math.isfinite(v): return None

@@ -12,11 +12,14 @@ import json
 import os
 import re
 import shutil
+import stat
 import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Sequence
+
+from app.recycle_bin import recycle
 
 if TYPE_CHECKING:
     from app.proteomics import RunResult
@@ -289,6 +292,83 @@ class ResultsLibrary:
 
     def _index(self) -> None:
         _write_json(self.root / "index.json", {"schema_version": 1, "tasks": self._load_tasks()})
+
+    def recycle_task(self, project: str, task_id: str, displayed_folder: str) -> None:
+        """Recycle a published, owned task folder after checking the confirmed location."""
+        with self._lock:
+            tasks = self._load_tasks()
+            matches = [task for task in tasks if task['id'] == task_id and task['project'] == project]
+            if len(matches) != 1:
+                raise ValueError('找不到唯一的结果任务，请刷新结果库后重试。')
+            task = matches[0]
+            if task['legacy'] or task['status'] not in {'complete', 'partial', 'failed', 'cancelled', 'missing'}:
+                raise ValueError('只能删除结果库中本软件生成且已结束的任务。')
+            folder = _NativePath(task['metadata_folder'])
+            parent = self.project_folder(project) / _component(_DATASET_LABELS.get(task['dataset'], task['dataset']), '未分类数据')
+            if (not Path(displayed_folder).is_absolute() or Path(displayed_folder) != folder
+                    or folder.parent != parent or folder != Path(task['folder'])):
+                raise ValueError('结果目录已变化，请刷新并重新确认。')
+            for path in (parent.parent, parent, folder):
+                self._check_result_path(path)
+
+            pending = [folder]
+            while pending:
+                for entry in pending.pop().iterdir():
+                    if stat.S_ISDIR(self._check_result_path(entry).st_mode):
+                        pending.append(entry)
+
+            for other in tasks:
+                own_task = other['metadata_folder'] == task['metadata_folder']
+                if own_task:
+                    owner = folder
+                elif other['legacy']:
+                    continue
+                else:
+                    owner = _NativePath(other['metadata_folder'])
+                if self._configured_input_in(folder, owner):
+                    if own_task:
+                        raise ValueError('结果目录包含本次任务的原始输入，无法删除。')
+                    raise ValueError(f'结果仍被任务「{other["title"]}」引用。请先处理引用此结果的任务。')
+                if not own_task and any(Path(source).is_relative_to(folder) for source in other['source_dirs']):
+                    raise ValueError(f'结果仍被任务「{other["title"]}」引用。请先处理引用此结果的任务。')
+
+            recycle(folder)
+            try:
+                self._index()
+            except OSError:
+                pass  # The task.json files, rather than the convenience index, drive history.
+
+    @staticmethod
+    def _check_result_path(path):
+        info = path.lstat()
+        if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise ValueError('结果目录包含链接或联接点，无法确认结果归属。')
+        return info
+
+    @staticmethod
+    def _configured_input_in(folder, owner):
+        def contains(value):
+            if isinstance(value, dict):
+                return any(contains(item) for item in value.values())
+            if isinstance(value, list):
+                return any(contains(item) for item in value)
+            if not isinstance(value, str):
+                return False
+            if value.startswith('{'):
+                try:
+                    return contains(json.loads(value))
+                except ValueError:
+                    return False
+            return Path(value).is_absolute() and Path(os.path.normpath(value)).is_relative_to(folder)
+
+        for name in ('analysis-config.json', 'batch-config.json', 'custom-config.json'):
+            try:
+                config = json.loads((owner / name).read_text(encoding='utf-8-sig'))
+            except (FileNotFoundError, ValueError):
+                continue
+            if contains(config):
+                return True
+        return False
 
     def _existing(self, task_key: str | None) -> dict | None:
         if task_key is not None:

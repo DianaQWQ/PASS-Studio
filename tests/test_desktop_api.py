@@ -51,6 +51,32 @@ class DesktopAPITests(unittest.TestCase):
         self.assertEqual(self.request('/api/tasks'), [])
         self.assertFalse((self.root / 'results').exists())
 
+    def test_corrupt_settings_can_be_recovered_without_overwriting_original(self):
+        settings = {'project': '已保存项目', 'results_root': str(self.root / 'original')}
+        self.state.save_settings(settings)
+        damaged = b'{"project":'
+        self.state.settings_path.write_bytes(damaged)
+        state = DesktopState(self.state.settings_path)
+        self.assertIn('上次有效设置', state.bootstrap()['settings_recovery'])
+        self.assertEqual(state.settings['project'], settings['project'])
+        self.assertEqual(state.settings['results_root'], settings['results_root'])
+        with self.assertRaisesRegex(ValueError, '需要恢复'):
+            state.save_settings(settings)
+        self.assertEqual(state.settings_path.read_bytes(), damaged)
+        state.save_settings({**settings, 'recover': True})
+        self.assertFalse(state.bootstrap()['settings_recovery'])
+        copies = list((self.root / 'draft-backups').glob('settings.json.*.bak'))
+        self.assertEqual([p.read_bytes() for p in copies], [damaged])
+        self.assertEqual(DesktopState(state.settings_path).settings['project'], settings['project'])
+
+    def test_corrupt_settings_without_valid_backup_still_allow_bootstrap(self):
+        self.state.settings_path.write_text('[]', encoding='utf-8')
+        self.state.settings_backup.write_text('{"results_root":"relative"}', encoding='utf-8')
+        state = DesktopState(self.state.settings_path)
+        self.assertIn('保留原文件', state.bootstrap()['settings_recovery'])
+        self.assertTrue(Path(state.settings['results_root']).is_absolute())
+        self.assertEqual(state.settings_path.read_text(encoding='utf-8'), '[]')
+
     def test_api_rejects_missing_token_and_other_origins(self):
         self.assert_http(403, '/api/bootstrap', authorized=False)
         self.assert_http(403, '/api/settings', {'project':'other','results_root':str(self.root)}, origin='https://external.example')
@@ -77,6 +103,48 @@ class DesktopAPITests(unittest.TestCase):
         self.assertEqual(saved['project'], '新项目')
         self.assertFalse(new_root.exists())
         self.assertEqual(json.loads(self.state.settings_path.read_text(encoding='utf-8')),saved)
+
+    def test_recycle_result_checks_project_folder_running_state_and_references(self):
+        library = self.state.library
+        project = self.state.settings['project']
+        original = self.root / 'original.xlsx'
+        original.write_text('original', encoding='utf-8')
+        with library.execution_scope(project=project, dataset='protein', title='待删除') as task:
+            (task.run_root / 'run_info.tsv').write_text('key\tvalue\nstatus\tcomplete\n', encoding='utf-8')
+        identifier = task.task['id']
+        payload = {'task': identifier, 'folder': str(task.folder)}
+        with library.execution_scope(project='另一个项目', dataset='protein', title='引用任务') as dependent:
+            (dependent.run_root / 'run_info.tsv').write_text('key\tvalue\nstatus\tcomplete\n', encoding='utf-8')
+            (dependent.folder / 'analysis-config.json').write_text(json.dumps({'source': str(task.run_root)}), encoding='utf-8')
+
+        recycled = self.root / 'simulated-recycle-bin'
+        def recycle(folder):
+            folder.rename(recycled)
+
+        route = '/api/results/recycle'
+        with patch('app.results_library.recycle', side_effect=recycle) as send:
+            self.assert_http(403, route, payload, authorized=False)
+            self.assert_http(400, route, {**payload, 'folder': str(self.root)})
+            self.assert_http(400, route, {'task': dependent.task['id'], 'folder': str(dependent.folder)})
+            self.assert_http(400, route, payload)  # A result still referenced by another task.
+            (dependent.folder / 'analysis-config.json').unlink()
+            self.state.job = {'status': 'running'}
+            self.assert_http(400, route, payload)
+            self.state.job = {'status': 'complete', 'task_id': identifier}
+            (task.folder / 'analysis-config.json').write_text(json.dumps({'source': str(task.folder / 'raw.xlsx')}), encoding='utf-8')
+            self.assert_http(400, route, payload)
+            (task.folder / 'analysis-config.json').unlink()
+            send.assert_not_called()
+            send.side_effect = OSError('回收站不可用')
+            self.assert_http(400, route, payload)
+            self.assertTrue(task.folder.is_dir())
+            send.side_effect = recycle
+            self.assertEqual(self.request(route, payload), {'recycled': True})
+            self.assertEqual(self.request('/api/tasks'), [])
+            self.assertIsNone(self.state.job)
+            self.assertTrue((recycled / 'task.json').is_file())
+            self.assertTrue(dependent.folder.is_dir())
+            self.assertEqual(original.read_text(encoding='utf-8'), 'original')
 
     def test_batch_workspace_requires_session_and_does_not_launch_legacy(self):
         with patch('subprocess.Popen') as launch:

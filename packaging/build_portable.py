@@ -39,11 +39,20 @@ def main():
     runtime=root/'runtime';frontend=Path(args.frontend).resolve() if args.frontend else root/'frontend'/'dist'
     import runpy
     version=runpy.run_path(str(PROJECT/'app/version.py'))['APP_VERSION']
+    exe_name=f'ProMS PASS v{version}.exe'
     version_tuple=tuple(int(part) for part in version.split('.'))
     if len(version_tuple)!=4 or any(part<0 or part>65535 for part in version_tuple):raise RuntimeError('Invalid Windows application version')
     output.mkdir(parents=True,exist_ok=True)
     version_file=output/'windows-version.txt'
-    version_file.write_text("VSVersionInfo(ffi=FixedFileInfo(filevers="+repr(version_tuple)+", prodvers="+repr(version_tuple)+", mask=0x3f, flags=0x0, OS=0x40004, fileType=0x1, subtype=0x0, date=(0,0)), kids=[StringFileInfo([StringTable('040904B0',[StringStruct('ProductName','ProMS PASS'),StringStruct('FileDescription','ProMS PASS'),StringStruct('FileVersion','"+version+"'),StringStruct('ProductVersion','"+version+"'),StringStruct('OriginalFilename','ProMS PASS.exe')])]),VarFileInfo([VarStruct('Translation',[1033,1200])])])",encoding='utf-8')
+    version_file.write_text(
+        f"VSVersionInfo(ffi=FixedFileInfo(filevers={version_tuple!r}, prodvers={version_tuple!r}, "
+        "mask=0x3f, flags=0x0, OS=0x40004, fileType=0x1, subtype=0x0, date=(0,0)), "
+        "kids=[StringFileInfo([StringTable('040904B0', [StringStruct('ProductName','ProMS PASS'), "
+        f"StringStruct('FileDescription','ProMS PASS'), StringStruct('FileVersion',{version!r}), "
+        f"StringStruct('ProductVersion',{version!r}), StringStruct('OriginalFilename',{exe_name!r})])]), "
+        "VarFileInfo([VarStruct('Translation',[1033,1200])])])",
+        encoding='utf-8',
+    )
     required=[runtime/'R/bin/x64/Rscript.exe',runtime/'WebView2/msedgewebview2.exe',runtime/'dotnet/dotnet.exe',frontend/'index.html',root/'r-library/writexl/DESCRIPTION']
     if not all(p.is_file() for p in required):raise SystemExit('Prepare all isolated runtimes and frontend first.')
     from pythonnet import load
@@ -72,7 +81,7 @@ def main():
         'dotnet':str(Environment.Version),'pywebview_adapter':'6.2.1 + public .NET 8 single-folder API', 'webview2_sdk':'1.0.4314.35 (official netcoreapp3.0 assemblies)', 'webview2':json.loads((root/'downloads/ui-selected.json').read_text(encoding='utf-8'))['webview2']['version'],
         'python_packages':packages,'r_packages':r_packages,'build_node':node['version'],'downloads':downloads}
     (runtime/'runtime-manifest.json').write_text(json.dumps(manifest,ensure_ascii=False,indent=2),encoding='utf-8')
-    env=dict(os.environ,PROMS_PASS_R_HOME=str(runtime/'R'),PROMS_PASS_R_LIBRARY=str(root/'r-library'),PROMS_PASS_RUNTIME=str(runtime),PROMS_PASS_FRONTEND=str(frontend),PROMS_PASS_VERSION_FILE=str(version_file),PYTHONNOUSERSITE='1')
+    env=dict(os.environ,PROMS_PASS_R_HOME=str(runtime/'R'),PROMS_PASS_R_LIBRARY=str(root/'r-library'),PROMS_PASS_RUNTIME=str(runtime),PROMS_PASS_FRONTEND=str(frontend),PROMS_PASS_VERSION_FILE=str(version_file),PROMS_PASS_EXE_NAME=exe_name,PYTHONNOUSERSITE='1')
     subprocess.run([sys.executable,'-m','PyInstaller',str(PROJECT/'packaging/ProMS-PASS.spec'),'--noconfirm','--distpath',str(output/'release'),'--workpath',str(output/'pyinstaller-work')],cwd=PROJECT,env=env,check=True)
     for name in ('README.md','AGENTS.md','CHANGELOG.md'):shutil.copy2(PROJECT/name,package/name)
     (package/'docs').mkdir();(package/'examples').mkdir()
@@ -106,12 +115,12 @@ def main():
     for p in (package/'_internal/runtime/R').glob('unins*'):
         if p.is_file():p.unlink()
     for flag,name in (('', '启动软件.cmd'),('--page batch','启动批处理.cmd')):
-        (package/name).write_bytes(('@echo off\r\ncd /d "%~dp0"\r\nstart "" "%~dp0ProMS PASS.exe" '+flag+'\r\n').encode('ascii'))
+        (package/name).write_bytes((f'@echo off\r\ncd /d "%~dp0"\r\nstart "" "%~dp0{exe_name}" {flag}\r\n').encode('ascii'))
     code={}
     for folder in ('app','R','scripts','config'):
         for file in (PROJECT/folder).rglob('*'):
             if file.is_file() and '__pycache__' not in file.parts and file.suffix!='.pyc':code[str(file.relative_to(PROJECT)).replace('\\','/')]=sha(file)
-    release={'schema_version':1,'version':version,'entry':'ProMS PASS.exe','ui':'React only; Tk and historical window modules excluded','runtime':manifest,'source_sha256':code,
+    release={'schema_version':1,'version':version,'entry':exe_name,'ui':'React only; Tk and historical window modules excluded','runtime':manifest,'source_sha256':code,
              'validation':{'clean_windows':'NOT_RUN','status':'pending'},'network':'Offline startup and local analysis; DAVID requires network.'}
     if args.frontend_info:
         info=json.loads(Path(args.frontend_info).read_text(encoding='utf-8'))

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Button,
   Card,
@@ -34,12 +34,14 @@ import {
   Search,
   Settings2,
   ShieldCheck,
+  Trash2,
   X,
   XCircle,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
 import { api, imageUrl, initialPage } from "./api";
+import { discardDraft, flushDrafts, scheduleDraft } from "./draftSaves";
 import BatchWorkbench from "./BatchWorkbench";
 import SeparatedWorkspace from "./SeparatedWorkspace";
 import PerformancePanel from "./PerformancePanel";
@@ -80,6 +82,7 @@ type Figure = {
   description?: string;
 };
 type Task = {
+  legacy?: boolean;
   custom_module?: string;
   workflow_module?: string;
   workflow_job_id?: string;
@@ -111,6 +114,7 @@ type Bootstrap = {
   version: string;
   portable: boolean;
   settings: { project: string; results_root: string; rscript?: string };
+  settings_recovery?: string;
   runtime: RuntimeReport;
   draft?: WorkflowConfig | null;
   draft_error?: string;
@@ -290,9 +294,12 @@ export default function App() {
   const [designDirty, setDesignDirty] = useState(false);
   const [draftReady, setDraftReady] = useState(false);
   const [draftStatus, setDraftStatus] = useState("");
-  const draftQueue = useRef<Promise<unknown>>(Promise.resolve());
-  const draftRevision = useRef(0);
   const [selectedTask, setSelectedTask] = useState("");
+  const [deleteTarget, setDeleteTarget] = useState<Task | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
+  const [resultsRevision, setResultsRevision] = useState(0);
+  const deleteDialog = useRef<HTMLDialogElement>(null);
   const [batchRestoreTask, setBatchRestoreTask] = useState("");
   const [plotTransfer, setPlotTransfer] = useState<{
     task: string;
@@ -323,6 +330,12 @@ export default function App() {
     undefined,
   );
   const running = progress.job?.status === "running";
+  const job = progress.job;
+  const stepCount = job?.batch ? job.batch.total * job.batch.modules : 0;
+  const taskPercent = job?.status === "complete" ? 100
+    : stepCount > 0 && job?.batch && (!running || stepCount > 1)
+      ? Math.min(99, Math.floor(100 * job.batch.completed_steps / stepCount))
+      : running ? undefined : 0;
   const notify = useCallback((message: string) => {
     setToast(message);
     clearTimeout(toastTimer.current);
@@ -335,6 +348,33 @@ export default function App() {
       notify((e as Error).message);
     }
   }, [notify]);
+  useEffect(() => {
+    if (!deleteTarget) return;
+    const dialog = deleteDialog.current;
+    dialog?.showModal();
+    return () => dialog?.close();
+  }, [deleteTarget]);
+  const recycleResult = async () => {
+    if (!deleteTarget || deleting || running) return;
+    setDeleting(true);
+    setDeleteError("");
+    try {
+      await api("results/recycle", { task: deleteTarget.id, folder: deleteTarget.folder });
+      setTasks((previous) => previous.filter((task) => task.id !== deleteTarget.id));
+      setProgress((previous) => previous.job?.task_id === deleteTarget.id
+        ? { job: null, events: [] } : previous);
+      setSelectedTask("");
+      setSelectedFigure(0);
+      setDeleteTarget(null);
+      setResultsRevision((revision) => revision + 1);
+      await refresh();
+      notify("结果已移入回收站。");
+    } catch (error) {
+      setDeleteError((error as Error).message);
+    } finally {
+      setDeleting(false);
+    }
+  };
   const applyConfig = useCallback(
     (config: WorkflowConfig, defaults: Record<string, string>) => {
       setMode(config.mode);
@@ -362,7 +402,6 @@ export default function App() {
   );
   const load = useCallback(async () => {
     setDraftReady(false);
-    draftRevision.current++;
     try {
       const b = await api<Bootstrap>("bootstrap");
       setBoot(b);
@@ -444,6 +483,10 @@ export default function App() {
       setOmicsFiles(["david_enrichment", "site_count"].includes(selected));
       if (savedPage) setPage(savedPage as Page);
       if (b.draft_error) notify(b.draft_error);
+      if (b.settings_recovery) {
+        setPage("settings");
+        notify(b.settings_recovery);
+      }
       setError("");
       setDraftReady(true);
       await refresh();
@@ -483,33 +526,24 @@ export default function App() {
       designDirty,
     ],
   );
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (
       !boot ||
       !draftReady ||
       boot.draft_error ||
+      boot.settings_recovery ||
       (!boot.draft && !source && page !== "analysis")
     )
       return;
-    const revision = ++draftRevision.current;
     setDraftStatus("保存中…");
-    const timer = setTimeout(() => {
-      draftQueue.current = draftQueue.current
-        .catch(() => undefined)
-        .then(() =>
-          api("draft", { workspace: boot.settings, config: workflow }),
-        )
-        .then(() => {
-          if (revision === draftRevision.current) setDraftStatus("配置已保存");
-        })
-        .catch((e: Error) => {
-          if (revision === draftRevision.current) {
-            setDraftStatus("配置未保存");
-            notify(e.message);
-          }
-        });
+    scheduleDraft("workspace", {
+      write: () => api("draft", { workspace: boot.settings, config: workflow }),
+      saved: () => setDraftStatus("配置已保存"),
+      failed: (e) => {
+        setDraftStatus("配置未保存");
+        notify(e.message);
+      },
     }, 450);
-    return () => clearTimeout(timer);
   }, [workflow, boot, draftReady, notify, source, page]);
   useEffect(() => {
     void load();
@@ -661,32 +695,21 @@ export default function App() {
     }
     setActiveAnalysis(key);
     setOmicsFiles(["david_enrichment", "site_count"].includes(key));
-    void api("workflow-draft", {
-      workspace: boot.settings,
-      config: {
-        selected: key,
-        modules: workflowModules.current,
-        results: workflowResults.current,
-      },
-    }).catch((e) => notify(e.message));
   };
-  useEffect(() => {
-    if (!boot || !draftReady || boot.workflow_draft_error) return;
+  useLayoutEffect(() => {
+    if (!boot || !draftReady || boot.workflow_draft_error || boot.settings_recovery) return;
     if (!omicsFiles && mode !== "graph")
       workflowModules.current[activeAnalysis] = workflow;
-    const timer = setTimeout(
-      () =>
-        void api("workflow-draft", {
-          workspace: boot.settings,
-          config: {
-            selected: activeAnalysis,
-            modules: workflowModules.current,
-            results: workflowResults.current,
-          },
-        }).catch((e) => notify(e.message)),
-      500,
-    );
-    return () => clearTimeout(timer);
+    const config = {
+      selected: activeAnalysis,
+      modules: { ...workflowModules.current },
+      results: { ...workflowResults.current },
+    };
+    scheduleDraft("workflow", {
+      write: () => api("workflow-draft", { workspace: boot.settings, config }),
+      saved: () => {},
+      failed: (e) => notify(e.message),
+    });
   }, [
     workflow,
     activeAnalysis,
@@ -716,6 +739,7 @@ export default function App() {
   const restoreWorkflow = async (config: WorkflowConfig) => {
     if (!boot) return;
     if (config.mode === "graph") {
+      await flushDrafts();
       await api("custom/separated-restore-workflow", {
         page: "plot",
         workspace: boot.settings,
@@ -966,7 +990,9 @@ export default function App() {
         <main className={"page page-" + page}>
           <div hidden={page !== "batch"} className="batch-page-holder">
             <BatchWorkbench
+              resultsRevision={resultsRevision}
               key={boot.settings.project + "|" + boot.settings.results_root}
+              suspendDraft={Boolean(boot.settings_recovery)}
               workspace={boot.settings}
               running={running}
               progress={progress}
@@ -983,7 +1009,9 @@ export default function App() {
           </div>
           <div hidden={page !== "custom"} className="custom-page-holder">
             <SeparatedWorkspace
+              resultsRevision={resultsRevision}
               restoreTask={customRestoreTask}
+              suspendDraft={Boolean(boot.settings_recovery)}
               onRestored={customRestored}
               page="plot"
               key={
@@ -1026,6 +1054,7 @@ export default function App() {
               <button
                 onClick={() =>
                   void action(async () => {
+                      await discardDraft("workflow");
                     await api("workflow-draft", {
                       workspace: boot.settings,
                       config: {
@@ -1048,6 +1077,9 @@ export default function App() {
             className="omics-files-holder"
           >
             <SeparatedWorkspace
+              resultsRevision={resultsRevision}
+              key={JSON.stringify(["analysis", boot.settings.project, boot.settings.results_root])}
+              suspendDraft={Boolean(boot.settings_recovery)}
               restoreTask={omicsRestoreTask}
               onRestored={omicsRestored}
               page="analysis"
@@ -1153,6 +1185,7 @@ export default function App() {
                     disabled={running || busy}
                     onClick={() =>
                       void action(async () => {
+                          await discardDraft("workspace");
                         await api("draft", {
                           workspace: boot.settings,
                           config: workflow,
@@ -1918,6 +1951,20 @@ export default function App() {
                               <FolderOpen size={15} />
                               打开文件夹
                             </Button>
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              className="delete-result-button"
+                              isDisabled={busy || running || deleting || currentTask.legacy ||
+                                !["complete", "partial", "failed", "cancelled", "missing"].includes(currentTask.status)}
+                              onPress={() => {
+                                setDeleteError("");
+                                setDeleteTarget(currentTask);
+                              }}
+                            >
+                              <Trash2 size={15} />
+                              删除结果…
+                            </Button>
                           </div>
                         </div>
                         {currentTask.figures.length ? (
@@ -2063,6 +2110,11 @@ export default function App() {
                     <Card.Title>当前项目</Card.Title>
                   </Card.Header>
                   <Card.Content>
+                    {boot.settings_recovery && (
+                      <p role="alert" className="workflow-draft-error">
+                        {boot.settings_recovery}
+                      </p>
+                    )}
                     <Field
                       label="项目名称"
                       value={projectDraft}
@@ -2080,12 +2132,14 @@ export default function App() {
                       isDisabled={busy || running}
                       onPress={() =>
                         void action(async () => {
-                          const s = await api<Bootstrap["settings"]>(
+                          await flushDrafts();
+                          await api<Bootstrap["settings"]>(
                             "settings",
-                            { project: projectDraft, results_root: rootDraft },
-                          );
-                          setBoot((prev) =>
-                            prev ? { ...prev, settings: s } : prev,
+                            {
+                              project: projectDraft,
+                              results_root: rootDraft,
+                              recover: Boolean(boot.settings_recovery),
+                            },
                           );
                           await load();
                           notify("工作区设置已保存。");
@@ -2093,7 +2147,7 @@ export default function App() {
                       }
                     >
                       <Check size={15} />
-                      保存设置
+                      {boot.settings_recovery ? "备份原文件并恢复设置" : "保存设置"}
                     </Button>
                   </Card.Content>
                 </Card>
@@ -2163,6 +2217,7 @@ export default function App() {
           )}
           <button
             className="status-job"
+            title={job?.phase || undefined}
             onClick={() => {
               if (
                 progress.job?.kind === "custom" &&
@@ -2188,6 +2243,9 @@ export default function App() {
                 ? labels[progress.job.status] || progress.job.status
                 : "未运行"}
           </button>
+          {job && taskPercent !== undefined && (
+            <span className="status-task-percent">{taskPercent}%</span>
+          )}
           <span
             className="status-version"
             aria-label="软件版本"
@@ -2198,6 +2256,29 @@ export default function App() {
         </footer>
       </div>
       <PerformancePanel progress={progress} />
+      <progress className="task-progress" max={100} value={taskPercent}
+        aria-label="整体任务进度" aria-valuetext={taskPercent === undefined ? job?.phase :
+          `${taskPercent}%${job?.phase ? ` · ${job.phase}` : ""}`} />
+      {deleteTarget && (
+        <dialog ref={deleteDialog} className="delete-result-dialog"
+          aria-labelledby="delete-result-title" aria-describedby="delete-result-description"
+          onCancel={(event) => {
+            event.preventDefault();
+            if (!deleting) setDeleteTarget(null);
+          }}>
+          <h2 id="delete-result-title">删除这次运行结果？</h2>
+          <p id="delete-result-description">此任务的结果目录将移入 Windows 回收站。</p>
+          <p className="delete-result-path">{deleteTarget.folder}</p>
+          {deleteError && <p role="alert">{deleteError}</p>}
+          <div className="delete-result-actions">
+            <button autoFocus type="button" disabled={deleting} onClick={() => setDeleteTarget(null)}>取消</button>
+            <Button size="sm" variant="danger" isDisabled={deleting || running}
+              onPress={() => void recycleResult()}>
+              {deleting ? "正在删除…" : "移入回收站"}
+            </Button>
+          </div>
+        </dialog>
+      )}
       {toast && (
         <div className="workspace-notice" role="status">
           <span>{toast}</span>

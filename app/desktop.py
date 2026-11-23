@@ -1,6 +1,7 @@
 """HeroUI desktop launcher; browser mode uses the same local adapter."""
 import argparse
 import threading
+import time
 from app.desktop_api import DesktopState, DesktopServer
 
 
@@ -36,17 +37,45 @@ def main(argv=None):
     thread.start()
     state.window = webview.create_window('ProMS PASS', server.url, width=1440, height=940,
                                        min_size=(1040, 720), background_color='#ffffff', text_select=True)
+    close_pending = threading.Event()
+    close_ready = threading.Event()
+
+    def finish_then_close():
+        try:
+            while state.job and state.job['status'] == 'running':
+                time.sleep(.1)
+            deadline = time.monotonic() + 12
+            result = 'failed'
+            try:
+                while time.monotonic() < deadline:
+                    result = state.window.evaluate_js(
+                        "window.promsDraftClose ? window.promsDraftClose() : 'saved'"
+                    )
+                    if result in ('saved', 'failed'):
+                        break
+                    time.sleep(.1)
+            except Exception:
+                result = 'failed'
+            if result == 'saved' or state.window.create_confirmation_dialog(
+                    '配置未保存', '未能确认草稿已保存。是否仍要退出？'):
+                close_ready.set()
+                state.window.destroy()
+        finally:
+            close_pending.clear()
+
     def closing():
-        if state.job and state.job['status'] == 'running':
-            if state.window.create_confirmation_dialog('分析仍在运行', '关闭窗口会取消当前任务，是否关闭？'):
-                state.cancel_event.set()
-                def finish_then_close():
-                    import time
-                    while state.job and state.job['status'] == 'running':
-                        time.sleep(.1)
-                    state.window.destroy()
-                threading.Thread(target=finish_then_close, daemon=True).start()
+        if close_ready.is_set():
+            return True
+        if close_pending.is_set():
             return False
+        close_pending.set()
+        if state.job and state.job['status'] == 'running':
+            if not state.window.create_confirmation_dialog('分析仍在运行', '关闭窗口会取消当前任务，是否关闭？'):
+                close_pending.clear()
+                return False
+            state.cancel_event.set()
+        threading.Thread(target=finish_then_close, daemon=True).start()
+        return False
     def closed():
         state.cancel_event.set()
         server.shutdown()

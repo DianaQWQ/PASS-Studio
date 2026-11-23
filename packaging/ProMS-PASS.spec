@@ -65,7 +65,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="ProMS PASS",
+    name=os.environ.get('PROMS_PASS_EXE_NAME', 'ProMS PASS.exe'),
     version=os.environ.get('PROMS_PASS_VERSION_FILE'),
     debug=False,
     strip=False,

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@heroui/react";
 import {
   Play,
@@ -14,6 +14,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { api } from "./api";
+import { discardDraft, scheduleDraft } from "./draftSaves";
 import BatchCustomInputs from "./BatchCustomInputs";
 import { ParameterFields, FileField } from "./CustomInputForm";
 import type { WorkflowConfig } from "./workspace";
@@ -153,9 +154,13 @@ export default function BatchWorkbench({
   onResults,
   restoreTask,
   onRestored,
+  resultsRevision = 0,
+  suspendDraft = false,
 }: {
   workspace: { project: string; results_root: string };
   running: boolean;
+  resultsRevision?: number;
+  suspendDraft?: boolean;
   progress: BatchProgress;
   currentInput: WorkflowConfig;
   notify: (s: string) => void;
@@ -198,8 +203,6 @@ export default function BatchWorkbench({
   }, [rowIndex]);
   const filePreset = useRef<HTMLInputElement>(null);
   const fileCsv = useRef<HTMLInputElement>(null);
-  const saveQueue = useRef<Promise<unknown>>(Promise.resolve());
-  const revision = useRef(0);
   const alive = useRef(true);
   const request = useCallback(
     async <T,>(action: string, body: unknown = {}) =>
@@ -240,32 +243,24 @@ export default function BatchWorkbench({
       alive.current = false;
     };
   }, [request]);
-  useEffect(() => {
-    if (!config || draftBlocked) return;
-    const current = ++revision.current;
+  useLayoutEffect(() => {
+    if (!config || draftBlocked || suspendDraft) return;
     setDraft("待保存");
-    const timer = setTimeout(() => {
-      setDraft("保存中…");
-      saveQueue.current = saveQueue.current
-        .catch(() => {})
-        .then(() => request("draft", { config, workspace }))
-        .then(() => {
-          if (alive.current && current === revision.current) setDraft("已保存");
-        })
-        .catch((e) => {
-          if (alive.current && current === revision.current) {
-            setDraft("保存失败");
-            setError(e.message);
-          }
-        });
+    scheduleDraft("batch", {
+      write: () => request("draft", { config, workspace }),
+      saved: () => setDraft("已保存"),
+      failed: (e) => {
+        setDraft("保存失败");
+        setError(e.message);
+      },
     }, 450);
-    return () => clearTimeout(timer);
   }, [
     config,
     workspace.project,
     workspace.results_root,
     request,
     draftBlocked,
+    suspendDraft,
   ]);
   useEffect(() => {
     if (!config) return;
@@ -291,16 +286,23 @@ export default function BatchWorkbench({
       ? progress.job
       : null;
   useEffect(() => {
-    if (job?.status === "running" || !job?.task_id) return;
+    if (job?.status === "running") return;
     void request<BatchHistory[]>("history")
-      .then(setHistory)
+      .then((entries) => {
+        setHistory(entries);
+        setHistoryId((value) => entries.some((entry) => entry.id === value) ? value : "");
+      })
       .catch((e) => setError(e.message));
+    if (!job?.task_id) {
+      setArtifacts([]);
+      return;
+    }
     void request<{ files: { label: string; path: string }[] }>("artifacts", {
       task: job.task_id,
     })
       .then((v) => setArtifacts(v.files))
       .catch((e) => setError(e.message));
-  }, [job?.status, job?.task_id, request]);
+  }, [job?.status, job?.task_id, request, resultsRevision]);
   const restore = useCallback(
     async (action: string, id?: string, task?: string) => {
       const v = await request<BatchConfig>("restore", { action, id, task });
@@ -532,6 +534,7 @@ export default function BatchWorkbench({
             disabled={running || busy}
             onClick={() =>
               void perform(async () => {
+                await discardDraft("batch");
                 await request("draft", { workspace, config, reset: true });
                 setDraftBlocked(false);
                 setError("");
@@ -1614,7 +1617,7 @@ export default function BatchWorkbench({
             </select>
             <Button
               variant="secondary"
-              isDisabled={running || busy || !historyId}
+              isDisabled={running || busy || !selectedHistory}
               onPress={() => void perform(() => restore("copy", historyId))}
             >
               复制配置
@@ -1628,7 +1631,7 @@ export default function BatchWorkbench({
             </Button>
             <Button
               variant="secondary"
-              isDisabled={running || busy || !historyId}
+              isDisabled={running || busy || !selectedHistory}
               onPress={() => void perform(() => restore("replot", historyId))}
             >
               修改参数补图
