@@ -12,7 +12,7 @@ SERIES = (
 )
 
 
-def _ordered_samples(rows):
+def ordered_samples(rows):
     rows = list(rows)
     if not rows:
         raise ValueError("没有可绘图的样品")
@@ -42,11 +42,16 @@ def render_ratio_plot(destination, rows, algorithm_name=None, *, updated=False):
     except ImportError as error:
         raise RuntimeError("生成比值图需要 Matplotlib，请安装 requirements.txt 中的依赖。") from error
 
-    rows = _ordered_samples(rows)
-    series = [
-        (key, f"{label.split()[0]} {algorithm_name}" if algorithm_name else label, color, shift)
-        for key, label, color, shift in SERIES
-    ]
+    rows = ordered_samples(rows)
+    custom = (algorithm_name if isinstance(algorithm_name, dict)
+              else dict.fromkeys(("ms1", "ms2"), algorithm_name) if algorithm_name else {})
+    series = []
+    for key, label, color, shift in SERIES:
+        level = key[:3]
+        name = custom.get(level)
+        if name:
+            label = f"{level.upper()} {name.removesuffix(f'（{level.upper()}）')}"
+        series.append((key, label, color, shift))
     font_dir = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
     regular = font_dir / "msyh.ttc"
     heavy = font_dir / "msyhbd.ttc"
@@ -68,7 +73,9 @@ def render_ratio_plot(destination, rows, algorithm_name=None, *, updated=False):
     ax = figure.subplots()
     figure.subplots_adjust(left=0.118, right=0.973, top=0.745, bottom=bottom)
     figure.text(0.118, 0.925, "OXT 轻标／重标面积比", fontproperties=bold, size=21, color=ink)
-    subtitle = f"{len(rows)} 针 CSF OXT · {algorithm_name or 'Skyline 自动积分'}"
+    subtitle = f"{len(rows)} 针 CSF OXT"
+    if not custom or isinstance(algorithm_name, str):
+        subtitle += f" · {algorithm_name or 'Skyline 自动积分'}"
     if updated:
         subtitle += " · 积分更新后"
     figure.text(0.118, 0.865, subtitle,
@@ -91,7 +98,7 @@ def render_ratio_plot(destination, rows, algorithm_name=None, *, updated=False):
             flag = ""
             if key == "ms1_ratio" and "MS1 RT 超窗" in qc:
                 flag = "*"
-            if algorithm_name and row.get(f"{key[:3]}_integration_status") == "待复核":
+            if key[:3] in custom and row.get(f"{key[:3]}_integration_status") == "待复核":
                 flag += "†"
             elif key == "ms2_auto_ratio" and ("MS2 自动 定量离子缺峰" in qc or "MS2 自动 有定量离子缺峰" in qc):
                 flag = "†"
@@ -121,7 +128,7 @@ def render_ratio_plot(destination, rows, algorithm_name=None, *, updated=False):
     handles = [Patch(facecolor=color, label=label) for _, label, color, _ in series]
     ax.legend(handles=handles, loc="lower left", bbox_to_anchor=(0.0, 1.03), borderaxespad=0, frameon=False,
               ncols=2, prop=legend_font, handlelength=1.25, columnspacing=2.0, labelcolor=ink)
-    legend_note = "† 待复核的试算值" if algorithm_name else "† MS2 定量离子缺峰"
+    legend_note = "† 待复核的试算值或定量离子缺峰" if custom else "† MS2 定量离子缺峰"
     figure.text(0.118, 0.063, f"* MS1 峰 RT 超窗      {legend_note}      — 无可报告的比值",
                 fontproperties=language, size=9, color=muted)
 

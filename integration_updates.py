@@ -8,6 +8,7 @@ from uuid import uuid4
 from xml.etree.ElementTree import ParseError
 
 from engine import verify_replicates
+from integration_algorithms import plot_algorithms
 import oxt
 from ratio_plot import RATIO_PLOT, render_ratio_plot
 from templates import read_json, write_json
@@ -38,7 +39,7 @@ def skyline_report(reader):
     return columns, rows
 
 
-def _read_report(folder, name):
+def read_report(folder, name):
     with (folder / name).open(encoding="utf-8-sig", newline="") as stream:
         return skyline_report(csv.DictReader(stream))[1]
 
@@ -50,16 +51,19 @@ def _write_report(path, rows, fields):
         writer.writerows(rows)
 
 
+def revision_folder(folder, revision):
+    if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{32}", revision):
+        raise ValueError("积分更新记录编号无效")
+    return folder / "integration-updates" / revision
+
+
 def latest(folder):
     updates = folder / "integration-updates"
     pointer = updates / "latest.json"
     if not pointer.is_file():
         return None, None
     meta = read_json(pointer)
-    revision = meta["revision"]
-    if not re.fullmatch(r"[0-9a-f]{32}", revision):
-        raise ValueError("积分更新记录编号无效")
-    return updates / revision, meta
+    return revision_folder(folder, meta["revision"]), meta
 
 
 def _sources(meta):
@@ -173,17 +177,16 @@ def refresh(folder, route, document, group):
     project = next((p for p in run["projects"] if Path(p["path"]).as_posix() == OXT_PROJECTS.get(route)), None)
     if run.get("workflow") != "oxt" or run["status"] != "complete" or project is None:
         raise ValueError("请选择已完成定量的 OXT Skyline 工程")
-    algorithm = run.get("integration_algorithm", {})
     quantitation = oxt.run_quantitation(run)
     results, traces = read_view_results(document, group, route, quantitation)
     traces_by_rep = {}
     for trace in traces:
         traces_by_rep.setdefault(trace["replicate"], []).append(trace)
 
-    initial = _read_report(folder, "quantification.csv")
+    initial = read_report(folder, "quantification.csv")
     original = {row["replicate"]: row for row in initial}
     previous_folder, previous_meta = latest(folder)
-    previous = _read_report(previous_folder, "quantification.csv") if previous_folder else initial
+    previous = read_report(previous_folder, "quantification.csv") if previous_folder else initial
     updated = []
     changed = set()
     for row in previous:
@@ -198,7 +201,7 @@ def refresh(folder, route, document, group):
     if not changed:
         return {"changed": 0, "update": comparison(folder)}
 
-    fragments = _read_report(previous_folder or folder, "fragments.csv")
+    fragments = read_report(previous_folder or folder, "fragments.csv")
     fragments = ([row for row in fragments if row["route"] != route or row["replicate"] not in changed]
                  + [row for row in traces if row["replicate"] in changed])
     fragments.sort(key=lambda row: row["route"])
@@ -214,8 +217,7 @@ def refresh(folder, route, document, group):
         f"{prefix}_{field}" for prefix in ("before", "after") for field in (*MEASUREMENTS, "ions")
     ]
     _write_report(destination / "comparison.csv", differences, comparison_fields)
-    name = algorithm.get("name") if algorithm.get("id") != "skyline" else None
-    render_ratio_plot(destination / RATIO_PLOT, updated, name, updated=True)
+    render_ratio_plot(destination / RATIO_PLOT, updated, plot_algorithms(run), updated=True)
     write_json(destination / "revision.json", meta)
     write_json(destination.parent / "latest.json", meta)
     return {"changed": len(changed), "update": comparison(folder)}

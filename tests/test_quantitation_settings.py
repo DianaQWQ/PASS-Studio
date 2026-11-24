@@ -219,6 +219,73 @@ class QuantitationSettingsTests(unittest.TestCase):
             }
             validated_fixed = api._validate_preset(fixed_m_preset)
             self.assertEqual(validated_fixed["ion_ranks"], {"ms1_fixed": True, "ms1_top": 0, "ms2_top": 2})
+            self.assertEqual(validated_fixed["algorithms"], {"ms1": "custom1_ms1", "ms2": "custom1_ms2"})
+            mixed = {"ms1": "custom1_ms1", "ms2": "skyline"}
+            self.assertEqual(api._validate_preset(fixed_m_preset | {"algorithms": mixed})["algorithms"], mixed)
+            with self.assertRaises(ValueError):
+                api._validate_preset(fixed_m_preset | {"algorithms": {"ms1": "custom1_ms2", "ms2": "skyline"}})
+
+    def test_edit_ms2_template_updates_settings_under_same_id(self):
+        with TemporaryDirectory() as tmp:
+            wb = engine.Workbench(Path(tmp) / "data")
+            api = DesktopApi(wb)
+            before = next(t for t in api.state()["templates"] if t["id"] == "oxt-standard-1.0")
+            api.set_template_enabled(before["id"], False)
+            old_settings = Path(before["template_sky"])
+            original = old_settings.read_bytes()
+            fields = before | {"sky": str(old_settings), "analyzer": "centroided", "resolution": 13,
+                               "im_width": 0.07, "integrate_all": False}
+            updated = api.update_template(before["id"], fields)
+
+            self.assertEqual(updated["id"], before["id"])
+            self.assertEqual(updated["version"], before["version"])
+            self.assertEqual(updated["source_sky"], before["source_sky"])
+            self.assertFalse(updated["enabled"])
+            saved = ET.parse(updated["template_sky"])
+            self.assertEqual(saved.find(".//transition_full_scan").get("product_res"), "13.0")
+            self.assertEqual(saved.find(".//ion_mobility_filtering").get("fixed_width"), "0.07")
+            self.assertIsNone(saved.find(".//transition_integration").get("integrate_all"))
+            self.assertEqual(old_settings.read_bytes(), original)
+
+            with patch("templates.write_xml", side_effect=OSError("write failed")):
+                with self.assertRaisesRegex(OSError, "write failed"):
+                    api.update_template(before["id"], fields | {"resolution": 20})
+            reloaded = next(t for t in DesktopApi(engine.Workbench(wb.data)).state()["templates"]
+                            if t["id"] == before["id"])
+            self.assertEqual(reloaded, updated)
+
+    def test_edit_oxt_template_supplies_defaults_to_new_runs(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wb = engine.Workbench(root / "data")
+            api = DesktopApi(wb)
+            values = {
+                "format": "PrmWorkbench.quantitation.v1",
+                "algorithms": {"ms1": "custom1_ms1", "ms2": "skyline"},
+                "ion_ranks": {"ms1_fixed": True, "ms2_top": 2},
+                "ms2_extraction": {"mode": "centroided", "res": 14},
+                "ion_mobility": {"mode": "fixed_width", "width": 0.06},
+                "integrate_all": False,
+                "rt_filter": {"mode": "scheduling_windows", "half_width": 3},
+            }
+            api.update_template(CSF_OXT["id"], values)
+            with self.assertRaises(ValueError):
+                api.update_template(CSF_OXT["id"], values | {"ion_mobility": {"mode": "fixed_width", "width": 0}})
+            wb = engine.Workbench(wb.data)
+            api = DesktopApi(wb)
+            executable = root / "SkylineCmd.exe"
+            executable.touch()
+            sample = _create_sample_d(root, "s1", prm=True)
+            with patch.object(wb, "skyline", return_value=executable), patch.object(wb, "_run"):
+                job = api.start([str(sample)], "", CSF_OXT["id"], ms2_ppm=12)
+                wb.worker.join(timeout=3)
+
+            self.assertEqual(job["integration_algorithms"]["ms1"]["id"], "custom1_ms1")
+            self.assertEqual(job["quantitation"]["ion_mobility"], values["ion_mobility"])
+            self.assertEqual(job["quantitation"]["ms1_ions"], ("M",))
+            self.assertEqual(job["quantitation"]["ms2_extraction"], {"mode": "centroided", "res": 12.0})
+            self.assertFalse(job["quantitation"]["integrate_all"])
+            self.assertEqual(job["rt_search_window"], [19.6, 25.6])
 
     def test_oxt_start_rt_filter_updates_progress_total_and_window(self):
         with TemporaryDirectory() as tmp:

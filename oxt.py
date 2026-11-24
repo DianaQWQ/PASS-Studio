@@ -214,6 +214,7 @@ def read_integrations(document, replicates, route, *, ms1_ions=DEFAULT_MS1_IONS,
                     charge=charge, label=label, precursor_mz=number(precursor.get("precursor_mz")),
                     fragment=ion, product_charge=product_charge, product_mz=number(t.findtext("product_mz")),
                     quantitative="是" if quantitative else "否", area=area,
+                    background=number(peak.get("background")),
                     observed_rt=number(peak.get("retention_time")), start_rt=number(peak.get("start_time")),
                     end_rt=number(peak.get("end_time")), mass_error_ppm=number(peak.get("mass_error_ppm")),
                     points_across=peak.get("points_across"), truncated=peak.get("truncated"),
@@ -386,13 +387,13 @@ def summary_rows(replicates, template, ms1, ms2, plans=None, *, traces=(), qc=No
             level = "ms1" if route == "ms1" else "ms2"
             row.update(route_values(route, result))
             value = row[f"{route}_ratio"]
-            plan = plans[level][replicate] if plans else None
+            plan = (plans or {}).get(level, {}).get(replicate)
             route_flags = evaluate_route_qc(
                 route, result, template, qc,
                 traces=by_route_rep.get((route, replicate), ()),
-                plan=plan, check_idotp=not plans,
+                plan=plan, check_idotp=plan is None,
             )
-            if plans:
+            if plan is not None:
                 row[f"{level}_integration_status"] = (
                     "无候选窗口" if plan["boundaries_min"] is None
                     else "待复核" if route_flags or value is None else "通过筛查"

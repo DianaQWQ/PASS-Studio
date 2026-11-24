@@ -28,9 +28,9 @@ class IntegrationAlgorithmsTests(unittest.TestCase):
 
     def test_propose_ms1_and_ms2_scoring(self):
         times, h_m = _gaussian_trace(height=2000.0, baseline=10.0)
-        _, l_m = _gaussian_trace(height=1000.0, baseline=10.0)
+        _, l_m = _gaussian_trace(height=1000.0, baseline=10.0, shift_s=2.15)
         _, h_m1 = _gaussian_trace(height=1000.0, baseline=5.0)
-        _, l_m1 = _gaussian_trace(height=500.0, baseline=5.0)
+        _, l_m1 = _gaussian_trace(height=500.0, baseline=5.0, shift_s=2.15)
         xics_ms1 = {
             ("heavy", "M"): (times, h_m),
             ("light", "M"): (times, l_m),
@@ -41,11 +41,15 @@ class IntegrationAlgorithmsTests(unittest.TestCase):
         res1 = ia.propose_ms1(xics_ms1, profile_ms1, ("M", "M+1"), 2)
         self.assertEqual(res1["status"], "passes_screening")
         self.assertAlmostEqual(res1["screened_ratio"], 0.5, delta=0.02)
+        self.assertTrue(all(light > heavy for light, heavy in zip(
+            res1["boundaries_min"]["light"], res1["boundaries_min"]["heavy"])))
 
         res_missing = ia.propose_ms1(xics_ms1, profile_ms1, ("M",), 2)
         self.assertEqual(res_missing["status"], "review")
         self.assertIn("insufficient_paired_isotopes", res_missing["reasons"])
 
+        _, l_m = _gaussian_trace(height=1000.0, baseline=10.0)
+        _, l_m1 = _gaussian_trace(height=500.0, baseline=5.0)
         xics_ms2 = {
             ("heavy", "y3"): (times, h_m),
             ("light", "y3"): (times, l_m),
@@ -125,6 +129,16 @@ class IntegrationAlgorithmsTests(unittest.TestCase):
 
             with self.assertRaises(FileExistsError):
                 ia.write_boundaries(bounds_tsv, [], {})
+
+            split = {"s1": {"boundaries_min": {"light": [22.5, 22.7], "heavy": [22.4, 22.6]}},
+                     "s2": {"boundaries_min": None}}
+            replicates = [("s1", {"path": "s1.d"}), ("s2", {"path": "s2.d"})]
+            for label, expected in (("light", "22.5\t22.7"), ("heavy", "22.4\t22.6")):
+                separate = root / f"{label}.tsv"
+                ia.write_boundaries(separate, replicates, split, label=label)
+                lines = separate.read_text(encoding="utf-8").splitlines()
+                self.assertIn(f"\t{expected}\t1\tFalse", lines[1])
+                self.assertIn("\t#N/A\t#N/A\t1\tFalse", lines[2])
 
 
 if __name__ == "__main__":

@@ -8,8 +8,10 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 import traceback
 import xml.etree.ElementTree as ET
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -18,7 +20,8 @@ from uuid import uuid4
 from inputs import (apply_prm_schedule, canonical, inspect_sample, read_prm_schedule, read_targets,
                     resolve_sample_targets, rt_bounds, select_products)
 import oxt
-from integration_algorithms import ALGORITHMS, DEFAULT_ALGORITHM, oxt_preview_settings, prepare_template, write_boundaries
+from integration_algorithms import (ALGORITHMS, ALGORITHM_LEVELS, DEFAULT_ALGORITHM, algorithm_ids, oxt_preview_settings,
+                                    plot_algorithms, prepare_template, write_boundaries)
 from quantitation_settings import apply_skyline_settings, below_min_points, exceeds_max_ppm
 from ratio_plot import RATIO_PLOT, render_ratio_plot
 from recycle_bin import recycle
@@ -53,6 +56,24 @@ def decode(data):
         return data.decode("utf-8-sig")
     except UnicodeDecodeError:
         return data.decode("mbcs", errors="replace")
+
+
+def stop_skyline_process(proc):
+    if proc.poll() is not None:
+        return
+    if os.name == "nt":
+        # SkylineCmd launches a Skyline worker. Stop the tree for this command only.
+        try:
+            subprocess.run(["taskkill.exe", "/PID", str(proc.pid), "/T", "/F"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           creationflags=HIDE, timeout=4)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    if proc.poll() is None:
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass
 
 
 def probe_skyline(executable):
@@ -250,9 +271,11 @@ class Workbench:
         self.config_path = self.data / "config.json"
         self.lock = threading.RLock()
         self.results_lock = threading.RLock()
+        self.log_lock = threading.Lock()
         self.job = None
         self.cancelled = threading.Event()
-        self.proc = None
+        self._processes = set()
+        self._import_progress = {}
         self.worker = None
 
     def skyline(self):
@@ -360,15 +383,21 @@ class Workbench:
                 raise ValueError("每个采集方法都须匹配并选定一个模板")
             selected.append(match)
         fixed_oxt = any(t.get("workflow") == "oxt" for t in selected)
-        algorithm = ALGORITHMS.get(algorithm_id)
-        if algorithm is None or (algorithm.plan and not fixed_oxt):
-            raise ValueError("所选积分算法不适用于本批采集模板")
         if fixed_oxt and len(selected) != 1:
             raise ValueError("请将 CSF OXT 与其他采集方法分成不同任务")
+        defaults = dict(selected[0].get("quantitation_defaults", {}))
+        default_algorithms = defaults.pop("algorithms", DEFAULT_ALGORITHM)
+        default_ions = defaults.pop("ion_ranks", None)
+        choice_ids = algorithm_ids(default_algorithms if algorithm_id is None else algorithm_id,
+                                   paired_template=fixed_oxt)
+        algorithms = {level: ALGORITHMS[key] for level, key in choice_ids.items()}
+        if ms2_ppm is not None and ms2_extraction is None:
+            defaults.pop("ms2_extraction", None)
+        options = dict(ms1_extraction=ms1_extraction, ms2_extraction=ms2_extraction, ms2_ppm=ms2_ppm,
+                       ion_mobility=ion_mobility, qc=qc, integrate_all=integrate_all, rt_filter=rt_filter)
+        options = defaults | {key: value for key, value in options.items() if value is not None}
         quantitation = oxt.configure_quantitation(
-            ion_ranks, ms1_extraction, paired_template=fixed_oxt, ms2_ppm=ms2_ppm,
-            ms2_extraction=ms2_extraction, ion_mobility=ion_mobility, qc=qc, template=selected[0],
-            integrate_all=integrate_all, rt_filter=rt_filter,
+            default_ions if ion_ranks is None else ion_ranks, paired_template=fixed_oxt, template=selected[0], **options,
         )
         if fixed_oxt and len({Path(s["path"]).name.casefold() for s in samples}) != len(samples):
             raise ValueError("OXT 任务中每个 .d 文件名须唯一，以便区分 Skyline 中的样品")
@@ -391,7 +420,7 @@ class Workbench:
             raise ValueError(f"无法解析结果文件夹 {output_dir or self.runs}。{error}") from error
         return dict(
             plan=plan, samples=samples, groups=groups, selected=selected, targets=targets,
-            fixed_oxt=fixed_oxt, algorithm=algorithm, algorithm_id=algorithm_id,
+            fixed_oxt=fixed_oxt, algorithms=algorithms, algorithm_ids=choice_ids,
             quantitation=quantitation, assigned=assigned, executable=executable, root=root,
         )
 
@@ -425,7 +454,7 @@ class Workbench:
         selected = state["selected"]
         targets = state["targets"]
         fixed_oxt = state["fixed_oxt"]
-        algorithm = state["algorithm"]
+        algorithms = state["algorithms"]
         quantitation = state["quantitation"]
         root = state["root"]
         run_id = datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid4().hex[:8]
@@ -442,7 +471,8 @@ class Workbench:
             progress_steps=0, progress_active=0.0,
             workflow="oxt" if fixed_oxt else "ms2", output_folder=str(folder),
             template_ids=[t["id"] for t in selected],
-            integration_algorithm={"id": state["algorithm_id"], "name": algorithm.name},
+            integration_algorithms={level: {"id": state["algorithm_ids"][level], "name": algorithm.name}
+                                    for level, algorithm in algorithms.items()},
             skyline_path=str(state["executable"]),
             target_file=str(Path(target_file).resolve()) if target_file and not fixed_oxt else "",
         )
@@ -475,6 +505,8 @@ class Workbench:
             job["quantitation"] = quantitation
             rt_spec = quantitation.get("rt_filter") or {"mode": "template"}
             if fixed_oxt:
+                job["route_progress"] = {level: {"status": "pending", "stage": "等待启动"}
+                                         for level in ALGORITHM_LEVELS}
                 if rt_spec["mode"] == "none":
                     selected[0] = {k: v for k, v in selected[0].items()
                                    if k not in ("rt_search_window", "rt_window_source")}
@@ -486,11 +518,10 @@ class Workbench:
                     job["expected_rt"] = selected[0]["expected_rt"]
                 sources = len({Path(sample["path"]).parent for sample in samples})
                 steps_per_level = sources + 1
-                if algorithm.plan:
-                    steps_per_level += 2
                 if "rt_search_window" in job and rt_spec["mode"] == "template":
                     steps_per_level += sources + 1
-                job["progress_total"] = 3 + 2 * steps_per_level
+                custom_steps = sum(4 if a.independent_labels else 2 for a in algorithms.values() if a.plan)
+                job["progress_total"] = 3 + 2 * steps_per_level + custom_steps
             else:
                 job["progress_total"] = 2 + len(samples) + 2 * len(groups)
             write_json(folder / "run.json", job)
@@ -506,7 +537,7 @@ class Workbench:
             raise
         return folder, location_file, job, groups, selected, targets
 
-    def _launch_job(self, folder, location_file, job, executable, groups, selected, targets, algorithm):
+    def _launch_job(self, folder, location_file, job, executable, groups, selected, targets, algorithms):
         with self.lock:
             if self.job and self.job["status"] == "running":
                 shutil.rmtree(folder, ignore_errors=True)
@@ -515,16 +546,17 @@ class Workbench:
                 raise ValueError("当前已有运行中的任务")
             self.job = job
             self.cancelled.clear()
+            self._import_progress.clear()
             self.worker = threading.Thread(
                 target=self._run,
-                args=(folder, executable, groups, selected, targets, algorithm),
+                args=(folder, executable, groups, selected, targets, algorithms),
                 daemon=True,
             )
             self.worker.start()
             return self.status()
 
-    def start(self, paths, target_file, choices, output_dir="", algorithm_id=DEFAULT_ALGORITHM, rt_file="",
-              ion_ranks=None, ms1_extraction="template", ms2_ppm=None, template_id=None, sample_inputs=None,
+    def start(self, paths, target_file, choices, output_dir="", algorithm_id=None, rt_file="",
+              ion_ranks=None, ms1_extraction=None, ms2_ppm=None, template_id=None, sample_inputs=None,
               ms2_extraction=None, ion_mobility=None, qc=None, integrate_all=None, rt_filter=None):
         self._ensure_idle()
         state = self._validate_start_plan(
@@ -537,7 +569,7 @@ class Workbench:
             state, target_file, rt_file, sample_inputs,
         )
         return self._launch_job(
-            folder, location_file, job, state["executable"], groups, selected, targets, state["algorithm"],
+            folder, location_file, job, state["executable"], groups, selected, targets, state["algorithms"],
         )
 
     def status(self):
@@ -549,52 +581,74 @@ class Workbench:
 
     def cancel(self):
         with self.lock:
-            if self.job and self.job["status"] == "running":
-                self.cancelled.set()
-                if self.proc and self.proc.poll() is None:
-                    self.proc.kill()
-                return True
-            return False
+            if not self.job or self.job["status"] != "running":
+                return False
+            self.cancelled.set()
+            processes = tuple(self._processes)
+        for proc in processes:
+            stop_skyline_process(proc)
+        return True
 
-    def _update(self, folder, **fields):
+    def _update(self, folder, *, level=None, **fields):
         with self.lock:
-            self.job.update(fields)
+            destination = self.job if level is None else self.job["route_progress"][level]
+            destination.update(fields)
             write_json(folder / "run.json", self.job)
 
-    def _advance(self, folder, **fields):
+    def _advance(self, folder, *, level=None, **fields):
         with self.lock:
-            self._update(folder, progress_steps=self.job["progress_steps"] + 1, progress_active=0.0, **fields)
+            self._import_progress.pop(level, None)
+            self.job["progress_steps"] += 1
+            self.job["progress_active"] = sum(self._import_progress.values())
+            self._update(folder, level=level, **fields)
 
-    def _call(self, folder, executable, *args, cwd=None, progress_slots=0):
+    def _call(self, folder, executable, *args, cwd=None, progress_slots=0, level=None):
+        start = datetime.now().astimezone()
+        started = time.monotonic()
         with self.lock:
             if self.cancelled.is_set():
                 raise InterruptedError()
-            self.proc = subprocess.Popen([str(executable), *args], stdout=subprocess.PIPE,
-                                         stderr=subprocess.STDOUT, cwd=cwd or folder, creationflags=HIDE)
-            proc = self.proc
+            proc = subprocess.Popen([str(executable), *args], stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, cwd=cwd or folder, creationflags=HIDE)
+            self._processes.add(proc)
         lines = []
         file_progress = {}
-        with (folder / "skyline.log").open("a", encoding="utf-8") as log, proc.stdout:
-            log.write("\n> " + subprocess.list2cmdline([str(executable), *args]) + "\n")
-            log.flush()
-            for raw in proc.stdout:
-                line = decode(raw).rstrip()
-                lines.append(line)
-                log.write(line + "\n")
-                log.flush()
-                if progress_slots:
-                    for index, percent in SKYLINE_IMPORT_PROGRESS.findall(line):
-                        index, percent = int(index), int(percent)
-                        if 1 <= index <= progress_slots and 0 <= percent <= 100:
-                            file_progress[index] = max(file_progress.get(index, 0), percent)
-                    if file_progress:
-                        with self.lock:
-                            self.job["progress_active"] = sum(file_progress.values()) / (100 * progress_slots)
-            code = proc.wait()
-            log.write(f"EXIT={code}\n")
+        prefix = f"[{level.upper()}] " if level else ""
+        try:
+            with proc.stdout, (folder / "skyline.log").open("a", encoding="utf-8") as log:
+                def log_line(line):
+                    with self.log_lock:
+                        log.write(prefix + line + "\n")
+                        log.flush()
+
+                log_line("> " + subprocess.list2cmdline([str(executable), *args]))
+                for raw in proc.stdout:
+                    line = decode(raw).rstrip()
+                    lines.append(line)
+                    log_line(line)
+                    if progress_slots:
+                        for index, percent in SKYLINE_IMPORT_PROGRESS.findall(line):
+                            index, percent = int(index), int(percent)
+                            if 1 <= index <= progress_slots and 0 <= percent <= 100:
+                                file_progress[index] = max(file_progress.get(index, 0), percent)
+                        if file_progress:
+                            with self.lock:
+                                self._import_progress[level] = sum(file_progress.values()) / (100 * progress_slots)
+                                self.job["progress_active"] = sum(self._import_progress.values())
+                code = proc.wait()
+                log_line(f"EXIT={code}")
+        finally:
+            stop_skyline_process(proc)
+            proc.wait()
+            with self.lock:
+                self._processes.discard(proc)
         with self.lock:
-            self.proc = None
-            self.job["commands"].append({"tool": "SkylineCmd", "args": args, "exit_code": code})
+            command = {"tool": "SkylineCmd", "args": args, "exit_code": code,
+                       "started_at": start.isoformat(timespec="milliseconds"),
+                       "elapsed_seconds": round(time.monotonic() - started, 3)}
+            if level:
+                command["level"] = level
+            self.job["commands"].append(command)
         if self.cancelled.is_set():
             raise InterruptedError()
         if code:
@@ -602,14 +656,14 @@ class Workbench:
             raise RuntimeError(f"SkylineCmd 退出状态 {code}。{last}")
         return "\n".join(lines).strip()
 
-    def _run(self, folder, executable, groups, templates, targets, algorithm):
+    def _run(self, folder, executable, groups, templates, targets, algorithms):
         try:
             version = self._call(folder, executable, "--version")
             self._advance(folder, skyline_version=version)
             all_fragments, all_quant = [], []
             for i, (group, template) in enumerate(zip(groups, templates), 1):
                 if template.get("workflow") == "oxt":
-                    fragment_rows, quant_rows = self._group_oxt(folder, executable, group, template, algorithm)
+                    fragment_rows, quant_rows = self._group_oxt(folder, executable, group, template, algorithms)
                 else:
                     fragment_rows, quant_rows = self._group(folder, i, executable, group, template, group.get("targets", targets))
                 all_fragments.extend(fragment_rows)
@@ -624,9 +678,7 @@ class Workbench:
             if self.job["workflow"] == "oxt":
                 self._update(folder, stage="生成轻重标比值图")
                 try:
-                    integration = self.job["integration_algorithm"]
-                    name = integration["name"] if integration["id"] != DEFAULT_ALGORITHM else None
-                    render_ratio_plot(folder / RATIO_PLOT, all_quant, name)
+                    render_ratio_plot(folder / RATIO_PLOT, all_quant, plot_algorithms(self.job))
                     image["ratio_plot"] = RATIO_PLOT
                 except (OSError, RuntimeError, ValueError) as error:
                     image["ratio_plot_error"] = str(error)
@@ -646,14 +698,14 @@ class Workbench:
                 pass
             self._update(folder, status="failed", stage="失败", error=str(error), traceback=detail)
 
-    def _import_oxt_results(self, folder, executable, settings, document, sources, replicates):
+    def _import_oxt_results(self, folder, executable, settings, document, sources, replicates, *, level):
         for i, (source, names) in enumerate(sources.items()):
             pattern = r"^(?:" + "|".join(re.escape(name) for name in names) + r")$"
             args = [f"--in={document if i else settings}", f"--import-all={source}",
                     f"--import-filename-pattern={pattern}", "--import-threads=3", "--verbose-errors"]
             args.append("--save" if i else f"--out={document}")
-            self._call(folder, executable, *args, cwd=document.parent, progress_slots=len(names))
-            self._advance(folder)
+            self._call(folder, executable, *args, cwd=document.parent, progress_slots=len(names), level=level)
+            self._advance(folder, level=level)
         verify_replicates(document, replicates)
 
     def _scheduled_oxt_picks(self, folder, executable, level, route, dest, sources, replicates,
@@ -663,7 +715,7 @@ class Workbench:
             document = settings.with_name("scheduled.sky")
             prepare_template(oxt.ASSETS[level], settings, level, quantitation,
                              rt_window=rt_window, im_centers=im_centers)
-            self._import_oxt_results(folder, executable, settings, document, sources, replicates)
+            self._import_oxt_results(folder, executable, settings, document, sources, replicates, level=level)
             results, _ = oxt.read_integrations(document, replicates, route, ms1_ions=quantitation["ms1_ions"])
         low, high = rt_window
         picks = {}
@@ -675,112 +727,212 @@ class Workbench:
             picks[name] = {"boundaries_min": bounds}
         return picks
 
-    def _apply_oxt_boundaries(self, folder, executable, document, bounds, replicates, picks, stage):
+    def _apply_oxt_boundaries(self, folder, executable, document, bounds, replicates, picks, stage, *, level):
         write_boundaries(bounds, replicates, picks)
-        self._update(folder, stage=stage)
+        self._update(folder, level=level, stage=stage)
         self._call(folder, executable, f"--in={document}", f"--import-peak-boundaries={bounds}",
-                   "--save", "--verbose-errors", cwd=document.parent)
+                   "--save", "--verbose-errors", cwd=document.parent, level=level)
         verify_replicates(document, replicates)
-        self._advance(folder)
+        self._advance(folder, level=level)
 
-    def _group_oxt(self, folder, executable, group, template, algorithm):
+    def _apply_independent_ms1(self, folder, executable, document, replicates, picks):
+        # Skyline's boundary importer targets a sequence and charge, not an isotope label.
+        # Integrate one label at a time on the same chromatogram cache, then restore both precursors.
+        combined = ET.parse(document).getroot()
+        for mod in combined.findall(".//heavy_modifications/static_modification"):
+            mod.set("relative_rt", "Overlapping")
+        peptide, = combined.findall(".//peptide")
+        original_cache = document.with_suffix(".skyd")
+        with TemporaryDirectory(prefix="ms1-boundaries-", dir=document.parent) as temporary:
+            staging = Path(temporary)
+            for label, title in zip(oxt.LABELS, ("轻标", "重标")):
+                single = ET.fromstring(ET.tostring(combined))
+                single_peptide, = single.findall(".//peptide")
+                single_peptide.set("auto_manage_children", "false")
+                for precursor in single_peptide.findall("precursor"):
+                    if precursor.get("charge") != "1" or precursor.get("isotope_label", "light") != label:
+                        single_peptide.remove(precursor)
+                view = staging / f"{label}.sky"
+                write_xml(single, view)
+                shutil.copyfile(original_cache, view.with_suffix(".skyd"))
+                bounds = document.parent / f"integration-boundaries-{label}.tsv"
+                write_boundaries(bounds, replicates, picks, label=label)
+                self._update(folder, level="ms1", stage=f"应用{title}积分边界")
+                self._call(folder, executable, f"--in={view}", f"--import-peak-boundaries={bounds}",
+                           "--save", "--verbose-errors", cwd=staging, level="ms1")
+                native, = ET.parse(view).findall(".//peptide/precursor")
+                if native.get("charge") != "1" or native.get("isotope_label", "light") != label:
+                    raise ValueError(f"Skyline 返回的 MS1 {title}前体与目标不一致")
+                original = next(p for p in peptide.findall("precursor")
+                                if p.get("charge") == "1" and p.get("isotope_label", "light") == label)
+                position = list(peptide).index(original)
+                peptide.remove(original)
+                peptide.insert(position, native)
+                self._advance(folder, level="ms1")
+
+            merged = staging / "combined.sky"
+            write_xml(combined, merged)
+            shutil.copyfile(original_cache, merged.with_suffix(".skyd"))
+            output = staging / "validated"
+            output.mkdir()
+            final = output / document.name
+            self._update(folder, level="ms1", stage="保存轻、重标独立积分")
+            self._call(folder, executable, f"--in={merged}", f"--out={final}", "--verbose-errors",
+                       cwd=staging, level="ms1")
+            verify_replicates(final, replicates)
+            for suffix in (".skyd", ".skyl", ".sky"):
+                finished = final.with_suffix(suffix)
+                if finished.is_file():
+                    finished.replace(document.with_suffix(suffix))
+                elif suffix == ".skyl":
+                    document.with_suffix(suffix).unlink(missing_ok=True)
+            self._advance(folder, level="ms1")
+
+    def _group_oxt(self, folder, executable, group, template, algorithms):
         samples = group["samples"]
         replicates = [(Path(s["path"]).stem, s) for s in samples]
-        results = {}
-        traces = []
-        plans = {}
         quantitation = self.job["quantitation"]
-        rt_window = template.get("rt_search_window")
-        metadata = template | {"settings_sha256": {}, "integration_algorithm": self.job["integration_algorithm"]}
         sources = {}
         for _, sample in replicates:
             raw = Path(sample["path"])
             sources.setdefault(raw.parent, []).append(raw.name)
 
-        def project(path, title, members):
-            self._advance(folder, projects=self.job["projects"] + [
-                dict(path=str(path.relative_to(folder)), title=title, template=metadata, replicates=members)])
+        def run_level(level):
+            started = time.monotonic()
+            try:
+                if self.cancelled.is_set():
+                    raise InterruptedError()
+                self._update(folder, level=level, status="running", stage="准备 Skyline 工程")
+                result = self._group_oxt_level(folder, executable, level, template, algorithms[level],
+                                               quantitation, sources, replicates)
+                if self.cancelled.is_set():
+                    raise InterruptedError()
+            except InterruptedError:
+                self._update(folder, level=level, status="cancelled", stage="已取消")
+                raise
+            except Exception:
+                self._update(folder, level=level, status="failed", stage="失败")
+                raise
+            self._advance(folder, level=level, status="complete", stage="完成",
+                          elapsed_seconds=round(time.monotonic() - started, 2))
+            return result
 
-        for level in ("ms1", "ms2"):
-            title = f"{level.upper()} {algorithm.name if algorithm.plan else '自动'}"
-            dest = folder / level
-            dest.mkdir()
-            settings = dest / "template.sky"
-            im_centers = template.get("im_centers")
-            rt_spec = quantitation.get("rt_filter") or {"mode": "template"}
-            prepare_template(oxt.ASSETS[level], settings, level, quantitation, im_centers=im_centers,
-                             expected_rt=template["expected_rt"])
-            metadata["settings_sha256"][level] = hashlib.sha256(settings.read_bytes()).hexdigest()
-            write_json(folder / "template.json", metadata)
-            document = dest / "automatic.sky"
-            self._update(folder, stage=f"{title} · 提取色谱与峰积分")
-            self._import_oxt_results(folder, executable, settings, document, sources, replicates)
-            route = level if level == "ms1" else "ms2_auto"
-            picks = None
-            if rt_window is not None and rt_spec["mode"] == "template":
-                self._update(folder, stage=f"{level.upper()} · 按采集预设 RT 找峰")
-                picks = self._scheduled_oxt_picks(folder, executable, level, route, dest, sources, replicates,
-                                                  quantitation, rt_window, im_centers=im_centers)
-                reference_name = "reference-boundaries.tsv" if algorithm.plan else "integration-boundaries.tsv"
-                self._apply_oxt_boundaries(folder, executable, document, dest / reference_name, replicates, picks,
-                                           f"{level.upper()} · 应用 Skyline 参考边界")
-            if algorithm.plan:
-                self._update(folder, stage=f"{title} · 计算积分窗口")
-                xic = dest / "chromatograms.tsv"
-                option = "--chromatogram-precursors" if level == "ms1" else "--chromatogram-products"
-                self._call(folder, executable, f"--in={document}", f"--chromatogram-file={xic}", option, cwd=dest)
-                preset, picks = algorithm.plan(level, settings, xic, replicates, quantitation,
-                                               rt_center=template["expected_rt"], rt_window=rt_window)
-                plans[level] = picks
-                write_json(dest / "integration-preset.json", preset)
-                self._advance(folder)
-                self._apply_oxt_boundaries(folder, executable, document, dest / "integration-boundaries.tsv",
-                                           replicates, picks, f"{title} · 应用积分边界")
-            if quantitation[f"{level}_top"]:
-                reference, _ = oxt.read_run_integrations(document, replicates, route, quantitation)
-                selections = {name: labels["heavy"]["selected_ions"] for name, labels in reference.items()}
-                quantitation = quantitation | {"selected_ions": quantitation["selected_ions"] | {route: selections}}
-                self._update(folder, quantitation=quantitation)
-                if algorithm.plan:
-                    diff_flag = "native_isotope_rank_differs" if level == "ms1" else "native_fragment_rank_differs"
-                    for name, pick in picks.items():
-                        native = list(selections[name])
-                        estimated = list(pick.get("selected_ions") or [])
-                        if pick["boundaries_min"] is not None and set(native) != set(estimated):
-                            if diff_flag not in pick["reasons"]:
-                                pick["reasons"].append(diff_flag)
-                            pick.update(status="review", screened_ratio=None)
-                        pick["selected_ions"] = native
-            results[level], rows = oxt.read_run_integrations(document, replicates, route, quantitation)
-            for row in rows:
-                row.setdefault("selection_rank", None)
-            if picks is not None:
-                for name, result in results[level].items():
-                    pick = picks[name]
-                    planned = pick["boundaries_min"]
-                    actual = [[stats["start"], stats["end"]] for stats in result.values()
-                              if algorithm.plan or any(area is not None and area > 0 for area in stats["areas"].values())]
-                    if planned is None:
-                        if any(area is not None and area > 0 for trace in result.values()
-                               for area in trace["areas"].values()):
-                            raise ValueError(f"Skyline 仍保留无候选窗口的旧面积（{name}）")
-                    elif any(t is None or abs(t - boundary) > pick.get("cycle_s", 3.0) / 60 + .00001
-                             for pair in actual for t, boundary in zip(pair, planned)):
-                        raise ValueError(f"Skyline 实际积分边界与算法提议不一致（{name}）")
-                    if algorithm.plan:
-                        pick["skyline_ratio"] = oxt.proportions(result)[2]
-            if algorithm.plan:
-                write_json(dest / "integration-review.json", picks)
-            traces.extend(rows)
-            project(document, title, [name for name, _ in replicates])
-        self._update(folder, completed=len(replicates))
+        self._update(folder, stage="MS1 和 MS2 并行分析")
+        with ThreadPoolExecutor(max_workers=len(ALGORITHM_LEVELS)) as workers:
+            futures = {level: workers.submit(run_level, level) for level in ALGORITHM_LEVELS}
+            done, _ = wait(futures.values(), return_when=FIRST_EXCEPTION)
+            errors = [future.exception() for future in done]
+            failure = next((error for error in errors if error and not isinstance(error, InterruptedError)), None)
+            if failure is not None:
+                self.cancel()
+                raise failure
+            lanes = {level: future.result() for level, future in futures.items()}
+
+        metadata = template | {"settings_sha256": {level: lane["settings_sha256"] for level, lane in lanes.items()},
+                               "integration_algorithms": self.job["integration_algorithms"]}
+        write_json(folder / "template.json", metadata)
+        selections = dict(quantitation["selected_ions"])
+        projects = []
+        traces = []
+        plans = {}
+        results = {}
+        for level, lane in lanes.items():
+            projects.append(lane["project"] | {"template": metadata})
+            selections.update(lane["selections"])
+            traces.extend(lane["rows"])
+            results[level] = lane["measurements"]
+            if lane["plan"] is not None:
+                plans[level] = lane["plan"]
+        self._update(folder, completed=len(replicates), projects=self.job["projects"] + projects,
+                     quantitation=quantitation | {"selected_ions": selections})
         return traces, oxt.summary_rows(replicates, template, results["ms1"], results["ms2"], plans,
                                         traces=traces, qc=quantitation.get("qc"))
+
+    def _group_oxt_level(self, folder, executable, level, template, algorithm, quantitation, sources, replicates):
+        title = algorithm.name if algorithm.plan else f"{level.upper()} 自动"
+        dest = folder / level
+        dest.mkdir()
+        settings = dest / "template.sky"
+        im_centers = template.get("im_centers")
+        rt_window = template.get("rt_search_window")
+        rt_spec = quantitation.get("rt_filter") or {"mode": "template"}
+        prepare_template(oxt.ASSETS[level], settings, level, quantitation, im_centers=im_centers,
+                         expected_rt=template["expected_rt"])
+        settings_sha256 = hashlib.sha256(settings.read_bytes()).hexdigest()
+        document = dest / "automatic.sky"
+        self._update(folder, level=level, stage="提取色谱与峰积分")
+        self._import_oxt_results(folder, executable, settings, document, sources, replicates, level=level)
+        route = level if level == "ms1" else "ms2_auto"
+        picks = None
+        if rt_window is not None and rt_spec["mode"] == "template":
+            self._update(folder, level=level, stage="按采集预设 RT 找峰")
+            picks = self._scheduled_oxt_picks(folder, executable, level, route, dest, sources, replicates,
+                                              quantitation, rt_window, im_centers=im_centers)
+            reference_name = "reference-boundaries.tsv" if algorithm.plan else "integration-boundaries.tsv"
+            self._apply_oxt_boundaries(folder, executable, document, dest / reference_name, replicates, picks,
+                                       "应用 Skyline 参考边界", level=level)
+        if algorithm.plan:
+            self._update(folder, level=level, stage="计算积分窗口")
+            xic = dest / "chromatograms.tsv"
+            option = "--chromatogram-precursors" if level == "ms1" else "--chromatogram-products"
+            self._call(folder, executable, f"--in={document}", f"--chromatogram-file={xic}", option, cwd=dest,
+                       level=level)
+            preset, picks = algorithm.plan(level, settings, xic, replicates, quantitation,
+                                           rt_center=template["expected_rt"], rt_window=rt_window)
+            write_json(dest / "integration-preset.json", preset)
+            self._advance(folder, level=level)
+            if algorithm.independent_labels:
+                self._apply_independent_ms1(folder, executable, document, replicates, picks)
+            else:
+                self._apply_oxt_boundaries(folder, executable, document, dest / "integration-boundaries.tsv",
+                                           replicates, picks, "应用积分边界", level=level)
+        selections = {}
+        if quantitation[f"{level}_top"]:
+            reference, _ = oxt.read_run_integrations(document, replicates, route, quantitation)
+            selections[route] = {name: labels["heavy"]["selected_ions"] for name, labels in reference.items()}
+            quantitation = quantitation | {"selected_ions": quantitation["selected_ions"] | selections}
+            if algorithm.plan:
+                diff_flag = "native_isotope_rank_differs" if level == "ms1" else "native_fragment_rank_differs"
+                for name, pick in picks.items():
+                    native = list(selections[route][name])
+                    estimated = list(pick.get("selected_ions") or [])
+                    if pick["boundaries_min"] is not None and set(native) != set(estimated):
+                        if diff_flag not in pick["reasons"]:
+                            pick["reasons"].append(diff_flag)
+                        pick.update(status="review", screened_ratio=None)
+                    pick["selected_ions"] = native
+        measurements, rows = oxt.read_run_integrations(document, replicates, route, quantitation)
+        for row in rows:
+            row.setdefault("selection_rank", None)
+        if picks is not None:
+            for name, result in measurements.items():
+                pick = picks[name]
+                planned = pick["boundaries_min"]
+                if planned is None:
+                    if any(area is not None and area > 0 for trace in result.values()
+                           for area in trace["areas"].values()):
+                        raise ValueError(f"Skyline 仍保留无候选窗口的旧面积（{name}）")
+                else:
+                    tolerance = .00005 if algorithm.independent_labels else pick.get("cycle_s", 3.0) / 60 + .00001
+                    for label, stats in result.items():
+                        if not algorithm.plan and not any(area is not None and area > 0 for area in stats["areas"].values()):
+                            continue
+                        expected = planned[label] if algorithm.independent_labels else planned
+                        actual = (stats["start"], stats["end"])
+                        if any(t is None or abs(t - boundary) > tolerance for t, boundary in zip(actual, expected)):
+                            raise ValueError(f"Skyline 实际积分边界与算法提议不一致（{name} / {label}）")
+                if algorithm.plan:
+                    pick["skyline_ratio"] = oxt.proportions(result)[2]
+        if algorithm.plan:
+            write_json(dest / "integration-review.json", picks)
+        project = dict(path=str(document.relative_to(folder)), title=title, replicates=[name for name, _ in replicates])
+        return dict(measurements=measurements, rows=rows, plan=picks if algorithm.plan else None,
+                    selections=selections, project=project, settings_sha256=settings_sha256)
 
     def _group(self, folder, index, executable, group, template, targets):
         dest = folder / f"method-{index:02}"
         dest.mkdir()
-        store = self.templates.folder(template)
+        store = self.templates.assets(template)
         source = store / "settings.sky"
         settings = dest / "template.sky"
         shutil.copyfile(source, settings)
@@ -922,8 +1074,6 @@ class Workbench:
             if run.get("workflow") != "oxt" or run["status"] != "complete":
                 raise ValueError("比值图适用于已完成的 OXT 定量任务")
             if not plot.is_file():
-                integration = run.get("integration_algorithm", {})
-                name = integration.get("name") if integration.get("id") != DEFAULT_ALGORITHM else None
                 with (folder / "quantification.csv").open(encoding="utf-8-sig", newline="") as stream:
-                    render_ratio_plot(plot, csv.DictReader(stream), name)
+                    render_ratio_plot(plot, csv.DictReader(stream), plot_algorithms(run))
         return plot

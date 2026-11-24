@@ -9,6 +9,7 @@ from statistics import median
 import xml.etree.ElementTree as ET
 
 import oxt
+from ms1_boundaries import propose_ms1
 from peak_rules import apex_search_limits, integrated_area, propose, read_xics, unresolved
 from quantitation_settings import apply_skyline_settings, normalize_extraction
 from templates import ROOT, read_json, write_xml
@@ -21,6 +22,8 @@ MS1_TOF = {"mass_analyzer": "tof", "res": "30000"}
 class IntegrationAlgorithm:
     name: str
     plan: Callable | None = None
+    level: str | None = None
+    independent_labels: bool = False
 
 
 def prepare_template(source, destination, level, quantitation, *, rt_window=None, im_centers=None, expected_rt=None):
@@ -189,26 +192,15 @@ def score_window(result, xics, aligned, selected, profile, count, level):
     result.pop("heavy_area_estimate", None)
 
 
-def propose_ms1(xics, profile, selected, count):
-    locator = {(label, role): xics[label, ion] for label in oxt.LABELS
-               for ion, role in (("M", "quant"), ("M+1", "confirm")) if (label, ion) in xics}
-    result = propose(locator, profile, check_companion=count > 1, check_sensitivity=False)
-    if result["boundaries_min"] is None:
-        result["selected_ions"] = list(selected) if selected is not None else []
-        return result
-    chosen = _rank_window_ions(xics, profile, result["boundaries_min"], count) if selected is None else selected
-    result["selected_ions"] = list(chosen)
-    aligned = align_products(xics, chosen, profile) if chosen and set(chosen) <= set(paired_ions(xics)) else None
-    score_window(result, xics, aligned, chosen, profile, count, "ms1")
-    return result
-
-
 def custom_preset(level, *, rt_center=None, rt_window=None):
     preset = read_json(ROOT / "assets/custom1-ms1.json")
     if rt_window is not None:
         preset["target"].update(expected_rt_min=rt_center, rt_limits_min=rt_window)
     if level == "ms2":
         preset["window"].update(minimum_window_fwhm_s=2.5, minimum_light_search_s=3.0)
+        preset["name"] = ALGORITHMS["custom1_ms2"].name
+    else:
+        preset["name"] = ALGORITHMS["custom1_ms1"].name
     return preset
 
 
@@ -227,6 +219,7 @@ def oxt_preview_settings(template):
     extraction["ms1_tof"] = MS1_TOF
     return dict(extraction=extraction, mobility=mobility, skyline_rt_window=rt_window,
                 custom_apex_window=[value / 60 for value in apex_search_limits(preset["target"])],
+                custom_ms1_window=preset["independent_ms1"],
                 custom_window=preset["window"], custom_review=preset["review"])
 
 
@@ -256,18 +249,46 @@ def custom_plan(level, settings, xic, replicates, quantitation, *, rt_center=Non
     return preset, picks
 
 
-def write_boundaries(path, replicates, picks):
+def write_boundaries(path, replicates, picks, *, label=None):
     with path.open("x", encoding="utf-8", newline="") as stream:
         writer = csv.writer(stream, delimiter="\t")
         writer.writerow(("FileName", "PeptideModifiedSequence", "MinStartTime", "MaxEndTime",
                          "PrecursorCharge", "PrecursorIsDecoy"))
         for name, sample in replicates:
-            times = picks[name]["boundaries_min"] or ("#N/A", "#N/A")
+            bounds = picks[name]["boundaries_min"]
+            times = bounds[label] if label and bounds is not None else bounds
+            times = times or ("#N/A", "#N/A")
             writer.writerow((Path(sample["path"]).name, BOUNDARY_SEQUENCE, *times, 1, "False"))
 
 
 DEFAULT_ALGORITHM = "skyline"
+ALGORITHM_LEVELS = ("ms1", "ms2")
 ALGORITHMS = {
     DEFAULT_ALGORITHM: IntegrationAlgorithm("Skyline 自动积分"),
-    "custom1": IntegrationAlgorithm("自定义积分1", plan=custom_plan),
+    "custom1_ms1": IntegrationAlgorithm("自定义算法1（MS1）", custom_plan, "ms1", independent_labels=True),
+    "custom1_ms2": IntegrationAlgorithm("自定义算法1（MS2）", custom_plan, "ms2"),
 }
+
+
+def algorithm_ids(value, *, paired_template):
+    """Normalize legacy choices and validate the two independently saved selections."""
+    if value == DEFAULT_ALGORITHM:
+        value = dict.fromkeys(ALGORITHM_LEVELS, DEFAULT_ALGORITHM)
+    elif value == "custom1":
+        value = {level: "custom1_" + level for level in ALGORITHM_LEVELS}
+    if not isinstance(value, dict) or set(value) != set(ALGORITHM_LEVELS):
+        raise ValueError("请分别选择 MS1 和 MS2 的积分算法")
+    for level, key in value.items():
+        algorithm = ALGORITHMS.get(key) if isinstance(key, str) else None
+        if algorithm is None or (algorithm.level and (not paired_template or algorithm.level != level)):
+            raise ValueError(f"{level.upper()} 积分算法不适用于当前模板")
+    return {level: value[level] for level in ALGORITHM_LEVELS}
+
+
+def plot_algorithms(run):
+    choices = run.get("integration_algorithms")
+    if choices is not None:
+        return {level: algorithm["name"] for level, algorithm in choices.items()
+                if algorithm["id"] != DEFAULT_ALGORITHM}
+    old = run.get("integration_algorithm", {})
+    return old.get("name") if old.get("id") != DEFAULT_ALGORITHM else None

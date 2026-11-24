@@ -4,6 +4,7 @@ import re
 import shutil
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from uuid import uuid4
 
 from inputs import number, read_targets
 
@@ -58,6 +59,9 @@ class TemplateStore:
 
     def list(self):
         oxt = CSF_OXT.copy()
+        quantitation = self.directory / "csf-oxt-quantitation.json"
+        if quantitation.exists():
+            oxt["quantitation_defaults"] = read_json(quantitation)
         settings = self.directory / "csf-oxt-enabled.json"
         if settings.exists():
             oxt["enabled"] = read_json(settings)["enabled"]
@@ -75,6 +79,15 @@ class TemplateStore:
 
     def folder(self, template):
         return self.directory / template["id"]
+
+    def assets(self, template):
+        folder = self.folder(template)
+        revision = template.get("asset_revision")
+        if revision is None:
+            return folder
+        if not re.fullmatch(r"[0-9a-f]{32}", revision):
+            raise ValueError("模板文件版本无效")
+        return folder / "revisions" / revision
 
     def delete(self, template_id):
         if not isinstance(template_id, str) or not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]*", template_id):
@@ -108,7 +121,41 @@ class TemplateStore:
             write_json(self.folder(template) / "template.json", template)
 
     def add(self, values, template_id=None):
-        from uuid import uuid4
+        template, root, library = self._prepare(values, template_id or uuid4().hex)
+        folder = self.folder(template)
+        folder.mkdir(exist_ok=False)
+        try:
+            self._write_assets(folder, root, library)
+            write_json(folder / "template.json", template)
+        except Exception:
+            shutil.rmtree(folder)
+            raise
+        return template
+
+    def update(self, existing, values):
+        if existing["id"] == CSF_OXT["id"]:
+            write_json(self.directory / "csf-oxt-quantitation.json", values)
+            return existing | {"quantitation_defaults": values}
+
+        template, root, library = self._prepare(values, existing["id"], existing=existing)
+        version = existing | template | {"asset_revision": uuid4().hex}
+        assets = self.assets(version)
+        if (self.folder(version).name != version["id"] or
+                assets.resolve() != self.directory.resolve() / version["id"] / "revisions" / version["asset_revision"]):
+            raise ValueError("模板目录无效")
+        assets.mkdir(parents=True, exist_ok=False)
+        try:
+            self._write_assets(assets, root, library)
+            # Publish metadata last, so readers always have a matching set of files.
+            metadata = assets / "template.json"
+            write_json(metadata, version)
+            metadata.replace(self.folder(version) / "template.json")
+        except Exception:
+            shutil.rmtree(assets)
+            raise
+        return version
+
+    def _prepare(self, values, template_id, *, existing=None):
         template = {key: str(values.get(key) or "").strip()
                     for key in ("name", "version", "instrument", "mode", "lc_method", "ms_method", "analyzer")}
         if not all(template[key] for key in ("name", "version", "instrument")):
@@ -123,13 +170,19 @@ class TemplateStore:
         if any(not template[k].is_integer() for k in ("product_min", "product_max")):
             raise ValueError("Skyline 的提取 m/z 上下限须为整数")
         if any(t["name"].casefold() == template["name"].casefold() and t["version"] == template["version"]
+               and (existing is None or t["id"] != existing["id"])
                for t in self.list()):
             raise ValueError("模板名称和版本已存在，请使用新版本号")
         source = Path(values["sky"]).resolve(strict=True)
         if source.suffix.casefold() != ".sky":
             raise ValueError("模板必须是 Skyline .sky 文件")
-        template.update(id=template_id or uuid4().hex, source_sky=str(source), has_library=False,
-                        enabled=True, integrate_all=bool(values.get("integrate_all", True)))
+        previous = existing or {}
+        source_sky = str(source)
+        if existing and source == (self.assets(existing) / "settings.sky").resolve():
+            source_sky = previous.get("source_sky") or source_sky
+        template.update(id=template_id, source_sky=source_sky, has_library=False,
+                        enabled=previous.get("enabled", True),
+                        integrate_all=bool(values.get("integrate_all", previous.get("integrate_all", True))))
         root = prepare_settings(source, template)
         library_path = values.get("library") or ""
         if library_path:
@@ -137,17 +190,13 @@ class TemplateStore:
             if any(t["kind"] != "peptide" or not t["products"] for t in library):
                 raise ValueError("已验证离子对表仅支持填写了 Q3 的肽段")
             template["has_library"] = True
-        folder = self.folder(template)
-        folder.mkdir(exist_ok=False)
-        try:
-            write_xml(root, folder / "settings.sky")
-            if library_path:
-                shutil.copyfile(library_path, folder / "verified.csv")
-            write_json(folder / "template.json", template)
-        except Exception:
-            shutil.rmtree(folder)
-            raise
-        return template
+        return template, root, library_path
+
+    @staticmethod
+    def _write_assets(folder, root, library):
+        write_xml(root, folder / "settings.sky")
+        if library:
+            shutil.copyfile(library, folder / "verified.csv")
 
 
 def prepare_settings(source, t):

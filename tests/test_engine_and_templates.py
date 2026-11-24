@@ -125,6 +125,69 @@ class EngineAndTemplatesTests(unittest.TestCase):
             self.assertIn("[ERROR] boom in skyline", log_text)
             self.assertIn("Traceback (most recent call last):", log_text)
 
+    def test_oxt_routes_overlap_and_save_both_results(self):
+        with TemporaryDirectory() as tmp:
+            wb = engine.Workbench(tmp)
+            folder = wb.runs
+            sample = {"path": str(Path(tmp) / "s1.d")}
+            group = {"samples": [sample]}
+            template = {"workflow": "oxt"}
+            algorithms = dict.fromkeys(ia.ALGORITHM_LEVELS, ia.ALGORITHMS[ia.DEFAULT_ALGORITHM])
+            wb.job = {
+                "status": "running", "progress_steps": 0, "projects": [],
+                "quantitation": {"selected_ions": {}}, "integration_algorithms": {},
+                "route_progress": {level: {} for level in algorithms},
+            }
+            both_started = threading.Barrier(2, timeout=3)
+
+            def run_level(folder, executable, level, template, algorithm, quantitation, sources, replicates):
+                both_started.wait()
+                route = "ms1" if level == "ms1" else "ms2_auto"
+                return {"measurements": {"s1": level}, "rows": [{"route": route}], "plan": None,
+                        "selections": {route: {"s1": [level]}}, "project": {"path": f"{level}/automatic.sky"},
+                        "settings_sha256": level}
+
+            with (patch.object(wb, "_group_oxt_level", side_effect=run_level),
+                  patch("engine.oxt.summary_rows", return_value=[{"replicate": "s1"}]) as summarize):
+                traces, rows = wb._group_oxt(folder, Path("SkylineCmd.exe"), group, template, algorithms)
+
+            self.assertEqual(traces, [{"route": "ms1"}, {"route": "ms2_auto"}])
+            self.assertEqual(rows, [{"replicate": "s1"}])
+            summarize.assert_called_once_with([("s1", sample)], template, {"s1": "ms1"}, {"s1": "ms2"}, {},
+                                              traces=traces, qc=None)
+            saved = templates.read_json(folder / "run.json")
+            self.assertEqual(saved["progress_steps"], 2)
+            self.assertTrue(all(route["status"] == "complete" for route in saved["route_progress"].values()))
+            self.assertEqual(saved["quantitation"]["selected_ions"], {"ms1": {"s1": ["ms1"]},
+                                                                   "ms2_auto": {"s1": ["ms2"]}})
+            self.assertEqual([project["path"] for project in saved["projects"]],
+                             ["ms1/automatic.sky", "ms2/automatic.sky"])
+            self.assertEqual(templates.read_json(folder / "template.json")["settings_sha256"],
+                             {level: level for level in algorithms})
+
+    def test_oxt_route_failure_stops_peer(self):
+        with TemporaryDirectory() as tmp:
+            wb = engine.Workbench(tmp)
+            algorithms = dict.fromkeys(ia.ALGORITHM_LEVELS, ia.ALGORITHMS[ia.DEFAULT_ALGORITHM])
+            wb.job = {"status": "running", "quantitation": {"selected_ions": {}},
+                      "route_progress": {level: {} for level in algorithms}}
+            both_started = threading.Barrier(2, timeout=3)
+
+            def run_level(folder, executable, level, *args):
+                both_started.wait()
+                if level == "ms2":
+                    raise ValueError("MS2 failed")
+                self.assertTrue(wb.cancelled.wait(timeout=3))
+                raise InterruptedError()
+
+            with patch.object(wb, "_group_oxt_level", side_effect=run_level):
+                with self.assertRaisesRegex(ValueError, "MS2 failed"):
+                    wb._group_oxt(wb.runs, Path("SkylineCmd.exe"), {"samples": []}, {}, algorithms)
+
+            saved = templates.read_json(wb.runs / "run.json")
+            self.assertEqual(saved["route_progress"]["ms1"]["status"], "cancelled")
+            self.assertEqual(saved["route_progress"]["ms2"]["status"], "failed")
+
     def test_start_does_not_hold_lock_during_preview(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

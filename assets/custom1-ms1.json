@@ -30,6 +30,14 @@
     "preferred_max_edge_fraction": 0.20,
     "edge_penalty_weight": 3.0
   },
+  "independent_ms1": {
+    "light_search_radius_s": 5.0,
+    "edge_margin_s": [3.1, 5.0, 7.6],
+    "preferred_max_edge_fraction": 0.12,
+    "adjacent_rise_fraction": 0.20,
+    "edge_penalty_weight": 3.0,
+    "minimum_scans": 7
+  },
   "review": {
     "time_grid_tolerance_s": 0.001,
     "companion_apex_tolerance_cycles": 1.1,

@@ -4,14 +4,27 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+from xml.etree import ElementTree as ET
 
 import integration_updates as iu
+from integration_preview import _shaded_trace
 import oxt
+from ratio_review import read_review
 from templates import CSF_OXT, write_json
 from tests.test_oxt import _build_oxt_sky_with_peaks
 
 
 class IntegrationUpdatesTests(unittest.TestCase):
+    def test_peak_shading_clips_background_at_each_sample_and_checks_saved_areas(self):
+        times = [22 + point / 60 for point in range(4)]
+        xic = (times, [6, 2, 10, 4])
+        peak = {"start": times[0], "end": times[-1], "area": 7, "background": 10}
+        trace = _shaded_trace(peak, xic, 21.99, 22.06)
+        self.assertEqual(trace["background_curve"], [4, 2, 4, 4])
+        self.assertIsNone(_shaded_trace(peak | {"area": 11, "background": 6}, xic, 21.99, 22.06))
+        no_subtraction = _shaded_trace(peak | {"area": 17, "background": 0}, xic, 21.99, 22.06)
+        self.assertEqual(no_subtraction["background_curve"], [0, 0, 0, 0])
+
     def test_skyline_report_strips_legacy_deepmrm_columns(self):
         raw = (
             "sample,replicate,ms1_ratio,ms2_auto_ratio,ms2_deepmrm_ratio,deepmrm_flag,y3_ratio,qc\n"
@@ -39,6 +52,12 @@ class IntegrationUpdatesTests(unittest.TestCase):
             _build_oxt_sky_with_peaks(
                 edited_ms1, light_m=200.0, heavy_m=200.0, light_m1=100.0, heavy_m1=100.0, start="22.3", end="22.9"
             )
+            for path, light_background in ((source_ms1, "4.5"), (edited_ms1, "12.75")):
+                doc = ET.parse(path)
+                for precursor in doc.findall(".//peptide/precursor[@charge='1']"):
+                    peak = precursor.find("transition/transition_results/transition_peak")
+                    peak.set("background", "0" if precursor.get("isotope_label") == "heavy" else light_background)
+                doc.write(path, encoding="utf-8", xml_declaration=True)
 
             run_data = {
                 "id": folder.name,
@@ -81,7 +100,13 @@ class IntegrationUpdatesTests(unittest.TestCase):
             }]
             iu._write_report(folder / "quantification.csv", quant_rows, list(quant_rows[0]))
             _, initial_traces = oxt.read_integrations(source_ms1, replicates, "ms1")
+            for trace in initial_traces:
+                del trace["background"]
             iu._write_report(folder / "fragments.csv", initial_traces, list(initial_traces[0]))
+            initial_ion, companion = read_review(folder)["samples"][0]["routes"][0]["ions"]
+            self.assertEqual(initial_ion["light"]["background"], 4.5)
+            self.assertEqual(initial_ion["heavy"]["background"], 0)
+            self.assertIsNone(companion["heavy"]["background"])
 
             group = {"members": replicates, "selected": {"s1": ("M", "M+1")}}
             with patch("integration_updates.verify_replicates"):
@@ -95,6 +120,9 @@ class IntegrationUpdatesTests(unittest.TestCase):
             self.assertAlmostEqual(float(comp_row["ratio_change"]), 0.5)
             rev_dir, _ = iu.latest(folder)
             self.assertTrue((rev_dir / iu.RATIO_PLOT).is_file())
+            review = read_review(folder, res["update"]["revision"])
+            self.assertEqual(review["samples"][0]["routes"][0]["ions"][0]["light"]["background"], 12.75)
+            self.assertEqual(read_review(folder)["samples"][0]["routes"][0]["ions"][0]["light"]["background"], 4.5)
 
 
 if __name__ == "__main__":

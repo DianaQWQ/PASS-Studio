@@ -1,6 +1,7 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {version} from '../package.json';
+import RatioReview from './RatioReview';
 import './style.css';
 
 const labels = {
@@ -14,7 +15,7 @@ const labels = {
   precursor_mz: 'Q1 m/z', expected_rt: '预期 RT (min)', inverse_k0: '1/K0', template: '模板',
   template_version: '模板版本', ms2_area: 'MS2 峰面积和', detected_fragments: '检出数',
   total_fragments: '碎片数', qc: '质控', fragment: '碎片', product_mz: 'Q3 m/z',
-  product_charge: 'Q3 电荷', source: '离子对来源', area: '峰面积', observed_rt: '峰顶 RT (min)',
+  product_charge: 'Q3 电荷', source: '离子对来源', area: '峰面积', background: '背景面积', observed_rt: '峰顶 RT (min)',
   start_rt: '起始 RT (min)', end_rt: '结束 RT (min)', mass_error_ppm: '质量误差 (ppm)', truncated: '截断',
   path: '原始 .d', status: '文件检查', ionStatus: '离子对', scan_range: '采集 m/z',
   label: '轻/重标', route: '计算来源', quantitative: '定量离子', boundary_source: '积分来源',
@@ -43,7 +44,7 @@ const numberKeys = new Set(['scan_min', 'scan_max', 'product_min', 'product_max'
   'q1_tolerance', 'resolution', 'rt_width', 'im_width']);
 const numericColumns = new Set(['charge', 'mz', 'calculated_mz', 'rt', 'im', 'precursor_mz',
   'ms2_area', 'detected_fragments', 'total_fragments', 'product_mz', 'product_charge',
-  'area', 'observed_rt', 'expected_rt', 'inverse_k0', 'start_rt', 'end_rt', 'rt_start', 'rt_end', 'mass_error_ppm']);
+  'area', 'background', 'observed_rt', 'expected_rt', 'inverse_k0', 'start_rt', 'end_rt', 'rt_start', 'rt_end', 'mass_error_ppm']);
 const resultColumns = {
   quant: ['sample', 'sequence', 'charge', 'precursor_mz', 'ms2_area', 'detected_fragments', 'total_fragments', 'qc'],
   fragments: ['sample', 'sequence', 'charge', 'precursor_mz', 'fragment', 'product_charge', 'product_mz',
@@ -78,8 +79,7 @@ const emptyQcForm = {
   min_idotp: '', min_rdotp: '', min_fragments: '', rt_tolerance_min: '', max_ppm: '', min_points: '',
 };
 const defaultImForm = {mode: 'fixed_width', width: '0.1', resolving_power: '50', width_zero: '0.05', width_max: '0.25'};
-const defaultRtFilterForm = {mode: 'template', half_width: '2.5'};
-const defaultIonRanks = {ms1_top: 2, ms2_top: 2, ms1_fixed: false};
+const defaultIonRanks = {ms1_top: 2, ms2_top: 2};
 
 function isPositiveNumber(value) {
   return value !== '' && value != null && Number.isFinite(Number(value)) && Number(value) > 0;
@@ -189,11 +189,103 @@ function buildQcPayload(form, isOxt) {
     min_points: optInt(form.min_points),
   };
 }
+const AUTO_INTEGRATION = {ms1: 'skyline', ms2: 'skyline'};
+
+function quantitationForm(template, settings = template?.quantitation_defaults || {}) {
+  const isOxt = template?.workflow === 'oxt';
+  const defaults = templateDefaults(template);
+  const rawMs1 = settings.ms1_extraction;
+  const ms1Ext = !isOxt ? {mode: 'centroided', res: ''}
+    : rawMs1 === 'tof30000' ? {mode: 'tof', res: '30000'}
+    : rawMs1?.mode && rawMs1.mode !== 'template' ? {mode: rawMs1.mode, res: String(rawMs1.res ?? '')}
+    : {mode: defaults.ms1.mass_analyzer, res: String(defaults.ms1.res)};
+  const rawMs2 = settings.ms2_extraction;
+  const ms2Ext = !template ? {mode: 'centroided', res: ''}
+    : rawMs2?.mode && rawMs2.mode !== 'template' ? {mode: rawMs2.mode, res: String(rawMs2.res ?? '')}
+    : settings.ms2_ppm != null ? {mode: 'centroided', res: String(settings.ms2_ppm)}
+    : {mode: defaults.ms2.mass_analyzer, res: String(defaults.ms2.res)};
+  const rawIm = settings.ion_mobility;
+  const imFilter = {...defaultImForm, width: String(template?.im_width ?? 0.1),
+    mode: (rawIm?.mode && rawIm.mode !== 'template' ? rawIm.mode : defaults?.im?.mode) || 'fixed_width'};
+  for (const key of ['width', 'resolving_power', 'width_zero', 'width_max']) {
+    if (rawIm?.[key] != null) imFilter[key] = String(rawIm[key]);
+  }
+  const qcForm = qcDefaults(template);
+  for (const key of Object.keys(qcForm)) {
+    if (settings.qc && Object.hasOwn(settings.qc, key)) {
+      qcForm[key] = settings.qc[key] == null ? '' : String(settings.qc[key]);
+    }
+  }
+  const savedRanks = settings.ion_ranks || {};
+  const ionRanks = isOxt ? {
+    ms1_fixed: Boolean(savedRanks.ms1_fixed),
+    ms1_top: savedRanks.ms1_fixed ? 0 : Number(savedRanks.ms1_top ?? defaultIonRanks.ms1_top),
+    ms2_top: Number(savedRanks.ms2_top ?? defaultIonRanks.ms2_top),
+  } : {};
+  return {
+    algorithmIds: settings.algorithms || AUTO_INTEGRATION, ms1Ext, ms2Ext, imFilter, ionRanks, qcForm,
+    integrateAll: settings.integrate_all ?? defaults?.integrate_all ?? true,
+    rtFilter: {
+      mode: settings.rt_filter?.mode || 'template',
+      half_width: String(settings.rt_filter?.half_width ?? (template?.rt_width != null ? template.rt_width / 2 : 2.5)),
+    },
+  };
+}
+
+function quantitationErrors(template, form) {
+  if (!template) return {};
+  const {ms1Ext, ms2Ext, imFilter, qcForm, rtFilter} = form;
+  const validDotp = value => value === '' || (isPositiveNumber(value) && Number(value) <= 1);
+  return {
+    ms1: template.workflow === 'oxt' && ms1Ext.mode !== 'template' && !isPositiveNumber(ms1Ext.res),
+    ms2: ms2Ext.mode !== 'template' && !isPositiveNumber(ms2Ext.res),
+    im: (imFilter.mode === 'fixed_width' && !isPositiveNumber(imFilter.width)) ||
+      (imFilter.mode === 'resolving_power' && !isPositiveNumber(imFilter.resolving_power)) ||
+      (imFilter.mode === 'linear_range' && (!isNonNegativeNumber(imFilter.width_zero) || !isPositiveNumber(imFilter.width_max))),
+    rt: rtFilter.mode === 'scheduling_windows' && !isPositiveNumber(rtFilter.half_width),
+    min_idotp: template.workflow === 'oxt' && !validDotp(qcForm.min_idotp),
+    min_rdotp: template.workflow === 'oxt' && !validDotp(qcForm.min_rdotp),
+    min_fragments: qcForm.min_fragments !== '' && !isIntegerValue(qcForm.min_fragments),
+    rt_tolerance_min: qcForm.rt_tolerance_min !== '' && !isPositiveNumber(qcForm.rt_tolerance_min),
+    max_ppm: qcForm.max_ppm !== '' && !isPositiveNumber(qcForm.max_ppm),
+    min_points: qcForm.min_points !== '' && !isIntegerValue(qcForm.min_points, 1),
+  };
+}
+
+function quantitationPayload(template, form) {
+  const isOxt = template.workflow === 'oxt';
+  const ms2Spec = buildExtractionPayload(form.ms2Ext);
+  return {
+    format: 'PrmWorkbench.quantitation.v1', template_id: template.id,
+    algorithms: isOxt ? form.algorithmIds : AUTO_INTEGRATION,
+    ion_ranks: isOxt ? form.ionRanks : {},
+    ms1_extraction: isOxt ? buildExtractionPayload(form.ms1Ext) : {mode: 'template'},
+    ms2_extraction: ms2Spec,
+    ion_mobility: buildImPayload(form.imFilter),
+    integrate_all: form.integrateAll,
+    rt_filter: buildRtFilterPayload(form.rtFilter),
+    qc: buildQcPayload(form.qcForm, isOxt),
+    ms2_ppm: ms2Spec.mode === 'centroided' ? ms2Spec.res : null,
+  };
+}
+
+function IntegrationMethods({run}) {
+  const methods = run?.integration_algorithms;
+  if (!methods) {
+    const previous = run?.integration_algorithm;
+    return previous ? <div><dt>积分算法</dt><dd>{previous.name}</dd></div> : null;
+  }
+  const levels = run.workflow === 'oxt' ? ['ms1', 'ms2'] : ['ms2'];
+  return levels.map(level => <div key={level}>
+    <dt>{level.toUpperCase()} 积分算法</dt><dd>{methods[level].name}</dd>
+  </div>);
+}
+
 function qcSummaryText(qc, {isOxt, algorithmId} = {}) {
   if (!qc) return '默认规则';
   const items = [];
   if (isOxt && qc.min_idotp != null) {
-    items.push(`MS1 idotp ≥ ${qc.min_idotp}${algorithmId === 'custom1' ? '（仅自动/手调）' : ''}`);
+    items.push(`MS1 idotp ≥ ${qc.min_idotp}${algorithmId && algorithmId !== 'skyline' ? '（仅自动/手调）' : ''}`);
   }
   if (isOxt && qc.min_rdotp != null) items.push(`rdotp ≥ ${qc.min_rdotp}`);
   if (qc.min_fragments != null && qc.min_fragments > 0) items.push(`MS2 碎片 ≥ ${qc.min_fragments}`);
@@ -353,6 +445,147 @@ function RtFilterControl({spec, template, hasSchedule, disabled, invalid, onChan
   </div>;
 }
 
+function QuantitationFields({template: manualTemplate, form, change, integrationAlgorithms, ionRankLimits,
+  disabled: controlsDisabled, hasSchedule = false}) {
+  const {algorithmIds, ms1Ext, ms2Ext, ionRanks, imFilter, integrateAll, rtFilter, qcForm} = form;
+  const oxtOptions = manualTemplate?.workflow === 'oxt';
+  const tplDefaults = templateDefaults(manualTemplate);
+  const activeAlgorithmIds = oxtOptions ? algorithmIds : AUTO_INTEGRATION;
+  const errors = quantitationErrors(manualTemplate, form);
+  const field = (key, value) => change(current => ({...current, [key]: value}));
+  return <>
+    <div className="task-option-grid">
+      {(oxtOptions ? ['ms1', 'ms2'] : ['ms2']).map(level => <label key={level}>
+        <span>{level.toUpperCase()} 积分边界算法</span>
+        <select value={activeAlgorithmIds[level]} disabled={controlsDisabled || !manualTemplate}
+          onChange={e => field('algorithmIds', {...algorithmIds, [level]: e.target.value})}>
+          {integrationAlgorithms.filter(item => !item.level || (oxtOptions && item.level === level))
+            .map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+        </select>
+      </label>)}
+      <ExtractionControl label="MS1 色谱提取" spec={ms1Ext}
+        templateSpec={oxtOptions ? tplDefaults?.ms1 : null}
+        unsupportedLabel={manualTemplate ? '不适用（仅 MS2 模板）' : '请先选择模板'}
+        disabled={controlsDisabled || !oxtOptions} invalid={errors.ms1}
+        onChange={value => field('ms1Ext', value)} />
+      <ExtractionControl label="MS2 色谱提取" spec={ms2Ext}
+        templateSpec={tplDefaults?.ms2}
+        disabled={controlsDisabled || !manualTemplate} invalid={errors.ms2}
+        onChange={value => field('ms2Ext', value)} />
+      <label title="Skyline Integrate All：强制所有定量与定性离子对按同一峰边界积分，避免低丰度碎片跳过积分">
+        <span>全离子对共同积分</span>
+        <select value={manualTemplate ? String(integrateAll) : ''}
+          disabled={controlsDisabled || !manualTemplate}
+          onChange={e => field('integrateAll', e.target.value === 'true')}>
+          {!manualTemplate && <option value="">请先选择模板</option>}
+          <option value="true">开启（推荐）</option>
+          <option value="false">关闭</option>
+        </select>
+      </label>
+      <RtFilterControl spec={rtFilter} template={manualTemplate}
+        hasSchedule={hasSchedule}
+        disabled={controlsDisabled || !manualTemplate} invalid={errors.rt}
+        onChange={value => field('rtFilter', value)} />
+      <IonMobilityControl spec={imFilter} templateIm={tplDefaults?.im}
+        disabled={controlsDisabled || !manualTemplate} invalid={errors.im}
+        onChange={value => field('imFilter', value)} />
+      {ionLevels.map(([level, type]) => {
+        const key = `${level}_top`;
+        const selectedValue = !oxtOptions ? ''
+          : level === 'ms1' && ionRanks.ms1_fixed ? 'M'
+          : ionRanks[key];
+        return <label key={key}><span>{level.toUpperCase()} 定量{type}</span>
+          <select value={selectedValue}
+            disabled={controlsDisabled || !oxtOptions}
+            onChange={e => {
+                const raw = e.target.value;
+                const next = {...ionRanks, [key]: raw === 'M' ? 0 : Number(raw)};
+                if (level === 'ms1') next.ms1_fixed = raw === 'M';
+                field('ionRanks', next);
+              }}>
+            {!oxtOptions && <option value="">{level === 'ms1' ? '不适用' : '按靶标和采集方法选取'}</option>}
+            {level === 'ms1' && <option value="M">固定 M</option>}
+            {oxtOptions && <option value={0}>{level === 'ms1' ? '固定 M、M+1' : '固定 y3⁺、b6⁺'}</option>}
+            {Array.from({length: ionRankLimits[key] || 0}, (_, i) => i + 1).map(count =>
+              <option key={count} value={count}>重标面积前 {count} 对</option>)}
+          </select>
+        </label>;
+      })}
+    </div>
+    <fieldset className="task-qc-fieldset">
+      <legend>质控阈值</legend>
+      <div className="task-qc-grid">
+        <label><span>MS1 最低 idotp{oxtOptions && activeAlgorithmIds.ms1 !== 'skyline' ? '（仅自动/手调）' : ''}</span>
+          <input type="number" step="any" min="0" max="1"
+            value={oxtOptions ? qcForm.min_idotp : ''}
+            placeholder={oxtOptions ? '不限' : '不适用'}
+            disabled={controlsDisabled || !oxtOptions}
+            aria-invalid={errors.min_idotp}
+            onChange={e => field('qcForm', {...qcForm, min_idotp: e.target.value})} />
+        </label>
+        <label><span>最低 rdotp</span>
+          <input type="number" step="any" min="0" max="1"
+            value={oxtOptions ? qcForm.min_rdotp : ''}
+            placeholder={oxtOptions ? '不限' : '不适用'}
+            disabled={controlsDisabled || !oxtOptions}
+            aria-invalid={errors.min_rdotp}
+            onChange={e => field('qcForm', {...qcForm, min_rdotp: e.target.value})} />
+        </label>
+        <label><span>最少 MS2 碎片数</span>
+          <input type="number" step="1" min="0"
+            value={manualTemplate ? qcForm.min_fragments : ''}
+            placeholder={manualTemplate ? '不限' : '请先选择模板'}
+            disabled={controlsDisabled || !manualTemplate}
+            aria-invalid={errors.min_fragments}
+            onChange={e => field('qcForm', {...qcForm, min_fragments: e.target.value})} />
+        </label>
+        <label><span>RT 允许偏差 (±min)</span>
+          <input type="number" step="any" min="0"
+            value={manualTemplate ? qcForm.rt_tolerance_min : ''}
+            placeholder={manualTemplate ? '按 RT 窗' : '请先选择模板'}
+            disabled={controlsDisabled || !manualTemplate}
+            aria-invalid={errors.rt_tolerance_min}
+            onChange={e => field('qcForm', {...qcForm, rt_tolerance_min: e.target.value})} />
+        </label>
+        <label><span>最大质量误差 (ppm)</span>
+          <input type="number" step="any" min="0"
+            value={manualTemplate ? qcForm.max_ppm : ''}
+            placeholder={manualTemplate ? '不限' : '请先选择模板'}
+            disabled={controlsDisabled || !manualTemplate}
+            aria-invalid={errors.max_ppm}
+            onChange={e => field('qcForm', {...qcForm, max_ppm: e.target.value})} />
+        </label>
+        <label><span>最少采样点数</span>
+          <input type="number" step="1" min="1"
+            value={manualTemplate ? qcForm.min_points : ''}
+            placeholder={manualTemplate ? '不限' : '请先选择模板'}
+            disabled={controlsDisabled || !manualTemplate}
+            aria-invalid={errors.min_points}
+            onChange={e => field('qcForm', {...qcForm, min_points: e.target.value})} />
+        </label>
+      </div>
+    </fieldset>
+  </>;
+}
+
+function OxtTemplateParameters({template, algorithms}) {
+  const {algorithmIds, ms1Ext, ms2Ext, ionRanks, imFilter, integrateAll, rtFilter} = quantitationForm(template);
+  const algorithmName = level => algorithms.find(item => item.id === algorithmIds[level])?.name || 'Skyline 自动积分';
+  return <>
+    <div><dt>MS1 色谱提取</dt><dd>{extractionSpecLabel(ms1Ext)}</dd></div>
+    <div><dt>MS2 色谱提取</dt><dd>{extractionSpecLabel(ms2Ext)}</dd></div>
+    <div><dt>MS1 积分边界</dt><dd>{algorithmName('ms1')}</dd></div>
+    <div><dt>MS2 积分边界</dt><dd>{algorithmName('ms2')}</dd></div>
+    <div><dt>离子淌度过滤</dt><dd>{imFilterLabel(imFilter)}</dd></div>
+    <div><dt>模板淌度中心 (1/K0)</dt><dd>{Object.entries(template.im_centers || {})
+      .map(([charge, center]) => `${charge}+ ${center}`).join(' / ') || '—'}</dd></div>
+    <div><dt>提取 RT 范围</dt><dd>{rtFilterLabel(rtFilter, {template})}</dd></div>
+    <div><dt>共同积分</dt><dd>{integrateAllLabel(integrateAll)}</dd></div>
+    <div><dt>MS1 定量</dt><dd>{ionSelectionLabel('ms1', ionRanks)}</dd></div>
+    <div><dt>MS2 定量</dt><dd>{ionSelectionLabel('ms2', ionRanks)}</dd></div>
+  </>;
+}
+
 function MethodExtraction({template, ms2Ext, imFilter, integrateAll, rtFilter, qcPayload, scheduledWidths}) {
   const defaults = templateDefaults(template);
   const effectiveMs2 = extractionSpecLabel(ms2Ext, defaults.ms2);
@@ -368,11 +601,13 @@ function MethodExtraction({template, ms2Ext, imFilter, integrateAll, rtFilter, q
   </dl>;
 }
 
-function OxtRunSettings({settings, template, targets, algorithmId, ms1Ext, ms2Ext, imFilter, integrateAll, rtFilter, qcPayload, ionRanks, rtError}) {
+function OxtRunSettings({settings, template, targets, algorithms, ms1Ext, ms2Ext, imFilter, integrateAll, rtFilter, qcPayload, ionRanks, rtError}) {
   const {extraction, skyline_rt_window: skylineWindow, custom_apex_window: apexWindow,
-    custom_window: windowRules, custom_review: review} = settings;
+    custom_ms1_window: ms1Rules, custom_window: windowRules, custom_review: review} = settings;
   const defaults = templateDefaults(template);
-  const custom = algorithmId === 'custom1';
+  const customMs1 = algorithms.ms1 !== 'skyline';
+  const customMs2 = algorithms.ms2 !== 'skyline';
+  const custom = customMs1 || customMs2;
   const onePlus = targets.filter(target => target.charge === 1);
   const light = onePlus.find(target => target.label === 'light');
   const heavy = onePlus.find(target => target.label === 'heavy');
@@ -410,23 +645,25 @@ function OxtRunSettings({settings, template, targets, algorithmId, ms1Ext, ms2Ex
         <div><dt>定量离子</dt><dd>{ionLevels.map(([level]) =>
           `${level.toUpperCase()} ${ionRanks[`${level}_top`] ? '' : '固定 '}${ionSelectionLabel(level, ionRanks)}`).join('\n')}</dd></div>
       </dl>
-      {usesRanking ? <p className="task-note muted">{custom
-        ? '每针先由自定义积分1 确定主峰边界，再按主峰内重标净面积排名并锁定离子，轻标使用同一组对应离子。'
-        : '每针在 Skyline 积分边界内按重标净面积排名并锁定离子，轻标使用同一组对应离子。'}</p> : null}
+      {usesRanking && <p className="task-note muted">每针按该路线的重标净面积排名，轻标使用对应离子。</p>}
       <section className="task-settings-details" aria-label="面积、比值与复核规则">
         <dl className="properties">
           <div><dt>共同积分</dt><dd>{integrateAllLabel(integrateAll)}</dd></div>
           <div><dt>离子淌度过滤</dt><dd>{`${imLabel}\n中心值：${imCenters}`}</dd></div>
-          <div><dt>质控阈值</dt><dd>{qcSummaryText(qcPayload, {isOxt: true, algorithmId})}</dd></div>
+          <div><dt>质控阈值</dt><dd>{qcSummaryText(qcPayload, {isOxt: true, algorithmId: algorithms.ms1})}</dd></div>
           <div><dt>面积与 L/H</dt><dd>使用 Skyline 扣背景后的净面积。L/H = 轻标面积和 ÷ 重标面积和。</dd></div>
           <div><dt>缺峰</dt><dd>{ionRanks.ms1_top && ionRanks.ms2_top
             ? '缺峰会列入质控。按重标面积排名定量时，配对数不足或任一入选面积缺失、非正，L/H 留空。'
             : `缺峰会列入质控。固定离子按可用面积求和，两侧面积和均为正时给出比值。${usesRanking ? ' 按排名定量时，配对数不足或任一入选面积缺失、非正，L/H 留空。' : ''}`}</dd></div>
-          <div><dt>自定义候选边界</dt><dd>轻、重标共用边界，至少 {windowRules.minimum_scans} 个采样点。
+          {customMs1 && ms1Rules && <div><dt>MS1 候选边界</dt><dd>在重标峰顶前后 {ms1Rules.light_search_radius_s} s 寻找轻标峰。
+            轻、重标分别找峰脚，各至少 {ms1Rules.minimum_scans} 个采样点。</dd></div>}
+          {customMs2 && <div><dt>MS2 候选边界</dt><dd>轻、重标共用边界，至少 {windowRules.minimum_scans} 个采样点。
               窗宽为重标半高峰宽的 {windowRules.total_width_fwhm.join('–')} 倍，
-              MS2 计算时半高峰宽下限为 {windowRules.minimum_window_fwhm_s} s。</dd></div>
-          <div><dt>自定义复核</dt><dd>边界净信号超过峰高的 {windowRules.preferred_max_edge_fraction * 100}%，
-              或任一端点前后移动 {review.boundary_perturbation_scans} 个采样点后 L/H 最大相对变化超过 {review.maximum_neighbor_ratio_change * 100}%。</dd></div>
+              半高峰宽下限为 {windowRules.minimum_window_fwhm_s} s。</dd></div>}
+          {custom && <div><dt>自定义复核</dt><dd>边界净信号超过峰高阈值
+              （{[customMs1 && ms1Rules && `MS1 ${ms1Rules.preferred_max_edge_fraction * 100}%`,
+                customMs2 && `MS2 ${windowRules.preferred_max_edge_fraction * 100}%`].filter(Boolean).join('，')}），
+              或边界移动 {review.boundary_perturbation_scans} 个采样点后 L/H 最大相对变化超过 {review.maximum_neighbor_ratio_change * 100}%。</dd></div>}
         </dl>
       </section>
     </div>
@@ -437,7 +674,14 @@ const PLOT_PAD = 16;
 const PLOT_MIN_SCALE = 0.5;
 const PLOT_MAX_SCALE = 6;
 
-function RatioPlot({id, status, updated}) {
+let reviewSync = Promise.resolve();
+function syncRatioReview(id, revision, open = false) {
+  const request = reviewSync.then(() => call('sync_ratio_review', id, revision, open));
+  reviewSync = request.catch(() => {});
+  return request;
+}
+
+function RatioPlot({id, status, updated, revision, action}) {
   const [source, setSource] = useState('');
   const [error, setError] = useState('');
   const [imgSize, setImgSize] = useState({w: 0, h: 0});
@@ -458,10 +702,15 @@ function RatioPlot({id, status, updated}) {
     setError('');
     setImgSize({w: 0, h: 0});
     setView({scale: 1, x: 0, y: 0});
-    call('ratio_plot', id, updated).then(data => { if (active) setSource(data); })
+    call('ratio_plot', id, updated, revision).then(data => {
+      if (active) {
+        setSource(data);
+        syncRatioReview(id, revision).catch(() => {});
+      }
+    })
       .catch(e => { if (active) setError(e.message || String(e)); });
     return () => { active = false; };
-  }, [id, status, updated]);
+  }, [id, status, updated, revision]);
 
   useEffect(() => {
     const node = viewportRef.current;
@@ -659,6 +908,7 @@ function RatioPlot({id, status, updated}) {
   const renderedHeight = ready ? imgSize.h * fitScale * view.scale : undefined;
   return <div className="result-plot-viewer">
     <div className="command-bar plot-toolbar" role="toolbar" aria-label="比值图视图控制">
+      <button type="button" onClick={() => action(() => syncRatioReview(id, revision, true))}>复核数据…</button>
       <button type="button" disabled={!ready || view.scale <= PLOT_MIN_SCALE + 0.01}
         aria-label="缩小" onClick={() => zoomAt(view.scale / 1.25, viewSize.w / 2, viewSize.h / 2)}>−</button>
       <span className="plot-zoom-value" aria-live="polite">{Math.round(view.scale * 100)}%</span>
@@ -807,19 +1057,22 @@ function DeleteDialog({title, description, item, confirmLabel, cancel, confirm})
   </dialog>;
 }
 
-function RunPanel({job, cancel, results}) {
+function RunPanel({job, analysisPercent, cancel, results}) {
   const importedLabel = job ? `${job.completed} / ${job.total} 针` : '—';
   return <Pane title="当前运行">
     <div className="pane-body">
       <dl className="properties">
         <div><dt>状态</dt><dd className={job?.status === 'failed' ? 'error' : ''}>{job ? statuses[job.status] : '空闲'}</dd></div>
-        <div><dt>已导入</dt><dd>{importedLabel}</dd></div>
+        <div><dt>{job?.route_progress ? '已完成' : '已导入'}</dt><dd>{importedLabel}</dd></div>
         {job && <div><dt>阶段</dt><dd>{job.stage}</dd></div>}
-        {job?.integration_algorithm && <div><dt>积分算法</dt><dd>{job.integration_algorithm.name}</dd></div>}
+        {Object.entries(job?.route_progress || {}).map(([level, route]) => <div key={level}>
+          <dt>{level.toUpperCase()}</dt><dd className={route.status === 'failed' ? 'error' : ''}>{route.stage}</dd>
+        </div>)}
+        <IntegrationMethods run={job} />
         {job?.output_folder && <div><dt>结果目录</dt><dd>{job.output_folder}</dd></div>}
       </dl>
       {job && <>
-        <progress max={job.total || 1} value={job.completed} aria-label="已导入针数" />
+        <progress max={100} value={analysisPercent} aria-label="当前运行进度" />
         {job.error && <p role="alert" className="error">{job.error}</p>}
         <div className="inline-actions">
           {job.status === 'running' ? <button onClick={cancel}>取消运行</button>
@@ -857,18 +1110,9 @@ function App() {
   const [outputDirectory, setOutputDirectory] = useState('');
   const [defaultOutput, setDefaultOutput] = useState('');
   const [integrationAlgorithms, setIntegrationAlgorithms] = useState([]);
-  const [algorithmId, setAlgorithmId] = useState('skyline');
   const [ionRankLimits, setIonRankLimits] = useState({});
-  const [ionRanks, setIonRanks] = useState({...defaultIonRanks});
-  const [ms1Ext, setMs1Ext] = useState({mode: 'centroided', res: ''});
-  const [ms2Ext, setMs2Ext] = useState({mode: 'centroided', res: ''});
-  const [imFilter, setImFilter] = useState({...defaultImForm});
-  const [integrateAll, setIntegrateAll] = useState(true);
-  const [rtFilter, setRtFilter] = useState({...defaultRtFilterForm});
-  const [qcForm, setQcForm] = useState({...emptyQcForm});
-  const [manualTemplateId, setManualTemplateId] = useState('');
+  const [taskPreset, setTaskPreset] = useState(() => ({templateId: '', file: '', form: quantitationForm()}));
   const [preview, setPreview] = useState(emptyPreview);
-  const [presetFile, setPresetFile] = useState('');
   const [job, setJob] = useState(null);
   const [logs, setLogs] = useState('');
   const [historyLog, setHistoryLog] = useState('');
@@ -879,6 +1123,8 @@ function App() {
   const [templates, setTemplates] = useState([]);
   const [defaults, setDefaults] = useState({});
   const [form, setForm] = useState({});
+  const [editingTemplateId, setEditingTemplateId] = useState('');
+  const [templateForm, setTemplateForm] = useState(null);
   const [history, setHistory] = useState([]);
   const [selected, setSelected] = useState('');
   const [deleteTarget, setDeleteTarget] = useState(null);
@@ -913,34 +1159,31 @@ function App() {
   const targetPath = target.trim().replace(/^"(.*)"$/, '$1');
   const rtPath = rtSchedule.trim().replace(/^"(.*)"$/, '$1');
   const invalid = preview.samples.some(sample => sample.missing.length || sample.error);
+  const {templateId: manualTemplateId, file: presetFile, form: taskForm} = taskPreset;
+  const {algorithmIds, ionRanks, ms1Ext, ms2Ext, imFilter, integrateAll, rtFilter, qcForm} = taskForm;
   const manualTemplate = templates.find(template => template.id === manualTemplateId && template.enabled !== false);
-  const tplDefaults = templateDefaults(manualTemplate);
+  const editingTemplate = templates.find(template => template.id === editingTemplateId);
+  const editingOxt = editingTemplate?.workflow === 'oxt';
+  const invalidTemplate = editingOxt && Object.values(quantitationErrors(editingTemplate, templateForm)).some(Boolean);
   const oxtOptions = manualTemplate?.workflow === 'oxt';
-  const activeAlgorithmId = oxtOptions ? algorithmId : 'skyline';
-  const invalidMs1 = oxtOptions && ms1Ext.mode !== 'template' && !isPositiveNumber(ms1Ext.res);
-  const invalidMs2 = !!manualTemplate && ms2Ext.mode !== 'template' && !isPositiveNumber(ms2Ext.res);
-  const invalidIm = !!manualTemplate && (
-    (imFilter.mode === 'fixed_width' && !isPositiveNumber(imFilter.width)) ||
-    (imFilter.mode === 'resolving_power' && !isPositiveNumber(imFilter.resolving_power)) ||
-    (imFilter.mode === 'linear_range' && (!isNonNegativeNumber(imFilter.width_zero) || !isPositiveNumber(imFilter.width_max)))
-  );
-  const invalidRtFilter = !!manualTemplate && rtFilter.mode === 'scheduling_windows' && !isPositiveNumber(rtFilter.half_width);
-  const invalidQc = !!manualTemplate && (
-    (oxtOptions && qcForm.min_idotp !== '' && (!isPositiveNumber(qcForm.min_idotp) || Number(qcForm.min_idotp) > 1)) ||
-    (oxtOptions && qcForm.min_rdotp !== '' && (!isPositiveNumber(qcForm.min_rdotp) || Number(qcForm.min_rdotp) > 1)) ||
-    (qcForm.min_fragments !== '' && !isIntegerValue(qcForm.min_fragments, 0)) ||
-    (qcForm.rt_tolerance_min !== '' && !isPositiveNumber(qcForm.rt_tolerance_min)) ||
-    (qcForm.max_ppm !== '' && !isPositiveNumber(qcForm.max_ppm)) ||
-    (qcForm.min_points !== '' && !isIntegerValue(qcForm.min_points, 1))
-  );
-  const invalidSettings = invalidMs1 || invalidMs2 || invalidIm || invalidRtFilter || invalidQc;
+  const activeAlgorithmIds = oxtOptions ? algorithmIds : AUTO_INTEGRATION;
+  const invalidSettings = Object.values(quantitationErrors(manualTemplate, taskForm)).some(Boolean);
   const qcPayload = manualTemplate ? buildQcPayload(qcForm, oxtOptions) : null;
   const controlsDisabled = !ready || running || starting;
   const resultAlgorithm = current?.integration_algorithm;
   const resultQuantitation = current?.quantitation || resultAlgorithm;
-  const customResult = !!resultAlgorithm && resultAlgorithm.id !== 'skyline';
-  const routeLabels = customResult ? {ms1: `MS1 ${resultAlgorithm.name}`, ms2_auto: `MS2 ${resultAlgorithm.name}`} : routes;
-  const customColumns = customResult ? {ms1_ratio: 'MS1 试算 L/H', ms2_auto_ratio: 'MS2 试算 L/H'} : {};
+  const resultMs1 = current?.integration_algorithms?.ms1 || resultAlgorithm;
+  const resultMs2 = current?.integration_algorithms?.ms2 || resultAlgorithm;
+  const customMs1 = resultMs1 && resultMs1.id !== 'skyline';
+  const customMs2 = resultMs2 && resultMs2.id !== 'skyline';
+  const routeLabels = {...routes,
+    ...(customMs1 ? {ms1: resultMs1.name} : {}),
+    ...(customMs2 ? {ms2_auto: resultMs2.name} : {}),
+  };
+  const customColumns = {
+    ...(customMs1 ? {ms1_ratio: 'MS1 试算 L/H'} : {}),
+    ...(customMs2 ? {ms2_auto_ratio: 'MS2 试算 L/H'} : {}),
+  };
   const showOxtTargets = oxtOptions;
   const perSample = !!manualTemplate && !oxtOptions;
   const viewedSample = preview.samples.find(s => s.path === targetSample) || preview.samples[0];
@@ -1112,83 +1355,54 @@ function App() {
     if (found.length) setter(kind === 'samples' ? [...new Set([...paths, ...found])].join('\n') : found[0]);
   });
   const field = (key, value) => setForm(previous => ({...previous, [key]: value}));
+  const cancelTemplateEdit = () => {
+    setEditingTemplateId('');
+    setTemplateForm(null);
+    setForm(defaults);
+  };
   const useTemplate = template => {
+    setEditingTemplateId('');
+    setTemplateForm(null);
     setForm({...template, sky: template.template_sky, version: '', library: template.verified_csv});
     setMessage('已复制参数。请填写新的版本号。');
   };
-  const loadPreset = (templateId, settings = {}, name = '') => {
-    const template = templates.find(item => item.id === templateId);
-    const isOxt = template?.workflow === 'oxt';
-    const defaults = templateDefaults(template);
-    const rawMs1 = settings.ms1_extraction;
-    const nextMs1 = !isOxt ? {mode: 'centroided', res: ''}
-      : rawMs1 === 'tof30000' ? {mode: 'tof', res: '30000'}
-      : rawMs1 && typeof rawMs1 === 'object' && rawMs1.mode && rawMs1.mode !== 'template'
-        ? {mode: rawMs1.mode, res: String(rawMs1.res ?? '')}
-        : {mode: defaults.ms1.mass_analyzer, res: String(defaults.ms1.res)};
-    const rawMs2 = settings.ms2_extraction;
-    const nextMs2 = !template ? {mode: 'centroided', res: ''}
-      : rawMs2 && typeof rawMs2 === 'object' && rawMs2.mode && rawMs2.mode !== 'template'
-        ? {mode: rawMs2.mode, res: String(rawMs2.res ?? '')}
-        : settings.ms2_ppm != null
-          ? {mode: 'centroided', res: String(settings.ms2_ppm)}
-          : {mode: defaults.ms2.mass_analyzer, res: String(defaults.ms2.res)};
-    const rawIm = settings.ion_mobility;
-    const rawImMode = rawIm && typeof rawIm === 'object' ? rawIm.mode : null;
-    const nextIm = {
-      ...defaultImForm,
-      mode: !template || !rawImMode || rawImMode === 'template' ? (defaults?.im?.mode || 'fixed_width') : rawImMode,
-      width: String(template?.im_width ?? 0.1),
-      ...(rawIm && typeof rawIm === 'object' ? {
-        ...(rawIm.width != null ? {width: String(rawIm.width)} : {}),
-        ...(rawIm.resolving_power != null ? {resolving_power: String(rawIm.resolving_power)} : {}),
-        ...(rawIm.width_zero != null ? {width_zero: String(rawIm.width_zero)} : {}),
-        ...(rawIm.width_max != null ? {width_max: String(rawIm.width_max)} : {}),
-      } : {}),
-    };
-    const baseQc = qcDefaults(template);
-    const savedQc = settings.qc && typeof settings.qc === 'object' ? settings.qc : {};
-    const nextQc = Object.fromEntries(Object.keys(baseQc).map(key => {
-      if (Object.hasOwn(savedQc, key)) {
-        return [key, savedQc[key] == null ? '' : String(savedQc[key])];
-      }
-      return [key, baseQc[key]];
-    }));
-    if (!isOxt) {
-      nextQc.min_idotp = '';
-      nextQc.min_rdotp = '';
-    }
-    const savedRanks = settings.ion_ranks && typeof settings.ion_ranks === 'object' ? settings.ion_ranks : {};
-    const nextIonRanks = isOxt ? (savedRanks.ms1_fixed ? {
-      ms1_fixed: true,
-      ms1_top: 0,
-      ms2_top: savedRanks.ms2_top ? Number(savedRanks.ms2_top) : 2,
-    } : {
-      ms1_fixed: false,
-      ms1_top: savedRanks.ms1_top ? Number(savedRanks.ms1_top) : 2,
-      ms2_top: savedRanks.ms2_top ? Number(savedRanks.ms2_top) : 2,
-    }) : {};
-    const nextIntegrateAll = typeof settings.integrate_all === 'boolean'
-      ? settings.integrate_all : (defaults?.integrate_all ?? true);
-    const defaultHalfWidth = String(template?.rt_width != null ? template.rt_width / 2 : 2.5);
-    const rawRt = settings.rt_filter;
-    const rawRtMode = rawRt && typeof rawRt === 'object' ? rawRt.mode : null;
-    const nextRtFilter = {
-      mode: !template || !rawRtMode ? 'template' : rawRtMode,
-      half_width: rawRt && typeof rawRt === 'object' && rawRt.half_width != null
-        ? String(rawRt.half_width) : defaultHalfWidth,
-    };
-    setManualTemplateId(templateId);
-    setAlgorithmId(settings.algorithm || 'skyline');
-    setIonRanks(nextIonRanks);
-    setMs1Ext(nextMs1);
-    setMs2Ext(nextMs2);
-    setImFilter(nextIm);
-    setIntegrateAll(nextIntegrateAll);
-    setRtFilter(nextRtFilter);
-    setQcForm(nextQc);
-    setPresetFile(name);
+  const editTemplate = template => {
+    setEditingTemplateId(template.id);
+    setTemplateForm(template.workflow === 'oxt' ? quantitationForm(template) : null);
+    setForm({...template, sky: template.template_sky, library: template.verified_csv});
+    setMessage(''); setError('');
   };
+  const saveTemplate = event => {
+    event.preventDefault();
+    return action(async () => {
+      setSaving(true);
+      try {
+        if (editingTemplate) {
+          const fields = editingOxt ? quantitationPayload(editingTemplate, templateForm) : form;
+          const saved = await call('update_template', editingTemplate.id, fields);
+          setTemplates(previous => previous.map(item => item.id === saved.id ? saved : item));
+          setTaskPreset(previous => {
+            if (previous.templateId !== saved.id || previous.file) return previous;
+            if (JSON.stringify(previous.form) !== JSON.stringify(quantitationForm(editingTemplate))) return previous;
+            return {...previous, form: quantitationForm(saved)};
+          });
+          setMessage(`已保存 ${saved.name} v${saved.version} 的模板参数。`);
+        } else {
+          await call('add_template', form);
+          setTemplates((await call('state')).templates);
+          setMessage('模板版本已保存。');
+        }
+        cancelTemplateEdit();
+      } finally {
+        setSaving(false);
+      }
+    });
+  };
+  const loadPreset = (templateId, settings, name = '') => {
+    const template = templates.find(item => item.id === templateId);
+    setTaskPreset({templateId, file: name, form: quantitationForm(template, settings)});
+  };
+  const changeTaskForm = change => setTaskPreset(previous => ({...previous, form: change(previous.form)}));
   const importPreset = () => action(async () => {
     const file = await call('import_preset');
     if (file) loadPreset(file.settings.template_id, file.settings, file.name);
@@ -1201,38 +1415,25 @@ function App() {
       await call('delete_template', template.id);
       setTemplates(previous => previous.filter(t => t.id !== template.id));
       if (manualTemplateId === template.id) loadPreset('');
+      if (editingTemplateId === template.id) cancelTemplateEdit();
       setMessage(`已删除模板 ${template.name} v${template.version}。`);
     } finally {
       setDeleting(false);
     }
   });
   const savePreset = () => action(async () => {
-    const ms2Spec = buildExtractionPayload(ms2Ext);
-    const path = await call('save_preset', {
-      format: 'PrmWorkbench.quantitation.v1', template_id: manualTemplate.id, algorithm: activeAlgorithmId,
-      ion_ranks: oxtOptions ? ionRanks : {},
-      ms1_extraction: oxtOptions ? buildExtractionPayload(ms1Ext) : {mode: 'template'},
-      ms2_extraction: ms2Spec,
-      ion_mobility: buildImPayload(imFilter),
-      integrate_all: integrateAll,
-      rt_filter: buildRtFilterPayload(rtFilter),
-      qc: qcPayload,
-      ms2_ppm: ms2Spec.mode === 'centroided' ? ms2Spec.res : null,
-    });
+    const path = await call('save_preset', quantitationPayload(manualTemplate, taskForm));
     if (path) setMessage('定量预设已保存至 ' + path);
   });
   const start = () => action(async () => {
     setStarting(true);
     try {
       const output = outputDirectory.trim().replace(/^"(.*)"$/, '$1');
-      const ms2Spec = buildExtractionPayload(ms2Ext);
+      const options = quantitationPayload(manualTemplate, taskForm);
       const next = await call('start', paths, oxtOptions ? '' : targetPath, manualTemplate.id, output,
-        activeAlgorithmId, rtPath, oxtOptions ? ionRanks : {},
-        oxtOptions ? buildExtractionPayload(ms1Ext) : {mode: 'template'},
-        ms2Spec.mode === 'centroided' ? ms2Spec.res : null,
-        perSample ? sampleInputs : {},
-        ms2Spec, buildImPayload(imFilter), qcPayload,
-        integrateAll, buildRtFilterPayload(rtFilter));
+        options.algorithms, rtPath, options.ion_ranks, options.ms1_extraction, options.ms2_ppm,
+        perSample ? sampleInputs : {}, options.ms2_extraction, options.ion_mobility, options.qc,
+        options.integrate_all, options.rt_filter);
       setLogs(''); setJob(next); setShowLog(true);
     }
     finally { setStarting(false); }
@@ -1299,121 +1500,9 @@ function App() {
                 disabled={!ready || running || starting} />
               <details className="task-options">
                 <summary>定量设置</summary>
-                <div className="task-option-grid">
-                  <label><span>积分边界算法</span>
-                    <select value={activeAlgorithmId} disabled={controlsDisabled || !manualTemplate}
-                      onChange={e => setAlgorithmId(e.target.value)}>
-                      {integrationAlgorithms.map(item => <option key={item.id} value={item.id}
-                        disabled={item.requires_oxt && !oxtOptions}>{item.name}</option>)}
-                    </select>
-                  </label>
-                  <ExtractionControl label="MS1 色谱提取" spec={ms1Ext}
-                    templateSpec={oxtOptions ? tplDefaults?.ms1 : null}
-                    unsupportedLabel={manualTemplate ? '不适用（仅 MS2 模板）' : '请先选择模板'}
-                    disabled={controlsDisabled || !oxtOptions} invalid={invalidMs1}
-                    onChange={setMs1Ext} />
-                  <ExtractionControl label="MS2 色谱提取" spec={ms2Ext}
-                    templateSpec={tplDefaults?.ms2}
-                    disabled={controlsDisabled || !manualTemplate} invalid={invalidMs2}
-                    onChange={setMs2Ext} />
-                  <label title="Skyline Integrate All：强制所有定量与定性离子对按同一峰边界积分，避免低丰度碎片跳过积分">
-                    <span>全离子对共同积分</span>
-                    <select value={manualTemplate ? String(integrateAll) : ''}
-                      disabled={controlsDisabled || !manualTemplate}
-                      onChange={e => setIntegrateAll(e.target.value === 'true')}>
-                      {!manualTemplate && <option value="">请先选择模板</option>}
-                      <option value="true">开启（推荐）</option>
-                      <option value="false">关闭</option>
-                    </select>
-                  </label>
-                  <RtFilterControl spec={rtFilter} template={manualTemplate}
-                    hasSchedule={!!preview.schedule.length}
-                    disabled={controlsDisabled || !manualTemplate} invalid={invalidRtFilter}
-                    onChange={setRtFilter} />
-                  <IonMobilityControl spec={imFilter} templateIm={tplDefaults?.im}
-                    disabled={controlsDisabled || !manualTemplate} invalid={invalidIm}
-                    onChange={setImFilter} />
-                  {ionLevels.map(([level, type]) => {
-                    const key = `${level}_top`;
-                    const selectedValue = !oxtOptions ? ''
-                      : level === 'ms1' && ionRanks.ms1_fixed ? 'M'
-                      : ionRanks[key] || 2;
-                    return <label key={key}><span>{level.toUpperCase()} 定量{type}</span>
-                      <select value={selectedValue}
-                        disabled={controlsDisabled || !oxtOptions}
-                        onChange={e => {
-                          const raw = e.target.value;
-                          if (level === 'ms1' && raw === 'M') {
-                            setIonRanks(previous => ({...previous, ms1_fixed: true, ms1_top: 0}));
-                          } else {
-                            setIonRanks(previous => ({
-                              ...previous,
-                              [key]: Number(raw),
-                              ...(level === 'ms1' ? {ms1_fixed: false} : {}),
-                            }));
-                          }
-                        }}>
-                        {!oxtOptions && <option value="">{level === 'ms1' ? '不适用' : '按靶标和采集方法选取'}</option>}
-                        {level === 'ms1' && <option value="M">固定 M</option>}
-                        {Array.from({length: ionRankLimits[key] || 0}, (_, i) => i + 1).map(count =>
-                          <option key={count} value={count}>重标面积前 {count} 对</option>)}
-                      </select>
-                    </label>;
-                  })}
-                </div>
-                <fieldset className="task-qc-fieldset">
-                  <legend>质控阈值</legend>
-                  <div className="task-qc-grid">
-                    <label><span>MS1 最低 idotp{oxtOptions && activeAlgorithmId === 'custom1' ? '（仅自动/手调）' : ''}</span>
-                      <input type="number" step="0.01" min="0" max="1"
-                        value={oxtOptions ? qcForm.min_idotp : ''}
-                        placeholder={oxtOptions ? '不限' : '不适用'}
-                        disabled={controlsDisabled || !oxtOptions}
-                        aria-invalid={oxtOptions && qcForm.min_idotp !== '' && (!isPositiveNumber(qcForm.min_idotp) || Number(qcForm.min_idotp) > 1)}
-                        onChange={e => setQcForm({...qcForm, min_idotp: e.target.value})} />
-                    </label>
-                    <label><span>最低 rdotp</span>
-                      <input type="number" step="0.01" min="0" max="1"
-                        value={oxtOptions ? qcForm.min_rdotp : ''}
-                        placeholder={oxtOptions ? '不限' : '不适用'}
-                        disabled={controlsDisabled || !oxtOptions}
-                        aria-invalid={oxtOptions && qcForm.min_rdotp !== '' && (!isPositiveNumber(qcForm.min_rdotp) || Number(qcForm.min_rdotp) > 1)}
-                        onChange={e => setQcForm({...qcForm, min_rdotp: e.target.value})} />
-                    </label>
-                    <label><span>最少 MS2 碎片数</span>
-                      <input type="number" step="1" min="0"
-                        value={manualTemplate ? qcForm.min_fragments : ''}
-                        placeholder={manualTemplate ? '不限' : '请先选择模板'}
-                        disabled={controlsDisabled || !manualTemplate}
-                        aria-invalid={!!manualTemplate && qcForm.min_fragments !== '' && !isIntegerValue(qcForm.min_fragments, 0)}
-                        onChange={e => setQcForm({...qcForm, min_fragments: e.target.value})} />
-                    </label>
-                    <label><span>RT 允许偏差 (±min)</span>
-                      <input type="number" step="any" min="0"
-                        value={manualTemplate ? qcForm.rt_tolerance_min : ''}
-                        placeholder={manualTemplate ? '按 RT 窗' : '请先选择模板'}
-                        disabled={controlsDisabled || !manualTemplate}
-                        aria-invalid={!!manualTemplate && qcForm.rt_tolerance_min !== '' && !isPositiveNumber(qcForm.rt_tolerance_min)}
-                        onChange={e => setQcForm({...qcForm, rt_tolerance_min: e.target.value})} />
-                    </label>
-                    <label><span>最大质量误差 (ppm)</span>
-                      <input type="number" step="any" min="0"
-                        value={manualTemplate ? qcForm.max_ppm : ''}
-                        placeholder={manualTemplate ? '不限' : '请先选择模板'}
-                        disabled={controlsDisabled || !manualTemplate}
-                        aria-invalid={!!manualTemplate && qcForm.max_ppm !== '' && !isPositiveNumber(qcForm.max_ppm)}
-                        onChange={e => setQcForm({...qcForm, max_ppm: e.target.value})} />
-                    </label>
-                    <label><span>最少采样点数</span>
-                      <input type="number" step="1" min="1"
-                        value={manualTemplate ? qcForm.min_points : ''}
-                        placeholder={manualTemplate ? '不限' : '请先选择模板'}
-                        disabled={controlsDisabled || !manualTemplate}
-                        aria-invalid={!!manualTemplate && qcForm.min_points !== '' && !isIntegerValue(qcForm.min_points, 1)}
-                        onChange={e => setQcForm({...qcForm, min_points: e.target.value})} />
-                    </label>
-                  </div>
-                </fieldset>
+                <QuantitationFields template={manualTemplate} form={taskForm} change={changeTaskForm}
+                  integrationAlgorithms={integrationAlgorithms} ionRankLimits={ionRankLimits}
+                  hasSchedule={!!preview.schedule.length} disabled={controlsDisabled} />
                 <button type="button" onClick={savePreset}
                   disabled={controlsDisabled || !manualTemplate || invalidSettings}>另存为预设…</button>
               </details>
@@ -1471,9 +1560,10 @@ function App() {
           </Pane>
         </div>
         <aside className="inspector" aria-label="采集与运行">
-          <RunPanel job={job} cancel={() => action(() => call('cancel'))} results={() => navigate('结果', job.id)} />
+          <RunPanel job={job} analysisPercent={analysisPercent} cancel={() => action(() => call('cancel'))}
+            results={() => navigate('结果', job.id)} />
           {oxtOptions && preview.oxt_settings && <OxtRunSettings settings={preview.oxt_settings} template={manualTemplate}
-            targets={preview.oxt_targets} algorithmId={activeAlgorithmId} ms1Ext={ms1Ext} ms2Ext={ms2Ext}
+            targets={preview.oxt_targets} algorithms={activeAlgorithmIds} ms1Ext={ms1Ext} ms2Ext={ms2Ext}
             imFilter={imFilter} integrateAll={integrateAll} rtFilter={rtFilter} qcPayload={qcPayload}
             ionRanks={ionRanks} rtError={rtError} />}
           {manualTemplate && !manualTemplate.workflow && <Pane title="本次定量核对">
@@ -1516,57 +1606,66 @@ function App() {
                   {templateFields.slice(0, t.workflow === 'oxt' ? 2 : 3).flatMap(([, keys]) => keys)
                     .filter(key => key !== 'name' && key !== 'version')
                     .map(key => <div key={key}><dt>{labels[key]}</dt><dd>{t[key] || '—'}</dd></div>)}
-                  {t.workflow === 'oxt' ? <>
-                    <div><dt>提取</dt><dd>MS1、MS2 均为 Centroided · 10 ppm</dd></div>
-                    <div><dt>淌度过滤</dt><dd>固定 {t.im_width ?? 0.1} 1/K0（1+ 1.5 / 2+ 0.85）</dd></div>
-                    <div><dt>共同积分</dt><dd>{integrateAllLabel(t.integrate_all ?? true)}</dd></div>
-                    <div><dt>MS1 定量</dt><dd>一价轻/重标的 M、M+1</dd></div>
-                    <div><dt>MS2 定量</dt><dd>一价轻/重标的 y3⁺、b6⁺</dd></div>
-                  </> : <>
+                  {t.workflow === 'oxt' ? <OxtTemplateParameters template={t} algorithms={integrationAlgorithms} /> : <>
                     <div><dt>共同积分</dt><dd>{integrateAllLabel(t.integrate_all ?? true)}</dd></div>
                     <div><dt>已验证离子对</dt><dd>{t.has_library ? '已附加' : '—'}</dd></div>
                     <div><dt>来源项目</dt><dd>{t.source_sky}</dd></div>
                   </>}
                 </dl>
                 <div className="inline-actions">
-                  {!t.workflow && <button type="button" onClick={() => useTemplate(t)}>复制为新版本</button>}
-                  <button type="button" onClick={() => action(async () => {
+                  <button type="button" disabled={saving || deleting} onClick={() => editTemplate(t)}>编辑模板</button>
+                  {!t.workflow && <button type="button" disabled={saving || deleting}
+                    onClick={() => useTemplate(t)}>复制为新版本</button>}
+                  <button type="button" disabled={saving || deleting} onClick={() => action(async () => {
                     await call('set_template_enabled', t.id, t.enabled === false);
                     setTemplates((await call('state')).templates);
                   })}>{t.enabled === false ? '启用模板' : '停用模板'}</button>
-                  <button type="button" className="danger" disabled={deleting || (running && job.template_ids?.includes(t.id))}
+                  <button type="button" className="danger" disabled={saving || deleting || (running && job.template_ids?.includes(t.id))}
                     onClick={() => setTemplateToDelete(t)}>删除模板…</button>
                 </div>
               </div>
             </details>)}</div>
           </Pane>
-          <Pane title="新建模板版本" className="template-edit">
-            <form onSubmit={e => { e.preventDefault(); action(async () => {
-              setSaving(true);
-              try {
-                await call('add_template', form); const state = await call('state');
-                setTemplates(state.templates); setForm(defaults); setMessage('模板版本已保存。');
-              } finally { setSaving(false); }
-            }); }}>
+          <Pane title={editingTemplate ? '编辑模板' : '新建模板版本'} className="template-edit"
+            detail={editingTemplate && `${editingTemplate.name} v${editingTemplate.version}`}>
+            <form onSubmit={saveTemplate}>
               <div className="pane-body form-body">
-                <PathField name="来源 .sky" value={form.sky || ''} change={v => field('sky', v)}
-                  pick={() => pick('template', v => field('sky', v))} disabled={saving} />
-                <PathField name="已验证离子对 CSV（可选）" value={form.library || ''} change={v => field('library', v)}
-                  pick={() => pick('library', v => field('library', v))} disabled={saving} />
-                {templateFields.map(([title, keys]) => <fieldset key={title}>
-                  <legend>{title}</legend>
-                  <div className="form-grid">{keys.map(key => <label key={key}>
-                    <span>{labels[key]}</span>
-                    {key === 'analyzer' ? <select value={form[key] || 'tof'} onChange={e => field(key, e.target.value)}>
-                      <option value="tof">TOF</option><option value="centroided">Centroided</option>
-                    </select> : <input value={form[key] ?? ''} readOnly={key === 'mode'}
-                      required={!['lc_method','ms_method'].includes(key)} type={numberKeys.has(key) ? 'number' : 'text'}
-                      step="any" onChange={e => field(key, e.target.value)} />}
-                  </label>)}</div>
-                </fieldset>)}
+                {editingOxt ? <>
+                  <QuantitationFields template={editingTemplate} form={templateForm} change={setTemplateForm}
+                    integrationAlgorithms={integrationAlgorithms} ionRankLimits={ionRankLimits} disabled={saving} />
+                  {invalidTemplate && <p className="error" role="alert">请检查标出的定量参数。</p>}
+                </> : <>
+                  <PathField name="来源 .sky" value={form.sky || ''} change={v => field('sky', v)}
+                    pick={() => pick('template', v => field('sky', v))} disabled={saving} />
+                  <PathField name="已验证离子对 CSV（可选）" value={form.library || ''} change={v => field('library', v)}
+                    pick={() => pick('library', v => field('library', v))} disabled={saving} />
+                  {templateFields.map(([title, keys]) => <fieldset key={title}>
+                    <legend>{title}</legend>
+                    <div className="form-grid">{keys.map(key => <label key={key}>
+                      <span>{labels[key]}</span>
+                      {key === 'analyzer' ? <select value={form[key] || 'tof'} disabled={saving}
+                        onChange={e => field(key, e.target.value)}>
+                        <option value="tof">TOF</option><option value="centroided">Centroided</option>
+                      </select> : <input value={form[key] ?? ''} readOnly={key === 'mode'} disabled={saving}
+                        required={!['lc_method','ms_method'].includes(key)} type={numberKeys.has(key) ? 'number' : 'text'}
+                        step="any" onChange={e => field(key, e.target.value)} />}
+                    </label>)}</div>
+                  </fieldset>)}
+                  <label className="task-option-field"><span>全离子对共同积分</span>
+                    <select value={String(form.integrate_all ?? true)} disabled={saving}
+                      onChange={e => field('integrate_all', e.target.value === 'true')}>
+                      <option value="true">开启（Integrate All）</option>
+                      <option value="false">关闭</option>
+                    </select>
+                  </label>
+                </>}
               </div>
               <div className="command-bar">
-                <button className="primary" type="submit" disabled={!form.sky || saving}>保存新版本</button>
+                <button className="primary" type="submit"
+                  disabled={!ready || saving || (editingOxt ? invalidTemplate : !form.sky)}>
+                  {saving ? '正在保存…' : editingTemplate ? '保存模板' : '保存新版本'}
+                </button>
+                {editingTemplate && <button type="button" disabled={saving} onClick={cancelTemplateEdit}>取消编辑</button>}
               </div>
             </form>
           </Pane>
@@ -1616,7 +1715,8 @@ function App() {
                 <button type="button" aria-pressed={!originalView} onClick={() => setOriginalView(false)}>更新后</button>
               </div>}
               {resultMode === 'plot' ? <RatioPlot key={`${selected}-${useUpdated ? integrationUpdate.revision : 'initial'}`}
-                id={selected} status={current.status} updated={useUpdated} /> : <>
+                id={selected} status={current.status} updated={useUpdated}
+                revision={useUpdated ? integrationUpdate.revision : null} action={action} /> : <>
                 <Table rows={current?.status === 'complete' ? result.rows : []} columns={orderedColumns}
                   columnLabels={customColumns} routeLabels={routeLabels}
                   empty={current?.status === 'complete' ? '正在读取结果…' : '此运行暂无定量结果。'} />
@@ -1644,7 +1744,7 @@ function App() {
                 {current.status !== 'unavailable' &&
                   <div><dt>已导入</dt><dd>{current.completed} / {current.total} 针</dd></div>}
                 <div><dt>阶段</dt><dd>{current.stage}</dd></div>
-                {resultAlgorithm && <div><dt>积分算法</dt><dd>{resultAlgorithm.name}</dd></div>}
+                <IntegrationMethods run={current} />
                 {hasRatioPlot && resultQuantitation && ionLevels.map(([level, type]) => <div key={level}>
                   <dt>{level.toUpperCase()} 定量{type}</dt><dd>{ionSelectionLabel(level, resultQuantitation)}</dd>
                 </div>)}
@@ -1664,7 +1764,7 @@ function App() {
                 {current.quantitation?.ion_mobility && <div><dt>离子淌度过滤</dt>
                   <dd>{imFilterLabel(current.quantitation.ion_mobility, templateDefaults(current.projects?.[0]?.template)?.im)}</dd></div>}
                 {current.quantitation?.qc && <div><dt>质控阈值</dt>
-                  <dd>{qcSummaryText(current.quantitation.qc, {isOxt: hasRatioPlot, algorithmId: resultAlgorithm?.id})}</dd></div>}
+                  <dd>{qcSummaryText(current.quantitation.qc, {isOxt: hasRatioPlot, algorithmId: resultMs1?.id})}</dd></div>}
                 {current.rt_file && <div><dt>采集预设</dt><dd>{current.rt_file}</dd></div>}
                 {current.rt_search_window && <div><dt>RT 搜峰范围</dt>
                   <dd>{rtInterval(...current.rt_search_window)} min</dd></div>}
@@ -1679,7 +1779,8 @@ function App() {
               project={project} showSelected={hasRatioPlot && current.status === 'complete'} openGeneric={!hasRatioPlot}
               revision={integrationUpdate?.revision} action={action} sync={syncIntegrations} updating={updatingProject} />)}
           </Pane>
-          {running && <RunPanel job={job} cancel={() => action(() => call('cancel'))} results={() => navigate('结果', job.id)} />}
+          {running && <RunPanel job={job} analysisPercent={analysisPercent} cancel={() => action(() => call('cancel'))}
+            results={() => navigate('结果', job.id)} />}
         </aside>
       </>}
     </main>
@@ -1702,4 +1803,5 @@ function App() {
   </div>;
 }
 
-createRoot(document.getElementById('root')).render(<App />);
+const root = document.getElementById('root');
+createRoot(root).render(root.dataset.view === 'ratio-review' ? <RatioReview /> : <App />);

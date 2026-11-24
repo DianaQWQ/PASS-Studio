@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import sys
+import threading
 import traceback
 import zipfile
 from io import StringIO
@@ -13,11 +14,13 @@ from itertools import islice
 from pathlib import Path
 
 from engine import PRM_SCHEDULE_CSV, Workbench
-from integration_algorithms import ALGORITHMS, DEFAULT_ALGORITHM
+from integration_algorithms import ALGORITHMS, algorithm_ids
+from integration_preview import read_preview
 import integration_updates
 from integration_updates import OXT_PROJECTS, skyline_report
 import oxt
 from ratio_plot import RATIO_PLOT
+import ratio_review
 import selected_projects
 from templates import DEFAULTS, ROOT, read_json
 
@@ -29,19 +32,23 @@ class DesktopApi:
     def __init__(self, backend):
         self._backend = backend
         self._window = None
+        self._review_window = None
+        self._review_context = None
+        self._review_lock = threading.Lock()
 
     def state(self):
-        store = self._backend.templates
-        templates = [
-            t | {"template_sky": str(store.folder(t) / "settings.sky") if not t.get("workflow") else "",
-                 "verified_csv": str(store.folder(t) / "verified.csv") if t["has_library"] else ""}
-            for t in store.list()
-        ]
+        templates = [self._template_details(t) for t in self._backend.templates.list()]
         return dict(templates=templates, defaults=DEFAULTS, job=self._backend.status(),
-                    integration_algorithms=[dict(id=key, name=algorithm.name, requires_oxt=bool(algorithm.plan))
+                    integration_algorithms=[dict(id=key, name=algorithm.name, level=algorithm.level,
+                                                 requires_oxt=bool(algorithm.plan))
                                             for key, algorithm in ALGORITHMS.items()],
                     ion_rank_limits=oxt.ion_rank_limits(),
                     default_output_dir=str(self._backend.runs))
+
+    def _template_details(self, template):
+        assets = self._backend.templates.assets(template)
+        return template | {"template_sky": str(assets / "settings.sky") if not template.get("workflow") else "",
+                           "verified_csv": str(assets / "verified.csv") if template["has_library"] else ""}
 
     def pick(self, kind):
         if kind in ("samples", "output"):
@@ -54,18 +61,16 @@ class DesktopApi:
     def preview(self, paths, target, rt_file="", template_id="", sample_inputs=None):
         return self._backend.preview(paths, target, rt_file, template_id, sample_inputs)
 
-    def _validate_preset(self, preset):
+    def _validate_preset(self, preset, *, template=None):
         if not isinstance(preset, dict) or preset.get("format") != "PrmWorkbench.quantitation.v1":
             raise ValueError("请选择由工作台「另存为预设」生成的 JSON 文件")
-        template = next((t for t in self._backend.templates.list()
-                         if t["id"] == preset.get("template_id") and t.get("enabled", True)), None)
+        if template is None:
+            template = next((t for t in self._backend.templates.list()
+                             if t["id"] == preset.get("template_id") and t.get("enabled", True)), None)
         if template is None:
             raise ValueError("预设引用的模板在本机不存在或已停用，请先在「参数模板」中检查")
         fixed_oxt = template.get("workflow") == "oxt"
-        algorithm_id = preset.get("algorithm")
-        algorithm = ALGORITHMS.get(algorithm_id) if isinstance(algorithm_id, str) else None
-        if not algorithm or (algorithm.plan and not fixed_oxt):
-            raise ValueError("预设的积分算法无效或不适用于该模板")
+        choices = algorithm_ids(preset.get("algorithms", preset.get("algorithm")), paired_template=fixed_oxt)
         ranks = preset.get("ion_ranks", {})
         extraction = preset.get("ms1_extraction", "template")
         ms2_extraction = preset.get("ms2_extraction")
@@ -81,7 +86,8 @@ class DesktopApi:
             ms2_extraction=ms2_extraction, ion_mobility=ion_mobility, qc=qc, template=template,
             integrate_all=integrate_all, rt_filter=rt_filter,
         )
-        return dict(format=preset["format"], template_id=template["id"], algorithm=algorithm_id,
+        legacy = {"algorithm": preset["algorithm"]} if "algorithms" not in preset else {}
+        return dict(format=preset["format"], template_id=template["id"], algorithms=choices, **legacy,
                     ion_ranks=ranks,
                     ms1_extraction=configured.get("ms1_extraction", {"mode": "template"}),
                     ms2_extraction=configured["ms2_extraction"],
@@ -122,6 +128,20 @@ class DesktopApi:
         with self._backend.lock:
             return self._backend.templates.add(values)
 
+    def update_template(self, template_id, values):
+        if not isinstance(values, dict):
+            raise ValueError("无法识别模板参数")
+        with self._backend.lock:
+            store = self._backend.templates
+            template = next((t for t in store.list() if t["id"] == template_id), None)
+            if template is None:
+                raise ValueError("模板不存在")
+            if template.get("workflow") == "oxt":
+                validated = self._validate_preset(values | {"template_id": template_id}, template=template)
+                values = {key: value for key, value in validated.items()
+                          if key not in ("format", "template_id", "algorithm", "ms2_ppm")}
+            return self._template_details(store.update(template, values))
+
     def set_template_enabled(self, template_id, enabled):
         with self._backend.lock:
             self._backend.templates.set_enabled(template_id, enabled)
@@ -139,8 +159,8 @@ class DesktopApi:
     def skyline_info(self):
         return self._backend.skyline_info()
 
-    def start(self, paths, target, template_id, output_dir="", algorithm_id=DEFAULT_ALGORITHM, rt_file="",
-              ion_ranks=None, ms1_extraction="template", ms2_ppm=None, sample_inputs=None,
+    def start(self, paths, target, template_id, output_dir="", algorithm_id=None, rt_file="",
+              ion_ranks=None, ms1_extraction=None, ms2_ppm=None, sample_inputs=None,
               ms2_extraction=None, ion_mobility=None, qc=None, integrate_all=None, rt_filter=None):
         if not isinstance(template_id, str) or not template_id:
             raise ValueError("请先载入定量预设")
@@ -219,14 +239,93 @@ class DesktopApi:
             selected_projects.bind_view(view_root, route, group, path)
             return result
 
-    def _updated_folder(self, run_id):
-        folder, _ = integration_updates.latest(self._backend.run_folder(run_id))
+    def _updated_folder(self, run_id, revision=None):
+        root = self._backend.run_folder(run_id)
+        if revision is not None:
+            return integration_updates.revision_folder(root, revision)
+        folder, _ = integration_updates.latest(root)
         if folder is None:
             raise ValueError("此任务暂无更新后的积分结果")
         return folder
 
-    def _ratio_plot_path(self, run_id, updated):
-        return self._updated_folder(run_id) / RATIO_PLOT if updated else self._backend.ensure_ratio_plot(run_id)
+    def _ratio_plot_path(self, run_id, updated, revision=None):
+        return (self._updated_folder(run_id, revision) / RATIO_PLOT
+                if updated else self._backend.ensure_ratio_plot(run_id))
+
+    def _create_review_window(self):
+        html = (ROOT / "frontend/dist/index.html").read_text(encoding="utf-8")
+        html = html.replace('<div id="root">', '<div id="root" data-view="ratio-review">', 1)
+        width, height = 690, 640
+        main = self._window
+        cx, cy = main.x + main.width // 2, main.y + main.height // 2
+        screen = next((s for s in webview.screens
+                       if s.x <= cx < s.x + s.width and s.y <= cy < s.y + s.height), None)
+        position = {}
+        if screen:
+            # WinForms reports pixels and scales the coordinates passed to create_window.
+            scale = getattr(main.native, "scale_factor", 1)
+            area = screen.frame
+            x = max(area.Left, min(main.x + main.width + 8, area.Right - width * scale - 12))
+            y = max(area.Top, min(main.y + 20, area.Bottom - height * scale - 12))
+            position = {"x": round(x / scale), "y": round(y / scale)}
+        window = webview.create_window("比值复核", html=html, js_api=self, width=width, height=height,
+                                       min_size=(535, 350), on_top=True, text_select=True,
+                                       background_color="#e9edf1", **position)
+        window.events.closed += self._clear_review_window
+        return window
+
+    def _clear_review_window(self, window):
+        with self._review_lock:
+            if self._review_window is window:
+                self._review_window = None
+                self._review_context = None
+
+    def _close_review_window(self):
+        window = self._review_window
+        if window and not window.events.closed.is_set():
+            window.destroy()
+
+    def sync_ratio_review(self, run_id, revision=None, open_window=False):
+        with self._review_lock:
+            window = self._review_window
+            if window is None or window.events.closed.is_set():
+                if not open_window or self._window is None or self._window.events.closed.is_set():
+                    return
+                self._review_context = (run_id, revision)
+                self._review_window = self._create_review_window()
+                return
+            context = (run_id, revision)
+            changed = context != self._review_context
+            self._review_context = context
+        if changed and window.events.loaded.is_set() and not window.events.closed.is_set():
+            window.run_js("window.dispatchEvent(new Event('ratio-review-context'))")
+        if open_window and not window.events.closed.is_set():
+            window.show()
+
+    def ratio_review_state(self):
+        with self._review_lock:
+            context = self._review_context
+        if context is None:
+            return None
+        run_id, revision = context
+        with self._backend.results_lock:
+            return ratio_review.read_review(self._backend.run_folder(run_id), revision)
+
+    def ratio_integration_preview(self, run_id, revision, replicate, route, ion, charge):
+        with self._backend.results_lock:
+            folder = self._backend.run_folder(run_id)
+            return read_preview(folder, revision, replicate, route, ion, charge,
+                                self._backend.skyline(), self._backend.data)
+
+    def set_review_on_top(self, on_top):
+        window = self._review_window
+        if window and not window.events.closed.is_set():
+            from System import Action
+
+            def apply():
+                window.on_top = bool(on_top)
+
+            window.native.Invoke(Action(apply))
 
     def skyline_ion_groups(self, run_id, project):
         folder = self._backend.run_folder(run_id)
@@ -278,8 +377,8 @@ class DesktopApi:
                 shutil.copyfileobj(original, target)
         return str(dest)
 
-    def ratio_plot(self, run_id, updated=False):
-        plot = self._ratio_plot_path(run_id, updated)
+    def ratio_plot(self, run_id, updated=False, revision=None):
+        plot = self._ratio_plot_path(run_id, updated, revision)
         return "data:image/png;base64," + b64encode(plot.read_bytes()).decode("ascii")
 
     def export(self, run_id):
@@ -321,7 +420,8 @@ class DesktopApi:
                 if (folder / name).is_file():
                     archive.write(folder / name, name)
             for level in ("ms1", "ms2"):
-                for name in ("integration-preset.json", "integration-boundaries.tsv", "integration-review.json"):
+                for name in ("integration-preset.json", "integration-boundaries.tsv", "integration-review.json",
+                             "integration-boundaries-light.tsv", "integration-boundaries-heavy.tsv"):
                     trace = folder / level / name
                     if trace.is_file():
                         archive.write(trace, trace.relative_to(folder))
@@ -378,6 +478,7 @@ def main():
         return True
 
     api._window.events.closing += closing
+    api._window.events.closed += api._close_review_window
     profile = f"webview-check-{args.test_port}" if args.test_port else "webview2"
     webview.start(gui="edgechromium", private_mode=False, storage_path=str(args.data.resolve() / profile))
 
