@@ -41,6 +41,30 @@ def _create_sample_d(root, name, *, prm=True, closed="1", targets=()):
 
 
 class InputsTests(unittest.TestCase):
+    def test_acquisition_csv_reads_protein_label_and_peptide(self):
+        rows = [("PEPTIDE", "light"), ("PEPTIDE[+6.020129]", "heavy")]
+        with TemporaryDirectory() as tmp:
+            source = Path(tmp) / "prmPasefTargets.csv"
+            header = ("Mass [m/z],Charge,Isolation Width [m/z],RT [s],RT Range [s],"
+                      "Start IM [1/K0],End IM [1/K0],CE [eV],External ID,Description,Peptide\n")
+            source.write_text(header + "".join(
+                f"{_peptide_mz(seq, 2):.2f},2,3.00,750,120,0.8,1.0,,Protein A,{label},{seq}\n"
+                for seq, label in rows
+            ), encoding="utf-8")
+            targets = inputs.targets_from_schedule(inputs.read_prm_schedule(source))
+            self.assertEqual([(t["sequence"], t["label"]) for t in targets], rows)
+            self.assertEqual([t["protein_name"] for t in targets], ["Protein A", "Protein A"])
+            self.assertEqual([t["rt"] for t in targets], [12.5, 12.5])
+            self.assertEqual([t["rt_width"] for t in targets], [2.0, 2.0])
+            self.assertEqual([t["im"] for t in targets], [0.9, 0.9])
+            self.assertAlmostEqual(targets[0]["mz"], _peptide_mz("PEPTIDE", 2))
+
+            old = source.read_text(encoding="utf-8").replace(",Peptide\n", "\n").replace(",PEPTIDE\n", "\n")
+            old = old.replace(",PEPTIDE[+6.020129]\n", "\n")
+            source.write_text(old, encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "第 2 行.*Peptide"):
+                inputs.targets_from_schedule(inputs.read_prm_schedule(source))
+
     def test_canonical_and_cam_inference(self):
         self.assertEqual(inputs.canonical("AC[+57.021464]DEF"), "AC[+57.0]DEF")
         unmod_mz = _peptide_mz("ACDEF", 2)

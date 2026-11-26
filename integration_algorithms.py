@@ -9,8 +9,8 @@ from statistics import median
 import xml.etree.ElementTree as ET
 
 import oxt
-from ms1_boundaries import propose_ms1
-from peak_rules import apex_search_limits, integrated_area, propose, read_xics, unresolved
+from ms1_boundaries import label_window, propose_ms1, score_independent_windows
+from peak_rules import apex_search_limits, locate_paired_peaks, read_xics, unresolved
 from quantitation_settings import apply_skyline_settings, normalize_extraction
 from templates import ROOT, read_json, write_xml
 
@@ -93,103 +93,37 @@ def align_products(xics, ions, profile):
     return times, aligned
 
 
-def estimate_ratio(times, traces, selected, start, end, count):
-    areas = {label: {ion: integrated_area(traces[label, ion], times, start, end) for ion in selected}
-             for label in oxt.LABELS}
-    return oxt.paired_ratio(areas, selected, count)
-
-
-def score_selected_ions(result, aligned, selected, profile, count, level):
-    times, traces = aligned
-    start, end = (min(range(len(times)), key=lambda i: abs(times[i] - t * 60))
-                  for t in result["boundaries_min"])
-    ratio = estimate_ratio(times, traces, selected, start, end, count)
-    reason = result["reasons"]
-    result["boundary_sensitivity"] = None
-    if ratio is None:
-        reason.append("insufficient_positive_top_isotopes" if level == "ms1" else "insufficient_positive_top_fragments")
-    else:
-        shift = profile["review"]["boundary_perturbation_scans"]
-        variants = [estimate_ratio(times, traces, selected, a, b, count)
-                    for a in range(max(0, start - shift), start + shift + 1)
-                    for b in range(end - shift, min(len(times), end + shift + 1)) if a < b]
-        values = [value for value in variants if value is not None]
-        change = max((abs(value / ratio - 1) for value in values), default=0.0)
-        if values:
-            result["boundary_sensitivity"] = {"ratio_range": [min(values), max(values)],
-                                              "maximum_relative_change": change}
-        if not values or len(values) != len(variants) or change > profile["review"]["maximum_neighbor_ratio_change"]:
-            reason.append("ratio_sensitive_to_boundary")
-    result.update(candidate_ratio=ratio, screened_ratio=ratio if not reason else None,
-                  status="review" if reason else "passes_screening")
-    result.pop("light_area_estimate", None)
-    result.pop("heavy_area_estimate", None)
-    return result
-
-
-def paired_ions(xics):
-    return sorted(ion for label, ion in xics if label == "light" and ("heavy", ion) in xics)
-
-
-def _rank_window_ions(xics, profile, boundaries_min, count, aligned=None):
-    """Rank paired ions by estimated heavy area inside the proposed peak boundaries."""
-    ions = paired_ions(xics)
-    if not ions:
-        return ()
-    areas = {label: {} for label in oxt.LABELS}
-    if aligned is not None:
-        times, traces = aligned
-        start, end = (min(range(len(times)), key=lambda i: abs(times[i] - t * 60)) for t in boundaries_min)
-        if start < end:
-            for ion in ions:
-                if ("heavy", ion) in traces and ("light", ion) in traces:
-                    for label in oxt.LABELS:
-                        areas[label][ion] = integrated_area(traces[label, ion], times, start, end)
-    else:
-        for ion in ions:
-            single = align_products(xics, (ion,), profile)
-            if single is None:
-                continue
-            times, traces = single
-            start, end = (min(range(len(times)), key=lambda i: abs(times[i] - t * 60)) for t in boundaries_min)
-            if start < end:
-                for label in oxt.LABELS:
-                    areas[label][ion] = integrated_area(traces[label, ion], times, start, end)
-    return tuple(oxt.rank_ions(areas)[:count])
-
-
 def propose_ms2(xics, profile, selected, count):
-    ions = paired_ions(xics)
+    ions = sorted(ion for label, ion in xics if label == "light" and ("heavy", ion) in xics)
     if not ions:
         return unresolved("insufficient_paired_fragments")
     aligned = align_products(xics, ions, profile)
     if aligned is None:
         return unresolved("incompatible_scan_grids")
     times, traces = aligned
-    composite = {(label, "quant"): (times, [sum(values) for values in zip(*(traces[label, ion] for ion in ions))])
-                 for label in oxt.LABELS}
-    result = propose(composite, profile, check_sensitivity=False)
-    if result["boundaries_min"] is not None:
-        chosen = _rank_window_ions(xics, profile, result["boundaries_min"], count, aligned) if selected is None else selected
-        result["selected_ions"] = list(chosen)
-        score_window(result, xics, aligned, chosen, profile, count, "ms2")
-    else:
-        result["selected_ions"] = list(selected) if selected is not None else []
+    signals = {(label, "quant"): [sum(values) for values in zip(*(traces[label, ion] for ion in ions))]
+               for label in oxt.LABELS}
+    located = locate_paired_peaks(times, signals, profile)
+    if "peaks" not in located:
+        return located
+    peaks = located["peaks"]
+    windows = {}
+    for label, apex in peaks.items():
+        key = (label, "quant")
+        windows[label] = label_window(times, signals[key], apex, located["limits"],
+                                      located["baselines"][key], profile["independent_ms2"])
+    if any(window is None for window in windows.values()):
+        return unresolved("no_window_meets_width_and_sampling_limits")
+    reasons = []
+    for label, peak in peaks.items():
+        trace = signals[label, "quant"]
+        if peak in (0, len(times) - 1) or max(trace[peak - 1], trace[peak + 1]) > trace[peak]:
+            reasons.append(f"{label}_apex_not_local_maximum")
+    aligned_xics = {key: (times, trace) for key, trace in traces.items()}
+    composites = {label: (times, signals[label, "quant"]) for label in oxt.LABELS}
+    result = score_independent_windows(aligned_xics, composites, peaks, windows, profile, selected, count, "ms2", reasons)
+    result["cycle_s"] = located["cycle"]
     return result
-
-
-def score_window(result, xics, aligned, selected, profile, count, level):
-    if len(selected) != count or not set(selected) <= set(paired_ions(xics)):
-        flag = "insufficient_paired_isotopes" if level == "ms1" else "insufficient_paired_fragments"
-    elif aligned is None:
-        flag = "incompatible_scan_grids"
-    else:
-        score_selected_ions(result, aligned, selected, profile, count, level)
-        return
-    result["reasons"].append(flag)
-    result.update(status="review", candidate_ratio=None, screened_ratio=None)
-    result.pop("light_area_estimate", None)
-    result.pop("heavy_area_estimate", None)
 
 
 def custom_preset(level, *, rt_center=None, rt_window=None):
@@ -198,6 +132,13 @@ def custom_preset(level, *, rt_center=None, rt_window=None):
         preset["target"].update(expected_rt_min=rt_center, rt_limits_min=rt_window)
     if level == "ms2":
         preset["window"].update(minimum_window_fwhm_s=2.5, minimum_light_search_s=3.0)
+        preset["independent_ms2"] = dict(
+            edge_margin_fwhm=(0.5, 1.25, 2.4), minimum_margin_fwhm_s=1.2,
+            minimum_scans=preset["window"]["minimum_scans"],
+            preferred_max_edge_fraction=preset["window"]["preferred_max_edge_fraction"],
+            edge_penalty_weight=preset["window"]["edge_penalty_weight"],
+            adjacent_rise_fraction=preset["independent_ms1"]["adjacent_rise_fraction"],
+        )
         preset["name"] = ALGORITHMS["custom1_ms2"].name
     else:
         preset["name"] = ALGORITHMS["custom1_ms1"].name
@@ -220,7 +161,7 @@ def oxt_preview_settings(template):
     return dict(extraction=extraction, mobility=mobility, skyline_rt_window=rt_window,
                 custom_apex_window=[value / 60 for value in apex_search_limits(preset["target"])],
                 custom_ms1_window=preset["independent_ms1"],
-                custom_window=preset["window"], custom_review=preset["review"])
+                custom_window=preset["independent_ms2"], custom_review=preset["review"])
 
 
 def custom_plan(level, settings, xic, replicates, quantitation, *, rt_center=None, rt_window=None):
@@ -266,7 +207,7 @@ ALGORITHM_LEVELS = ("ms1", "ms2")
 ALGORITHMS = {
     DEFAULT_ALGORITHM: IntegrationAlgorithm("Skyline 自动积分"),
     "custom1_ms1": IntegrationAlgorithm("自定义算法1（MS1）", custom_plan, "ms1", independent_labels=True),
-    "custom1_ms2": IntegrationAlgorithm("自定义算法1（MS2）", custom_plan, "ms2"),
+    "custom1_ms2": IntegrationAlgorithm("自定义算法1（MS2）", custom_plan, "ms2", independent_labels=True),
 }
 
 

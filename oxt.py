@@ -87,7 +87,8 @@ def ion_rank_limits():
 def preview_targets(template):
     centers = template.get("im_centers") or {}
     return [
-        dict(sequence=SEQUENCE, label=p.get("isotope_label", "light"), charge=int(p.attrib["charge"]),
+        dict(sequence=SEQUENCE, modified_sequence=p.get("modified_sequence", SEQUENCE), protein_name="OXT",
+             label=p.get("isotope_label", "light"), charge=int(p.attrib["charge"]),
              mz=float(p.attrib["precursor_mz"]), rt=template["expected_rt"] if p.get("charge") == "1" else None,
              im=number(p.get("explicit_ion_mobility")) if p.get("explicit_ion_mobility") else centers.get(p.attrib["charge"]),
              ionStatus="M、M+1 / y3⁺、b6⁺" if p.get("charge") == "1" else "诊断",
@@ -100,6 +101,17 @@ def configure_rt(template, schedule):
     targets = apply_prm_schedule(preview_targets(template), schedule, optional_charges=(2,))
     quant = {}
     for target in targets:
+        sequence = target.get("acquisition_peptide", "")
+        if sequence and sequence.upper() not in {SEQUENCE, target["modified_sequence"].upper()}:
+            raise ValueError(f"采集预设的 Peptide 与 OXT 模板不符：{sequence}")
+        label = target.get("acquisition_label", "")
+        if label in LABELS and label != target["label"]:
+            raise ValueError(f"采集预设的 Description 与 OXT 前体标记不符：m/z {target['mz']:.5f}")
+        if sequence:
+            target["sequence"] = sequence.upper()
+        external_id = target.get("acquisition_external_id", "")
+        if external_id and not re.fullmatch(r"d[05]\+[12]", external_id, re.IGNORECASE):
+            target["protein_name"] = external_id
         if target.get("acquisition_im_range"):
             start, end = target["acquisition_im_range"]
             target["im"] = round((start + end) / 2, 6)

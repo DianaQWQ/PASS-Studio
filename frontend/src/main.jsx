@@ -6,6 +6,7 @@ import './style.css';
 
 const labels = {
   name: '模板名称', version: '版本', instrument: '仪器型号', mode: '采集模式', lc_method: 'LC 方法',
+  protein_name: '蛋白名称', peptide: '目标肽段',
   ms_method: 'MS 方法', scan_min: '采集 m/z 下限', scan_max: '采集 m/z 上限',
   product_min: 'MS2 m/z 下限', product_max: 'MS2 m/z 上限', q1_tolerance: 'Q1 容差 (Da)',
   analyzer: 'MS2 提取模式', resolution: 'MS2 分辨率 / ppm', rt_width: 'RT 窗宽 (min)',
@@ -656,10 +657,9 @@ function OxtRunSettings({settings, template, targets, algorithms, ms1Ext, ms2Ext
             ? '缺峰会列入质控。按重标面积排名定量时，配对数不足或任一入选面积缺失、非正，L/H 留空。'
             : `缺峰会列入质控。固定离子按可用面积求和，两侧面积和均为正时给出比值。${usesRanking ? ' 按排名定量时，配对数不足或任一入选面积缺失、非正，L/H 留空。' : ''}`}</dd></div>
           {customMs1 && ms1Rules && <div><dt>MS1 候选边界</dt><dd>在重标峰顶前后 {ms1Rules.light_search_radius_s} s 寻找轻标峰。
-            轻、重标分别找峰脚，各至少 {ms1Rules.minimum_scans} 个采样点。</dd></div>}
-          {customMs2 && <div><dt>MS2 候选边界</dt><dd>轻、重标共用边界，至少 {windowRules.minimum_scans} 个采样点。
-              窗宽为重标半高峰宽的 {windowRules.total_width_fwhm.join('–')} 倍，
-              半高峰宽下限为 {windowRules.minimum_window_fwhm_s} s。</dd></div>}
+            轻、重标分别找峰脚，遇到单点回升时用后续低信号确认，各至少 {ms1Rules.minimum_scans} 个采样点。</dd></div>}
+          {customMs2 && <div><dt>MS2 候选边界</dt><dd>分别按轻标、重标的碎片合成色谱找峰脚。
+              同一标记的碎片使用该标记的起止线，至少 {windowRules.minimum_scans} 个采样点。</dd></div>}
           {custom && <div><dt>自定义复核</dt><dd>边界净信号超过峰高阈值
               （{[customMs1 && ms1Rules && `MS1 ${ms1Rules.preferred_max_edge_fraction * 100}%`,
                 customMs2 && `MS2 ${windowRules.preferred_max_edge_fraction * 100}%`].filter(Boolean).join('，')}），
@@ -1103,9 +1103,6 @@ function App() {
   const [ready, setReady] = useState(Boolean(window.pywebview?.api));
   const [page, setPage] = useState('新建任务');
   const [pathsText, setPaths] = useState('');
-  const [target, setTarget] = useState('');
-  const [sampleInputs, setSampleInputs] = useState({});
-  const [targetSample, setTargetSample] = useState('');
   const [rtSchedule, setRtSchedule] = useState('');
   const [outputDirectory, setOutputDirectory] = useState('');
   const [defaultOutput, setDefaultOutput] = useState('');
@@ -1156,7 +1153,6 @@ function App() {
   const useUpdated = !!integrationUpdate && !originalView && resultMode !== 'quant';
   const activeLog = page === '结果' && current?.id !== job?.id ? historyLog : logs;
   const paths = pathsText.split(/\r?\n/).map(p => p.trim().replace(/^"(.*)"$/, '$1')).filter(Boolean);
-  const targetPath = target.trim().replace(/^"(.*)"$/, '$1');
   const rtPath = rtSchedule.trim().replace(/^"(.*)"$/, '$1');
   const invalid = preview.samples.some(sample => sample.missing.length || sample.error);
   const {templateId: manualTemplateId, file: presetFile, form: taskForm} = taskPreset;
@@ -1185,24 +1181,17 @@ function App() {
     ...(customMs2 ? {ms2_auto_ratio: 'MS2 试算 L/H'} : {}),
   };
   const showOxtTargets = oxtOptions;
-  const perSample = !!manualTemplate && !oxtOptions;
-  const viewedSample = preview.samples.find(s => s.path === targetSample) || preview.samples[0];
-  const hasAssignments = perSample && preview.samples.some(s => sampleInputs[s.path]?.trim());
-  const sampleErrors = preview.sample_errors || {};
-  const targetRows = showOxtTargets ? preview.oxt_targets : hasAssignments
-    ? preview.sample_targets?.[viewedSample?.path] || [] : preview.targets;
+  const targetRows = showOxtTargets ? preview.oxt_targets : preview.targets;
   const rtError = preview.rt_error || (showOxtTargets ? preview.oxt_rt_error : preview.target_rt_error);
   const showScheduleOnly = !targetRows.length && !!preview.schedule.length;
   const targetColumns = showScheduleOnly
-    ? ['external_id', 'description', 'mz', 'charge', 'rt', 'rt_window', 'acquisition_im_range']
-    : [...(showOxtTargets ? ['sequence', 'label', 'charge', 'mz', 'rt', 'im']
-      : ['sequence', 'charge', 'mz', 'calculated_mz', 'rt']),
+    ? ['external_id', 'description', 'peptide', 'mz', 'charge', 'rt', 'rt_window', 'acquisition_im_range']
+    : ['protein_name', 'sequence', 'label', 'charge', 'mz', 'rt', 'im',
       ...(preview.schedule.length ? ['rt_window', 'acquisition_im_range'] : []),
-      ...(showOxtTargets ? ['rt_source', 'precursor_use'] : ['im', 'ionStatus', 'external_id'])];
+      ...(showOxtTargets ? ['rt_source', 'precursor_use'] : ['calculated_mz', 'ionStatus'])];
   const canStart = ready && !running && !checking && !starting && preview.samples.length &&
     manualTemplate && preview.groups[0]?.choice === manualTemplate.id &&
-    targetRows.length && !invalid && !rtError && (oxtOptions || !preview.target_error) &&
-    !Object.keys(sampleErrors).length && !invalidSettings;
+    targetRows.length && !invalid && !rtError && (oxtOptions || !preview.target_error) && !invalidSettings;
   const preferredColumns = (hasRatioPlot ? oxtColumns : resultColumns)[resultMode] || [];
   const resultOrder = preferredColumns.filter(key => result.columns.includes(key));
   const orderedColumns = resultOrder.length ? [...resultOrder, ...result.columns.filter(key => !resultOrder.includes(key))]
@@ -1286,8 +1275,7 @@ function App() {
     setChecking(true);
     const timer = setTimeout(async () => {
       try {
-        const next = await call('preview', paths, oxtOptions ? '' : targetPath, rtPath, manualTemplate?.id || '',
-          perSample ? sampleInputs : {});
+        const next = await call('preview', paths, '', rtPath, manualTemplate?.id || '');
         if (live) { setPreview(next); setError(''); }
       } catch (e) {
         if (live) { setPreview(emptyPreview); setError(e.message || String(e)); }
@@ -1296,7 +1284,7 @@ function App() {
       }
     }, 300);
     return () => { live = false; clearTimeout(timer); };
-  }, [ready, pathsText, targetPath, rtPath, templates, manualTemplate, sampleInputs]);
+  }, [ready, pathsText, rtPath, templates, manualTemplate]);
   useEffect(() => {
     if (!ready || !job?.id) return;
     let live = true;
@@ -1430,9 +1418,9 @@ function App() {
     try {
       const output = outputDirectory.trim().replace(/^"(.*)"$/, '$1');
       const options = quantitationPayload(manualTemplate, taskForm);
-      const next = await call('start', paths, oxtOptions ? '' : targetPath, manualTemplate.id, output,
+      const next = await call('start', paths, '', manualTemplate.id, output,
         options.algorithms, rtPath, options.ion_ranks, options.ms1_extraction, options.ms2_ppm,
-        perSample ? sampleInputs : {}, options.ms2_extraction, options.ion_mobility, options.qc,
+        null, options.ms2_extraction, options.ion_mobility, options.qc,
         options.integrate_all, options.rt_filter);
       setLogs(''); setJob(next); setShowLog(true);
     }
@@ -1488,13 +1476,12 @@ function App() {
               </div>
               <PathField name="Bruker .d 文件夹" value={pathsText} change={setPaths}
                 pick={() => pick('samples', setPaths)} multi disabled={!ready || running || starting} />
-              <PathField name="采集预设 CSV（预期 RT）" value={rtSchedule} change={setRtSchedule}
-                pick={() => pick('targets', setRtSchedule)} placeholder="可选，例如 prmPasefTargets.csv"
+              <PathField name="采集预设 CSV" value={rtSchedule} change={setRtSchedule}
+                pick={() => pick('targets', setRtSchedule)}
+                placeholder={oxtOptions ? '可选，例如 prmPasefTargets.csv' : '选择含 Peptide 列的 prmPasefTargets.csv'}
                 disabled={!ready || running || starting} />
               {rtError && <p className="pane-alert error" role="alert">{rtError}</p>}
-              {showOxtTargets ? <p className="muted">此预设定量 OXT 轻、重标。搜索其他肽段请选择通用 MS2 模板。</p> : manualTemplate &&
-                <PathField name="公共靶标 CSV" value={target} change={setTarget} placeholder="可选，也可在下方为每个样品输入目标肽段"
-                  pick={() => pick('targets', setTarget)} disabled={controlsDisabled} />}
+              {showOxtTargets && <p className="muted">此预设定量 OXT 轻、重标。搜索其他肽段请选择通用 MS2 模板。</p>}
               <PathField name="结果输出文件夹" value={outputDirectory} change={setOutputDirectory}
                 placeholder={defaultOutput} pick={() => pick('output', setOutputDirectory)}
                 disabled={!ready || running || starting} />
@@ -1512,8 +1499,8 @@ function App() {
               <button className="primary" type="button" onClick={start} disabled={!canStart}>
                 <span className="play" aria-hidden="true" />开始批量定量
               </button>
-              <button type="button" disabled={running || starting || (!pathsText && !target && !rtSchedule && !outputDirectory)}
-                onClick={() => { setPaths(''); setTarget(''); setSampleInputs({}); setTargetSample(''); setRtSchedule(''); setOutputDirectory(''); setError(''); }}>清空输入</button>
+              <button type="button" disabled={running || starting || (!pathsText && !rtSchedule && !outputDirectory)}
+                onClick={() => { setPaths(''); setRtSchedule(''); setOutputDirectory(''); setError(''); }}>清空输入</button>
               {checking && <span className="muted" role="status">正在检查输入…</span>}
             </div>
           </Pane>
@@ -1523,40 +1510,27 @@ function App() {
                 <div key={s.path}>{s.name} · {s.error || ('缺失 ' + s.missing.join('、'))}</div>)}
             </div>}
             <Table rows={preview.samples.map(s => ({...s, sample: s.name,
-              peptideInput: sampleErrors[s.path] ? '需检查' : sampleInputs[s.path]?.trim()
-                ? `单独指定 · ${preview.sample_targets?.[s.path]?.length ?? 0} 个前体` : targetPath ? '公共 CSV' : '待填写',
               status: s.error || (s.missing.length ? '缺失 ' + s.missing.join('、') : '齐全'),
               scan_range: s.scan_min == null ? '' : s.scan_min + '–' + s.scan_max}))}
-              columns={['sample', 'status', ...(perSample ? ['peptideInput'] : []), 'instrument', 'mode', 'scan_range', 'lc_method', 'path']}
-              columnLabels={{peptideInput: '目标肽段'}}
+              columns={['sample', 'status', 'instrument', 'mode', 'scan_range', 'lc_method', 'path']}
               empty="请选择 Bruker .d 文件夹。" />
           </Pane>
-          <Pane title={perSample ? '目标肽段' : showScheduleOnly ? '采集预设预览' : '靶标列表'}
+          <Pane title={showScheduleOnly ? '采集预设预览' : '靶标列表'}
             detail={showScheduleOnly ? `${preview.schedule.length} 个前体`
               : (showOxtTargets && targetRows.length ? 1 : new Set(targetRows.map(t => t.sequence)).size) + ' 条肽段 / ' + targetRows.length + ' 个前体'}
             className="fill-pane">
-            {perSample && viewedSample && <div className="sample-peptides">
-              <label>样品 <select value={viewedSample.path} onChange={e => setTargetSample(e.target.value)}>
-                {preview.samples.map(s => <option key={s.path} value={s.path}>{s.name} · {s.path}</option>)}
-              </select></label>
-              <label>本针目标肽段
-                <textarea rows={2} disabled={controlsDisabled} value={sampleInputs[viewedSample.path] || ''}
-                  onChange={e => setSampleInputs({...sampleInputs, [viewedSample.path]: e.target.value})}
-                  placeholder={'每行一条，例如 PEPTIDE，或 PEPTIDE,2,12.5,0.95'} />
-              </label>
-              <p className="muted">只填序列时，在公共靶标表或本针采集记录中查找。新靶标请填序列、电荷、RT（min）、1/K0。留空沿用公共 CSV。</p>
-              {sampleErrors[viewedSample.path] && <p className="error" role="alert">{sampleErrors[viewedSample.path]}</p>}
-            </div>}
             {!showOxtTargets && preview.target_error && <div role="alert" className="pane-alert error">{preview.target_error}</div>}
             <Table rows={(showScheduleOnly ? preview.schedule : targetRows).map(t => ({
               ...t, rt_window: rtPreview(t),
+              mz: t.acquisition_mz ?? t.mz,
               acquisition_im_range: t.acquisition_im_range?.join('–') || '—',
               rt_source: t.rt_source || (t.rt != null ? '模板' : '—'),
               precursor_use: t.charge === 1 ? '定量' : '诊断',
               ionStatus: t.products?.length ? t.products.length + ' 个指定碎片' : '按模板选取',
             }))}
-              columns={targetColumns} columnLabels={showOxtTargets ? {rt_window: 'RT 参考窗 (min)'} : {}}
-              empty={manualTemplate ? '载入靶标后显示预览。' : '请先载入预设。'} />
+              columns={targetColumns}
+              columnLabels={showScheduleOnly ? {external_id: 'External ID', description: 'Description'} : {}}
+              empty={manualTemplate ? '载入采集预设 CSV 后显示靶标。' : '请先载入预设。'} />
           </Pane>
         </div>
         <aside className="inspector" aria-label="采集与运行">

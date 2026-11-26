@@ -18,7 +18,7 @@ from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from inputs import (apply_prm_schedule, canonical, inspect_sample, read_prm_schedule, read_targets,
-                    resolve_sample_targets, rt_bounds, select_products)
+                    resolve_sample_targets, rt_bounds, select_products, targets_from_schedule)
 import oxt
 from integration_algorithms import (ALGORITHMS, ALGORITHM_LEVELS, DEFAULT_ALGORITHM, algorithm_ids, oxt_preview_settings,
                                     plot_algorithms, prepare_template, write_boundaries)
@@ -118,8 +118,9 @@ def transitions_csv(path, targets, template):
             for ion in target["products"]:
                 # Skyline stores explicit RT on the peptide node, so keep charge states in
                 # different lists when a peptide has per-precursor scheduling values.
+                protein = target.get("protein_name") or "PRM"
                 prefix = (["Explicit PRM", target["sky_name"]] if explicit
-                          else [f"PRM z{target['charge']}", target["sequence"]])
+                          else [f"{protein} z{target['charge']}", target["sequence"]])
                 w.writerow(prefix + [target["mz"], f"{ion['product_mz']:.6f}", target["charge"],
                                       ion["product_charge"], ion["fragment"], target["rt"],
                                       width, target["im"]] + (["1/K0"] if explicit else []))
@@ -215,6 +216,8 @@ def summarize(report, targets, runs, template, qc=None, rt_filter=None):
                           sequence=target["sequence"], charge=target["charge"], precursor_mz=target["mz"],
                           expected_rt=target["rt"], inverse_k0=target["im"],
                           template=template["name"], template_version=template["version"])
+            if "protein_name" in target:
+                common.update(protein_name=target["protein_name"], label=target["label"])
             if "rt_source" in target:
                 common.update(rt_start=low, rt_end=high, rt_source=target["rt_source"])
             rows = []
@@ -353,6 +356,11 @@ class Workbench:
                 targets = apply_prm_schedule(targets, schedule)
             except ValueError as error:
                 target_rt_error = str(error)
+        elif schedule and not preset and not target_file and template_id != "":
+            try:
+                targets = targets_from_schedule(schedule)
+            except ValueError as error:
+                target_error = str(error)
         return dict(samples=samples, groups=groups, oxt_targets=oxt_targets,
                     oxt_settings=oxt_preview_settings(preset) if preset else None,
                     sample_targets=sample_targets, sample_errors=sample_errors,
@@ -405,11 +413,11 @@ class Workbench:
             path, reason = next(iter(plan["sample_errors"].items()))
             raise ValueError(f"{Path(path).name}：{reason}")
         assigned = plan["sample_targets"]
-        if not fixed_oxt and (plan["target_error"] or not (targets or assigned)):
-            raise ValueError(plan["target_error"] or "请输入 PRM 靶标 CSV")
         rt_error = plan["rt_error"] or plan["oxt_rt_error" if fixed_oxt else "target_rt_error"]
         if rt_error:
             raise ValueError(rt_error)
+        if not fixed_oxt and (plan["target_error"] or not (targets or assigned)):
+            raise ValueError(plan["target_error"] or "请选择包含 Peptide 列的采集预设 CSV")
         executable = self.skyline()
         if not executable or not executable.is_file():
             raise ValueError("未找到 SkylineCmd.exe，请在参数模板页设置路径")
@@ -491,7 +499,7 @@ class Workbench:
                     job["rt_search_window"] = selected[0]["rt_search_window"]
                     job["expected_rt"] = selected[0]["expected_rt"]
                 elif not state["assigned"]:
-                    targets = apply_prm_schedule(targets, schedule)
+                    targets = apply_prm_schedule(targets, schedule) if target_file else targets_from_schedule(schedule)
             assigned = state["assigned"]
             if assigned:
                 if targets != plan["targets"] or schedule != plan["schedule"]:
@@ -735,7 +743,7 @@ class Workbench:
         verify_replicates(document, replicates)
         self._advance(folder, level=level)
 
-    def _apply_independent_ms1(self, folder, executable, document, replicates, picks):
+    def _apply_independent_boundaries(self, folder, executable, document, replicates, picks, *, level):
         # Skyline's boundary importer targets a sequence and charge, not an isotope label.
         # Integrate one label at a time on the same chromatogram cache, then restore both precursors.
         combined = ET.parse(document).getroot()
@@ -743,7 +751,7 @@ class Workbench:
             mod.set("relative_rt", "Overlapping")
         peptide, = combined.findall(".//peptide")
         original_cache = document.with_suffix(".skyd")
-        with TemporaryDirectory(prefix="ms1-boundaries-", dir=document.parent) as temporary:
+        with TemporaryDirectory(prefix="label-boundaries-", dir=document.parent) as temporary:
             staging = Path(temporary)
             for label, title in zip(oxt.LABELS, ("轻标", "重标")):
                 single = ET.fromstring(ET.tostring(combined))
@@ -757,18 +765,18 @@ class Workbench:
                 shutil.copyfile(original_cache, view.with_suffix(".skyd"))
                 bounds = document.parent / f"integration-boundaries-{label}.tsv"
                 write_boundaries(bounds, replicates, picks, label=label)
-                self._update(folder, level="ms1", stage=f"应用{title}积分边界")
+                self._update(folder, level=level, stage=f"应用{title}积分边界")
                 self._call(folder, executable, f"--in={view}", f"--import-peak-boundaries={bounds}",
-                           "--save", "--verbose-errors", cwd=staging, level="ms1")
+                           "--save", "--verbose-errors", cwd=staging, level=level)
                 native, = ET.parse(view).findall(".//peptide/precursor")
                 if native.get("charge") != "1" or native.get("isotope_label", "light") != label:
-                    raise ValueError(f"Skyline 返回的 MS1 {title}前体与目标不一致")
+                    raise ValueError(f"Skyline 返回的 {level.upper()} {title}前体与目标不一致")
                 original = next(p for p in peptide.findall("precursor")
                                 if p.get("charge") == "1" and p.get("isotope_label", "light") == label)
                 position = list(peptide).index(original)
                 peptide.remove(original)
                 peptide.insert(position, native)
-                self._advance(folder, level="ms1")
+                self._advance(folder, level=level)
 
             merged = staging / "combined.sky"
             write_xml(combined, merged)
@@ -776,9 +784,9 @@ class Workbench:
             output = staging / "validated"
             output.mkdir()
             final = output / document.name
-            self._update(folder, level="ms1", stage="保存轻、重标独立积分")
+            self._update(folder, level=level, stage="保存轻、重标独立积分")
             self._call(folder, executable, f"--in={merged}", f"--out={final}", "--verbose-errors",
-                       cwd=staging, level="ms1")
+                       cwd=staging, level=level)
             verify_replicates(final, replicates)
             for suffix in (".skyd", ".skyl", ".sky"):
                 finished = final.with_suffix(suffix)
@@ -786,7 +794,7 @@ class Workbench:
                     finished.replace(document.with_suffix(suffix))
                 elif suffix == ".skyl":
                     document.with_suffix(suffix).unlink(missing_ok=True)
-            self._advance(folder, level="ms1")
+            self._advance(folder, level=level)
 
     def _group_oxt(self, folder, executable, group, template, algorithms):
         samples = group["samples"]
@@ -882,7 +890,7 @@ class Workbench:
             write_json(dest / "integration-preset.json", preset)
             self._advance(folder, level=level)
             if algorithm.independent_labels:
-                self._apply_independent_ms1(folder, executable, document, replicates, picks)
+                self._apply_independent_boundaries(folder, executable, document, replicates, picks, level=level)
             else:
                 self._apply_oxt_boundaries(folder, executable, document, dest / "integration-boundaries.tsv",
                                            replicates, picks, "应用积分边界", level=level)
@@ -913,7 +921,7 @@ class Workbench:
                            for area in trace["areas"].values()):
                         raise ValueError(f"Skyline 仍保留无候选窗口的旧面积（{name}）")
                 else:
-                    tolerance = .00005 if algorithm.independent_labels else pick.get("cycle_s", 3.0) / 60 + .00001
+                    tolerance = .00005 if level == "ms1" and algorithm.independent_labels else pick.get("cycle_s", 3.0) / 60 + .00001
                     for label, stats in result.items():
                         if not algorithm.plan and not any(area is not None and area > 0 for area in stats["areas"].values()):
                             continue

@@ -136,11 +136,15 @@ def read_prm_schedule(path):
                 raise ValueError("列数超过表头")
             fields = {csv_field_name(key): (value or "").strip() for key, value in row.items()}
             width = fields.get(width_column)
+            description = fields.get("description", "")
             rows.append(dict(mz=number(fields["mass [m/z]"], "m/z"), charge=charge_value(fields["charge"]),
                              rt=number(fields[rt_column], "RT") / scale,
                              rt_width=number(width, "RT Range") / scale if width else None,
                              acquisition_im_range=acquisition_mobility_range(fields),
-                             external_id=fields.get("external id", ""), description=fields.get("description", "")))
+                             external_id=fields.get("external id", ""), description=description,
+                             label={"轻标": "light", "重标": "heavy"}.get(description, description.casefold()),
+                             peptide=fields.get("peptide", ""),
+                             line=reader.line_num))
         except (ValueError, TypeError) as error:
             raise ValueError(f"采集预设 CSV 第 {reader.line_num} 行：{error}") from error
     if not rows:
@@ -177,7 +181,10 @@ def apply_prm_schedule(targets, schedule, *, optional_charges=()):
             raise ValueError(f"采集预设无法唯一匹配前体：{identity}。请核对 m/z、电荷和 External ID。")
         index, match = matches[0]
         assigned.add(index)
-        values = {"rt": match["rt"], "rt_source": "采集预设"}
+        values = {"rt": match["rt"], "rt_source": "采集预设",
+                  "acquisition_external_id": match.get("external_id", ""),
+                  "acquisition_label": match.get("label", match.get("description", "").casefold()),
+                  "acquisition_peptide": match.get("peptide", "")}
         if match.get("acquisition_im_range"):
             values["acquisition_im_range"] = match["acquisition_im_range"]
         if match["rt_width"] is not None:
@@ -196,20 +203,49 @@ def residue_masses(sequence):
     return parts, masses
 
 
-def peptide(sequence, charge, q1):
+def peptide(sequence, charge, q1, *, minimum_tolerance=0):
     parts, masses = residue_masses(sequence)
     # The supplied Bruker CSV records CAM in Q1 but leaves it out of Description.
     plain = "".join(a for a, _ in parts)
     mz = (sum(masses) + WATER) / charge + PROTON
-    if abs(mz - q1) > q1 * IDENTITY_PPM / 1e6 and not any(m for _, m in parts) and "C" in plain:
+    tolerance = max(minimum_tolerance, q1 * IDENTITY_PPM / 1e6)
+    if abs(mz - q1) > tolerance and not any(m for _, m in parts) and "C" in plain:
         cam_mz = mz + plain.count("C") * CAM / charge
-        if abs(cam_mz - q1) <= q1 * IDENTITY_PPM / 1e6:
+        if abs(cam_mz - q1) <= tolerance:
             sequence = plain.replace("C", "C[+57.021464]")
             masses = [m + (CAM if a == "C" else 0) for a, m in zip(plain, masses)]
             mz = cam_mz
-    if abs(mz - q1) > q1 * IDENTITY_PPM / 1e6:
+    if abs(mz - q1) > tolerance:
         raise ValueError(f"{sequence} / z{charge}：CSV m/z {q1:.6f}，按序列计算为 {mz:.6f}")
     return plain, sequence, masses, mz
+
+
+def targets_from_schedule(schedule):
+    """Build MS2 targets from the precursor list used for Bruker acquisition."""
+    targets = {}
+    for row in schedule:
+        try:
+            protein = row["external_id"]
+            peptide_text = row["peptide"].upper()
+            if not protein or not peptide_text:
+                raise ValueError("External ID 须填写蛋白名称，Peptide 须填写目标肽段序列")
+            mobility = row["acquisition_im_range"]
+            if mobility is None:
+                raise ValueError("请填写有效的 Start IM [1/K0] 和 End IM [1/K0]")
+            plain, sequence, masses, mz = peptide(peptide_text, row["charge"], row["mz"], minimum_tolerance=0.01)
+            key = canonical(sequence), row["charge"]
+            if key in targets:
+                raise ValueError(f"肽段 {sequence} / z{row['charge']} 有多条前体记录，请核对")
+            target = dict(protein_name=protein, external_id=protein, label=row["label"], plain=plain, sequence=sequence,
+                          charge=row["charge"], mz=mz, acquisition_mz=row["mz"], calculated_mz=mz,
+                          rt=row["rt"], rt_source="采集预设", im=sum(mobility) / 2,
+                          acquisition_im_range=mobility, masses=masses, products=[], kind="peptide")
+            if row["rt_width"] is not None:
+                target["rt_width"] = row["rt_width"]
+            targets[key] = target
+        except ValueError as error:
+            raise ValueError(f"采集预设 CSV 第 {row['line']} 行：{error}") from error
+    return list(targets.values())
 
 
 def read_targets(path):

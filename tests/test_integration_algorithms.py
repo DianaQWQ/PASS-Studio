@@ -4,11 +4,46 @@ import unittest
 import xml.etree.ElementTree as ET
 
 import integration_algorithms as ia
+from ms1_boundaries import _edge_choices
 import oxt
 from tests.test_peak_rules import _gaussian_trace
 
 
 class IntegrationAlgorithmsTests(unittest.TestCase):
+    def test_ms1_peak_foot_checks_low_scans_after_isolated_rebound(self):
+        times = list(range(21))
+        profile = ia.custom_preset("ms1")["independent_ms1"]
+        # Starting at the apex, a dip and a single rebound precede two quiet scans.
+        signal = [0, 0, 0, 3, 4, 35, 5, 30, 40, 70, 100] + [0] * 10
+        for direction in (-1, 1):
+            with self.subTest(direction=direction):
+                trace = signal if direction < 0 else signal[::-1]
+                args = (times, trace, 10, 0, direction, (0, 20), 3.2, profile)
+                self.assertEqual(min(_edge_choices(*args))[2], 10 + 7 * direction)
+
+                # Two rising points can mark a separate feature. Keep the intervening valley.
+                sustained = trace.copy()
+                sustained[10 + 6 * direction] = 40
+                args = (times, sustained, 10, 0, direction, (0, 20), 3.2, profile)
+                self.assertEqual(min(_edge_choices(*args))[2], 10 + 4 * direction)
+
+    def test_ms2_each_label_has_its_own_boundary_and_peak_width(self):
+        times, heavy = _gaussian_trace(step_s=0.2, height=1000.0)
+        _, light = _gaussian_trace(step_s=0.2, height=500.0, shift_s=2.0, fwhm_s=2.2)
+        xics = {("heavy", "b6"): (times, heavy), ("light", "b6"): (times, light)}
+        profile = ia.custom_preset("ms2")
+        after = ia.propose_ms2(xics, profile, ("b6",), 1)
+        windows = after["boundaries_min"]
+        self.assertGreater(windows["light"][0], windows["heavy"][0])
+        self.assertGreater(windows["light"][1], windows["heavy"][1])
+        self.assertLess(after["peak_widths_s"]["light"], after["peak_widths_s"]["heavy"])
+        for label, (start, end) in windows.items():
+            self.assertLess(start, after["apices_min"][label])
+            self.assertLess(after["apices_min"][label], end)
+            self.assertGreaterEqual(after["scans"][label], profile["independent_ms2"]["minimum_scans"])
+        self.assertEqual(after["selected_ions"], ["b6"])
+        self.assertTrue(ia.ALGORITHMS["custom1_ms2"].independent_labels)
+
     def test_align_products_interpolates_and_rejects_large_gaps(self):
         profile = ia.custom_preset("ms2")
         times_h, heavy = _gaussian_trace(height=1000.0)

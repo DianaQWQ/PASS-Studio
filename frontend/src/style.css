@@ -127,11 +127,6 @@ textarea { display: block; resize: vertical; min-height: 53px; max-height: 100px
 .input-pane, .history-pane { flex: 0 0 auto; }
 .sample-pane { flex: 0 0 auto; max-height: max(106px, 35%); }
 .fill-pane { flex: 1 1 auto; min-height: 75px; }
-.data-panes:has(.sample-peptides) { overflow-y: auto; }
-.fill-pane:has(.sample-peptides) { min-height: 230px; }
-.sample-peptides { display: grid; gap: 5px; padding: 6px 9px; border-bottom: 1px solid var(--grid); }
-.sample-peptides label { display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 7px; align-items: start; }
-.sample-peptides textarea { resize: vertical; min-height: 38px; }
 .pane-alert {
   flex: 0 1 auto;
   max-height: 70px;

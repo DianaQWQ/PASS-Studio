@@ -136,21 +136,29 @@ def select_window(times, signals, baselines, peaks, fwhm, policy, limits):
     return min(candidates) if candidates else None
 
 
+def _shared_leading_edge(times, signals, baselines, peaks, start, end, fwhm, policy):
+    minimum_width = policy["total_width_fwhm"][0] * fwhm
+    last_start = min(min(peaks.values()) - 2, end - policy["minimum_scans"] + 1,
+                     bisect_right(times, times[end] - minimum_width) - 1)
+    cutoff = policy["leading_edge_fraction"]
+    thresholds = {}
+    for label in CHANNELS:
+        key = (label, "quant")
+        base = baselines[key]
+        thresholds[key] = base + cutoff * (signals[key][peaks[label]] - base)
+    for i in range(last_start, start, -1):
+        if all(max(signals[key][i], signals[key][i + 1]) <= limit for key, limit in thresholds.items()):
+            return i
+    return start
+
+
 def unresolved(flag):
     return {"status": "no_window", "reasons": [flag], "boundaries_min": None,
             "candidate_ratio": None, "screened_ratio": None}
 
 
-def propose(xics, preset, *, check_companion=False, check_sensitivity=True):
-    policy, qc, target = preset["window"], preset["review"], preset["target"]
-    required = TRACES if check_companion else tuple((label, "quant") for label in CHANNELS)
-    if not set(required) <= xics.keys():
-        return unresolved("missing_quant_or_companion_xic" if check_companion else "missing_quant_xic")
-    times = xics["heavy", "quant"][0]
-    deltas = (abs(t - v) for key in required for t, v in zip(times, xics[key][0]))
-    if any(len(xics[key][0]) != len(times) for key in required) or max(deltas) > qc["time_grid_tolerance_s"]:
-        return unresolved("incompatible_scan_grids")
-    signals = {key: xics[key][1] for key in required}
+def locate_paired_peaks(times, signals, preset):
+    policy, target = preset["window"], preset["target"]
     low, high = (value * 60 for value in target.get("rt_limits_min", (-math.inf, math.inf)))
     search = in_range(times, *apex_search_limits(target))
     if len(search) < 3:
@@ -176,11 +184,40 @@ def propose(xics, preset, *, check_companion=False, check_sensitivity=True):
     l = max(in_range(times, max(low, times[h] - radius), min(high, times[h] + radius)), key=light.__getitem__)
     if light[l] <= baselines["light", "quant"]:
         return unresolved("no_light_peak_above_local_baseline")
-    peaks = {"light": l, "heavy": h}
+    return dict(peaks={"light": l, "heavy": h}, limits=(low, high),
+                cycle=cycle, fwhm=fwhm, baselines=baselines)
+
+
+def propose(xics, preset, *, check_companion=False, check_sensitivity=True):
+    policy, qc = preset["window"], preset["review"]
+    required = TRACES if check_companion else tuple((label, "quant") for label in CHANNELS)
+    if not set(required) <= xics.keys():
+        return unresolved("missing_quant_or_companion_xic" if check_companion else "missing_quant_xic")
+    times = xics["heavy", "quant"][0]
+    deltas = (abs(t - v) for key in required for t, v in zip(times, xics[key][0]))
+    if any(len(xics[key][0]) != len(times) for key in required) or max(deltas) > qc["time_grid_tolerance_s"]:
+        return unresolved("incompatible_scan_grids")
+    signals = {key: xics[key][1] for key in required}
+    located = locate_paired_peaks(times, signals, preset)
+    if "peaks" not in located:
+        return located
+    peaks, baselines = located["peaks"], located["baselines"]
+    low, high = located["limits"]
+    cycle, fwhm = located["cycle"], located["fwhm"]
+    light, heavy = (signals[label, "quant"] for label in CHANNELS)
     selection = select_window(times, signals, baselines, peaks, fwhm, policy, (low, high))
     if selection is None:
         return unresolved("no_window_meets_width_and_sampling_limits")
     _, edge, start, end = selection
+    if "leading_edge_fraction" in policy:
+        start = _shared_leading_edge(times, signals, baselines, peaks, start, end, fwhm, policy)
+        fractions = []
+        for label in CHANNELS:
+            key = (label, "quant")
+            trace, base = signals[key], baselines[key]
+            height = trace[peaks[label]] - base
+            fractions.append(max(0.0, trace[start] - base, trace[end] - base) / height)
+        edge = max(fractions)
     flags = []
     if edge > policy["preferred_max_edge_fraction"]:
         flags.append("boundary_signal_elevated")
