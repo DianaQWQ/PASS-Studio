@@ -2,7 +2,6 @@
 from __future__ import annotations
 import csv, hashlib, json, os, tempfile, threading, unittest
 from pathlib import Path
-from unittest.mock import patch
 from zipfile import ZipFile,ZIP_DEFLATED
 from openpyxl import Workbook,load_workbook
 from app.input_import import ImportPlan,SampleColumn,materialize_plan,inspect_plan,digest,prepare_correction_protein
@@ -178,99 +177,6 @@ class PortableProjectTests(unittest.TestCase):
         with ZipFile(bundle) as source:
             self.assertTrue(any(name.endswith("own.txt") for name in source.namelist()))
             self.assertFalse(any(name.endswith("other.txt") for name in source.namelist()))
-
-class WorkspaceUITests(unittest.TestCase):
-    def setUp(self):
-        import app.main as main
-        self.temp=tempfile.TemporaryDirectory(prefix="proms-core-ui-");self.addCleanup(self.temp.cleanup);self.root=Path(self.temp.name)
-        self.patches=[patch.object(main,"RUNS_DIR",self.root/"runs"),patch.dict(os.environ,{},clear=False)]
-        for item in self.patches:item.start();self.addCleanup(item.stop)
-        os.environ.pop("PROMS_PASS_PATH_MAP",None)
-        self.app=main.ProMSApp();self.app.withdraw();self.addCleanup(self.app.destroy)
-
-    def test_specialist_only_project_restores_picked_ids_with_no_dataset_selections(self):
-        self.app._show_page("gallery")
-        graph = self.app.graph_panel
-        graph.select_module("kegg_bubble", source_values={"enrichment_path": "chart.tsv"},
-                            parameter_values={"selection_mode": "指定通路 ID", "term_ids": "dre00010, dre00020"})
-        state = self.app.capture_workspace()
-        state["graphs"]["selections"] = {}
-        self.app.apply_workspace(state)
-        graph = self.app.graph_panel
-        self.assertEqual(graph.active_key, "kegg_bubble")
-        self.assertEqual(graph.parameter_vars["term_ids"].get(), "dre00010, dre00020")
-        self.assertEqual(graph.source_vars["enrichment_path"].get(), "chart.tsv")
-
-    def test_session_restores_inputs_per_chart_settings_batch_rows_and_no_email(self):
-        self.app.analysis_vars["case_group"].set("Drug")
-        self.app.input_var.set("source.xlsx")
-        self.app._show_page("gallery")
-        graph=self.app.graph_panel
-        graph.select_dataset("protein",chart_keys=("pca","volcano"))
-        graph._edit_chart("volcano");graph.parameter_vars["font_size"].set("19")
-        graph._edit_chart("pca");graph.parameter_vars["font_size"].set("13")
-        self.app._show_page("presets")
-        panel=self.app.preset_panel
-        panel._append_row({"label":"batchA","protein_file":"a.xlsx"})
-        panel.david_email_var.set("excluded@example.invalid")
-        state=self.app.capture_workspace()
-        self.assertNotIn("excluded@example.invalid",json.dumps(state))
-        self.app.input_var.set("changed.xlsx")
-        self.app.apply_workspace(state)
-        self.assertEqual(self.app.input_var.get(),"source.xlsx")
-        graph=self.app.graph_panel;graph._edit_chart("volcano")
-        self.assertEqual(graph.parameter_vars["font_size"].get(),"19")
-        graph._edit_chart("pca")
-        self.assertEqual(graph.parameter_vars["font_size"].get(),"13")
-        self.assertEqual(list(self.app.preset_panel.rows.values())[0]["label"],"batchA")
-        self.assertEqual(self.app.preset_panel.david_email_var.get(),"excluded@example.invalid")
-
-    def test_wizard_maps_custom_header_and_applies_without_touching_raw(self):
-        raw,plan=raw_workbook(self.root)
-        from app.input_ui import ImportWizard
-        wizard=ImportWizard(self.app,"protein",str(raw))
-        self.addCleanup(lambda:wizard.destroy() if wizard.winfo_exists() else None)
-        wizard.header.set("2");wizard.read_preview()
-        for key,(var,_) in wizard.metadata.items():var.set(plan.metadata[key])
-        wizard.samples.delete(*wizard.samples.get_children())
-        wizard.case.set("Treatment");wizard.control.set("Control")
-        for sample in plan.samples:wizard.samples.insert("","end",values=(sample.column,sample.sample,sample.group))
-        selected=wizard.plan()
-        before=raw.read_bytes()
-        record=materialize_plan(selected,self.root/"runs")
-        self.app.apply_import(record)
-        self.assertEqual(raw.read_bytes(),before)
-        self.assertEqual(self.app.input_var.get(),record["input"])
-        self.assertEqual(self.app.analysis_vars["case_group"].get(),"Treatment")
-        wizard.close()
-
-    def test_saved_project_reopens_on_restart_with_draft_parameters(self):
-        import app.main as main
-        self.app.project_file=self.root/"session.proms.json"
-        self.app.input_var.set("chosen.xlsx")
-        self.app.analysis_vars["up_fc"].set("2.7")
-        self.assertTrue(self.app.save_project())
-        second=main.ProMSApp();self.addCleanup(second.destroy);second.withdraw()
-        second.update()
-        self.assertEqual(second.input_var.get(),"chosen.xlsx")
-        self.assertEqual(second.analysis_vars["up_fc"].get(),"2.7")
-        self.assertEqual(second.project_file,self.app.project_file)
-
-    def test_project_controls_and_import_actions_fit_minimum_windows(self):
-        from app.input_ui import ImportWizard
-        self.app.deiconify();self.app.geometry("1200x720");self.app.update()
-        button=self.app.project_file_button
-        self.assertTrue(button.winfo_viewable())
-        self.assertLessEqual(button.winfo_rooty()+button.winfo_height(),
-                             self.app.winfo_rooty()+self.app.winfo_height())
-        wizard=ImportWizard(self.app,"protein")
-        self.addCleanup(lambda:wizard.destroy() if wizard.winfo_exists() else None)
-        wizard.geometry("960x680");wizard.update()
-        self.assertLessEqual(wizard.apply_button.winfo_rooty()+wizard.apply_button.winfo_height(),
-                             wizard.winfo_rooty()+wizard.winfo_height())
-        self.assertLessEqual(wizard.apply_button.winfo_rootx()+wizard.apply_button.winfo_width(),
-                             wizard.winfo_rootx()+wizard.winfo_width())
-        wizard.close();self.app.withdraw()
 
 
 if __name__=="__main__":unittest.main()

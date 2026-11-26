@@ -1,12 +1,10 @@
 import csv
 import copy
 import hashlib
-import json
 import os
 from pathlib import Path
 import tempfile
 import threading
-import tkinter as tk
 import unittest
 import xml.etree.ElementTree as ET
 from unittest.mock import patch
@@ -16,7 +14,7 @@ from app.xlsx_reader import load_workbook
 from app.enrichment import read_david
 from app.proteomics import PipelineError, RunResult
 from app.output_paths import scoped_run_root
-from app.david_email_settings import email_variable, load_email, save_email
+from app.david_email_settings import load_email, save_email
 from test_david_background import PopulationClient
 
 
@@ -152,56 +150,12 @@ class DavidContactTests(unittest.TestCase):
         self.patch=patch.dict(os.environ,{'PROMS_PASS_USER_SETTINGS':str(self.root/'preferences.json')})
         self.patch.start();self.addCleanup(self.patch.stop)
 
-    def test_email_persists_across_app_instances_and_invalid_edits_preserve_last_valid(self):
-        root=tk.Tk();root.withdraw()
-        var=email_variable(root);var.set('user@example.invalid')
-        self.assertEqual(load_email(),'user@example.invalid')
-        self.assertIs(email_variable(root),var)
-        var.set('incomplete@');self.assertEqual(load_email(),'user@example.invalid')
-        root.destroy()
-        second=tk.Tk();second.withdraw()
-        try:
-            self.assertEqual(email_variable(second).get(),'user@example.invalid')
-            email_variable(second).set('');self.assertEqual(load_email(),'')
-        finally:second.destroy()
-
-    def test_paired_result_buttons_handoff_the_selected_direction(self):
-        import app.main as main
-        with patch.object(main,'RUNS_DIR',self.root/'runs'):
-            app=main.ProMSApp();app.withdraw()
-        try:
-            app._show_page('david');panel=app.david_panel
-            chart=self.root/'paired.xlsx';chart.write_bytes(b'fixture')
-            metrics={'status':'complete','stage':'david-enrichment','direction':'both','dataset':'protein',
-                     'species':'Siniperca chuatsi','id_type':'REFSEQ_PROTEIN','background_label':'自定义背景',
-                     'up_status':'complete','down_status':'complete','up_go_terms':'1','down_go_terms':'1',
-                     'up_kegg_terms':'1','down_kegg_terms':'1','go_terms':'2','kegg_terms':'2'}
-            result=RunResult(self.root,metrics,{'GO Chart':chart,'KEGG Chart':chart},'')
-            panel._show_result(result,'online')
-            buttons={button.cget('text'):button for button in panel.graph_actions.winfo_children()}
-            self.assertEqual(set(buttons),{'上调 · GO','下调 · GO','上调 · KEGG','下调 · KEGG'})
-            buttons['下调 · GO'].invoke()
-            self.assertEqual(app.graph_panel.parameter_vars['direction'].get(),'Down')
-            app.graph_panel.legacy.david_result_button.invoke()
-            self.assertEqual(app.graph_panel.parameter_vars['direction'].get(),'Down')
-            self.assertEqual(app.graph_panel.source_vars['enrichment_path'].get(),str(chart))
-        finally:app.destroy()
-
-    def test_david_and_presets_share_email_but_project_and_preset_export_exclude_it(self):
-        import app.main as main
-        with patch.object(main,'RUNS_DIR',self.root/'runs'):
-            app=main.ProMSApp();app.withdraw()
-        try:
-            app._show_page('david');panel=app.david_panel
-            self.assertEqual(panel.direction_var.get(),'上下调一起')
-            panel.email_var.set('shared@example.invalid')
-            app._show_page('presets');batch=app.preset_panel
-            self.assertIs(panel.email_var,batch.david_email_var)
-            self.assertEqual(batch.david_vars['direction'].get(),'上下调一起')
-            self.assertNotIn('shared@example.invalid',json.dumps(app.capture_workspace()))
-            before=app.capture_workspace();app.apply_workspace(before)
-            self.assertEqual(app.preset_panel.david_email_var.get(),'shared@example.invalid')
-        finally:app.destroy()
+    def test_local_email_preference_preserves_last_valid_value(self):
+        self.assertTrue(save_email('user@example.invalid'))
+        self.assertFalse(save_email('incomplete@'))
+        self.assertEqual(load_email(), 'user@example.invalid')
+        self.assertTrue(save_email(''))
+        self.assertEqual(load_email(), '')
 
 
 if __name__=='__main__':unittest.main()

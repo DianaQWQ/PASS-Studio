@@ -88,6 +88,7 @@ type Task = {
   workflow_job_id?: string;
   has_config?: boolean;
   has_batch_config?: boolean;
+  has_overview?: boolean;
   has_custom_config?: boolean;
   custom_scope?: string;
   id: string;
@@ -1939,6 +1940,19 @@ export default function App() {
                             >
                               复制参数
                             </Button>
+                            {currentTask.has_overview && (
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                onPress={() =>
+                                  void action(async () => {
+                                    await api("open", { task: currentTask.id, kind: "overview" });
+                                  })
+                                }
+                              >
+                                网页总览
+                              </Button>
+                            )}
                             <Button
                               variant="secondary"
                               size="sm"

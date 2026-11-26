@@ -34,18 +34,9 @@ class UnifiedOutputTests(unittest.TestCase):
             self.assertEqual(proteomics._inside_runs(str(result.run_dir)),Path(str(result.run_dir)).resolve())
             self.assertEqual(proteomics.RUNS_DIR.resolve(),Path(str(scope.run_root)).resolve())
     def test_unwritable_selected_root_aborts_before_backend_without_fallback(self):
-        import queue
-        from types import SimpleNamespace
-        from app.output_paths import route_worker
-        app=SimpleNamespace(results_library=self.library,events=queue.Queue(),active_project_name='A')
-        called=[]
-        @route_worker('main')
-        def worker(owner,stage):called.append(stage)
-        with patch.object(self.library,'execution_scope',side_effect=PermissionError('所选位置不可写')):
-            worker(app,'preprocess')
-        self.assertEqual(called,[])
-        stage,kind,error=app.events.get_nowait()
-        self.assertEqual((stage,kind),('preprocess','error'));self.assertIsInstance(error,PermissionError)
+        self.library.root.write_bytes(b'blocks creation of a results directory')
+        with self.assertRaises(OSError), self.library.execution_scope(project='A',dataset='protein',title='preprocess'):
+            self.fail('Processing started without a writable results directory')
         self.assertFalse((self.root/'software/runs').exists())
     def test_complete_tree_is_indexed_in_place_without_copying_or_renaming(self):
         with self.library.execution_scope(project='项目甲',dataset='protein',title='complete') as scope:result=self.result(scope.run_root)

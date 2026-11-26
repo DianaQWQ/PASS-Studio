@@ -1,12 +1,10 @@
 """Custom volcano input validity, explicit columns, and source isolation."""
 import csv,json,tempfile,threading,unittest
 from pathlib import Path
-from unittest.mock import patch
 from openpyxl import Workbook
 from app.graph_custom_volcano import read_custom_volcano,custom_thresholds
 from app.proteomics import PipelineError,PREPROCESS_FILES
 from app.preflight import check_dataset_graphs
-from app import graphs
 
 class CustomVolcanoTests(unittest.TestCase):
     def setUp(self):
@@ -60,23 +58,5 @@ class CustomVolcanoTests(unittest.TestCase):
             with self.assertRaises(PipelineError):custom_thresholds(bad)
     def test_preprocess_public_outputs_do_not_include_volcano_input(self):
         self.assertEqual(set(PREPROCESS_FILES.values()),{'pro_DE.xlsx','pro_centered.xlsx'})
-
-class CustomVolcanoUITests(unittest.TestCase):
-    def test_volcano_file_picker_preserves_other_chart_inputs_and_preprocess_has_no_legacy_button(self):
-        from app import main
-        with tempfile.TemporaryDirectory() as temp,patch.object(main,'RUNS_DIR',Path(temp)/'runs'):
-            app=main.ProMSApp();app.withdraw()
-            try:
-                app._show_page('preprocess');self.assertNotIn('火山图输入数据',app.output_buttons)
-                app._show_page('gallery');panel=app.graph_panel
-                panel.select_dataset('protein',chart_keys=('volcano','pca'))
-                previous=panel._chart_source('pca')
-                with patch('app.graph_ui.filedialog.askopenfilename',return_value=str(Path(temp)/'custom.csv')):
-                    panel.custom_volcano_button.invoke()
-                self.assertEqual(tuple(k for k,v in panel.chart_vars.items() if v.get()),('volcano','pca'))
-                self.assertTrue(panel._chart_source('volcano').endswith('custom.csv'))
-                self.assertEqual(panel._chart_source('pca'),previous)
-                self.assertIn('fc_column',panel.parameter_vars)
-            finally:app.destroy()
 
 if __name__=='__main__':unittest.main()

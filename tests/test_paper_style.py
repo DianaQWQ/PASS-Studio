@@ -90,20 +90,3 @@ class PaperStyleTests(unittest.TestCase):
         with patch.object(Figure,'savefig',capture): pdf=pdf_from_svg(svg,2,2,72)
         self.assertEqual(pixels[0][:3],(255,255,255))
         self.assertNotIn(b'/Subtype /Image',pdf)
-
-
-class PaperStyleUITests(unittest.TestCase):
-    def test_dialog_applies_single_column_and_separate_fonts(self):
-        import tkinter as tk
-        from app.paper_style import STYLE_FIELDS
-        from app.paper_style_ui import edit_style
-        root=tk.Tk();root.withdraw();self.addCleanup(root.destroy)
-        variables={field.key:tk.StringVar(root,value=field.default) for field in STYLE_FIELDS}
-        for key,value in [('font_size','11'),('width_in','5'),('height_in','4'),('dpi','300')]:variables[key]=tk.StringVar(root,value=value)
-        dialog=edit_style(root,variables);dialog.update()
-        def children(widget):
-            for child in widget.winfo_children():yield child;yield from children(child)
-        buttons={widget.cget('text'):widget for widget in children(dialog) if widget.winfo_class()=='TButton'}
-        buttons['单栏85mm'].invoke();buttons['应用到当前图形'].invoke()
-        self.assertAlmostEqual(float(variables['width_in'].get())*25.4,85,places=2)
-        self.assertEqual(variables['dpi'].get(),'600');self.assertEqual(variables['font_size'].get(),'9')

@@ -43,20 +43,3 @@ def save_email(value):
     finally:
         if temporary.exists(): temporary.unlink()
     return True
-
-
-def email_variable(app):
-    import tkinter as tk  # Historical workstation only; React uses load/save_email.
-    existing = getattr(app, 'david_contact_var', None)
-    if existing is not None:
-        return existing
-    variable = tk.StringVar(master=app, value=load_email())
-    app.david_contact_var = variable
-    def changed(*_args):
-        try:
-            save_email(variable.get())
-            app.david_contact_save_error = ''
-        except OSError as exc:
-            app.david_contact_save_error = str(exc)
-    variable.trace_add('write', changed)
-    return variable

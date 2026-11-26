@@ -33,7 +33,6 @@ def main():
         print('Frozen synthetic server PID '+str(process.pid),flush=True)
         raise SystemExit(process.wait())
     state=DesktopState(root/'preferences.json');state.settings={'project':'通用绘图合成验收','results_root':str(root/'results'),'rscript':''}
-    state.open_legacy=lambda:(_ for _ in ()).throw(AssertionError('Legacy forbidden'))
     presets.PRESETS_DIR=root/'presets'
     from app import david_email_settings
     david_email_settings.load_email=lambda:''

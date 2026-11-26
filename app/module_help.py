@@ -46,7 +46,7 @@ TOPICS = {
         ("肽段明细（第二部分）","pro.xlsx、ace.xlsx在首表Sheet1之后自动附加Peptide_quant，从本次evidence.txt保留所选样本的逐条肽段观测；用Peptide ID对应peptides.txt的id，精确补充Unique (Groups)和Unique (Proteins)。明细保留全部候选蛋白、Leading信息、分组ID、Raw file、原样本名和规范样本名，以及修饰、鉴定质量和Intensity。组唯一不等于单个蛋白唯一；Intensity不是蛋白LFQ，不向候选蛋白分摊或复制。末尾新增Type（原始值）、鉴定方式、修饰序列空缺原因三列：MATCH表示匹配转移，MS/MS表示直接鉴定；源类型缺失或未知时明确标记。Modified sequence保留原值，不按修饰名称补写位置；空白不代表未修饰，MS/MS记录为空时提示回查。整理报告汇总空白及其鉴定类型数量。共31列，Gene name (reference)与首表Gene name区分。第二部分仅附在原整理的pro/ace；向导input.xlsx及后续预处理输出不重复附带大肽段表，需回原整理工作簿查看。"),
         ("明细范围与缺文件","按明细记录自身反向库/污染物标志与本次设置筛选；不套用首表的肽段数或位点定位阈值，保留非唯一、未修饰肽段与空PEP/Score；PEP、Score和Mass error [ppm]的NaN写空并计数，不当作0，Intensity等定量字段的非有限值仍报错。缺evidence.txt时第二表只有表头并提醒；缺peptides.txt时可输出观测，但唯一性留空并提醒。超过Excel单表行数上限自动写Peptide_quant_2等续表，不截断。首表及后续算法保持原规则。"),
         ("输出与衔接","pro表第一行表头，ace第二行表头，与现有预处理内核一致。可一键载入两表和样本设计；整理不改变后续算法。原始TSV、NCBI注释快照、FASTA表头快照及全文件SHA256、参数和审计一起保存。"+COMMON_OUTPUT)),
-        ("app/maxquant_import.py","app/maxquant_ui.py")),
+        ("app/maxquant_import.py", "app/desktop_separated.py")),
     "overview": (
         "软件流程说明",
         (
@@ -119,7 +119,7 @@ TOPICS = {
             ("输出与记录", "本地格式通过不等于DAVID已识别；在线返回的映射比例及所选物种识别数量分别保留。生成去重编号列表、前景/背景审核、自定义文件快照、完整 Chart、GO/KEGG CSV 和日志。"
              "注册邮箱自动保存在本机用户设置，DAVID与预设页面共用；不保存到项目包、预设或结果参数。"+COMMON_OUTPUT),
         ),
-        ("app/david_analysis.py: run_david_analysis", "app/david_ui.py"),
+        ("app/david_analysis.py: run_david_analysis", "app/desktop_separated.py"),
     ),
     "gallery": (
         "绘图工作台",
@@ -130,7 +130,7 @@ TOPICS = {
              "通用火山图和差异热图沿用来源结果的差异阈值；修改预处理页面不会追溯改变已完成结果。"),
             ("结果与显示", COMMON_OUTPUT + FONT_NOTE),
         ),
-        ("app/data_workflow.py", "app/graphs.py", "app/graph_ui.py"),
+        ("app/data_workflow.py", "app/graphs.py", "app/desktop_custom.py"),
     ),
     "presets": (
         "预设批处理",
@@ -146,7 +146,7 @@ TOPICS = {
             ("失败续跑", "点击“继续未完成批次”，选择旧批次技术结果内的resume.json，恢复原输入和参数。核对文件与软件版本后复用成功步骤，重试失败步骤。修改过输入、参数、输出或软件版本时应重新运行。每次续跑保存到新目录，旧结果保留；旧版本没有续跑记录时不能直接续跑。"),
             ("结果", "生成批次汇总与逐模块结果。网页总览保存在本次任务输出目录的结果说明.html，与图表和完整结果同级；运行结束可点击“查看结果网页总览”，也可勾选结束后自动打开。部分成功、取消或全失败时按实际保存结果显示；新任务开始会清除上一任务的网页入口。请检查每项的实际状态；勾选模块不表示运行已成功。"+COMMON_OUTPUT),
         ),
-        ("app/presets.py", "app/preset_ui.py"),
+        ("app/presets.py", "app/desktop_batch.py"),
     ),
     "history": (
         "高级结果管理",
@@ -159,7 +159,7 @@ TOPICS = {
             ("预览", "使用滚轮或按钮缩放、拖动查看、适合窗口；这些操作不重绘、不改变导出分辨率。"),
             ("项目保存与迁移", "侧栏“项目文件 / 导入导出”保存输入、设计、参数、图形组合和批次状态；可导出包含输入的项目包，校验导入后继续分析。普通项目JSON仅保存状态和引用，完整迁移请使用项目包。"),
         ),
-        ("app/results_library.py", "app/results_history_ui.py", "app/zoom_preview.py"),
+        ("app/results_library.py", "app/desktop_api.py", "app/overview_report.py"),
     ),
 }
 
@@ -169,7 +169,7 @@ TOPICS["raw_preparation"] = ("原始结果整理",(
     ("筛选与参考","高级参数分为来源设置与各数据类型设置。同名参数按类型分别保存；实际筛选及配套参考记录在模块结果内。现有 MaxQuant 的同版注释与原始数值规则保持一致。"),
     ("MaxQuant肽段明细","pro.xlsx和ace.xlsx的首表Sheet1继续用于预处理；第二表Peptide_quant自动保留所选样本的肽段观测、全部候选蛋白、Leading/分组信息、原始强度、鉴定质量及两种唯一性。来源为evidence.txt，按Peptide ID与peptides.txt的id关联；不拆分或复制到各蛋白。明细包含非唯一和未修饰肽段，不按首表肽段数或定位概率过滤；Intensity不是蛋白LFQ；PEP、Score和质量误差的NaN按缺失写空并计数，不当作0，Intensity等定量字段的非有限值仍报错。末尾新增Type（原始值）、鉴定方式、修饰序列空缺原因三列：MATCH表示匹配转移，MS/MS表示直接鉴定；源类型缺失或未知时明确标记。Modified sequence保留原值，不按修饰名称补写位置；空白不代表未修饰，MS/MS记录为空时提示回查。整理报告汇总空白及其鉴定类型数量。共31列，Gene name (reference)与首表Gene name区分；第二部分仅附在原整理pro/ace，向导input.xlsx和后续输出不重复附带。缺来源文件时报告提醒，超Excel行限自动续表。"),
     ("预设组合","原始结果整理输出的表格按用途自动传给后续模块。只选择蛋白质组时不会声明乙酰化输出；后续需要的其他文件需单独提供。旧项目、预设与CSV可继续读取。"),
-    ("保存",COMMON_OUTPUT)),("app/preparation.py","app/preparation_builtins.py","app/preparation_ui.py"))
+    ("保存",COMMON_OUTPUT)),("app/preparation.py","app/preparation_builtins.py","app/desktop_separated.py"))
 TOPICS["maxquant_import"] = TOPICS["raw_preparation"]
 
 GRAPH_RULES = {

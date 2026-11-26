@@ -11,7 +11,7 @@ r_home = Path(os.environ["PROMS_PASS_R_HOME"]).resolve()
 r_library = Path(os.environ['PROMS_PASS_R_LIBRARY']).resolve()
 runtime = Path(os.environ['PROMS_PASS_RUNTIME']).resolve()
 frontend = Path(os.environ['PROMS_PASS_FRONTEND']).resolve()
-if not (project / "app" / "main.py").is_file():
+if not (project / "app" / "desktop.py").is_file():
     raise RuntimeError("Run PyInstaller from the ProMS PASS project directory")
 if not (r_home / "bin" / "x64" / "Rscript.exe").is_file():
     raise RuntimeError(f"Rscript.exe not found in {r_home}")
@@ -32,15 +32,7 @@ data_files += collect_data_files('webview')
 for distribution in importlib.metadata.distributions():
     data_files += copy_metadata(distribution.metadata['Name'])
 
-# The current product has only React/pywebview. Historical Tk source remains in
-# the repository and older releases, but no Tk shell or launcher is distributed.
-legacy_modules = {
-    'app.main','app.enrichment_picker','app.ui_theme','app.workflow_editor',
-    'app.workflow_inputs','app.zoom_preview',
-}
 app_modules = collect_submodules('app')
-legacy_modules.update(m for m in app_modules if m.endswith('_ui'))
-app_modules = [m for m in app_modules if m not in legacy_modules]
 
 a = Analysis(
     [str(project / "packaging" / "launcher.py")],
@@ -56,7 +48,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=sorted(legacy_modules)+['tkinter','_tkinter','PIL.ImageTk','matplotlib.backends.backend_tkagg'],
+    excludes=['tkinter', '_tkinter', 'PIL.ImageTk', 'matplotlib.backends.backend_tkagg'],
     noarchive=False,
 )
 pyz = PYZ(a.pure)

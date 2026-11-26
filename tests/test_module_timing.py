@@ -1,12 +1,10 @@
 """Controlled local timing checks. Simulated waits are not online analysis."""
 from pathlib import Path
-import json,tempfile,time,threading,tkinter as tk,unittest
-from unittest.mock import patch
+import json,tempfile,time,threading,unittest
 from app.output_paths import output_session,scoped_run_root,new_run_dir,comparison_scope
 from app.proteomics import RunResult,PipelineError
 from app.david_timing import span,timed_step,decision,_SESSION,_SPANS
-from app.runtime_progress import RuntimeMonitor,operation,emit
-from app.runtime_progress_ui import RuntimeSidebar
+from app.runtime_progress import emit
 from app.resume_store import Checkpoint
 
 class ModuleTimingTests(unittest.TestCase):
@@ -117,28 +115,5 @@ class ModuleTimingTests(unittest.TestCase):
    text=(result.run_dir/'module-timing.log').read_text(encoding='utf-8')
    self.assertIn('状态=reused 耗时=0.000000s',text);self.assertIn('状态=skipped 耗时=0.000000s',text)
    self.assertEqual(snapshot,{p:p.read_bytes() for p in old.run_dir.iterdir() if p.is_file()})
-
- def test_sidebar_live_module_step_and_failure(self):
-  with tempfile.TemporaryDirectory() as tmp:
-   root=tk.Tk();root.withdraw();monitor=RuntimeMonitor();panel=RuntimeSidebar(root,monitor)
-   entered=threading.Event();release=threading.Event()
-   @output_session
-   def task():
-    new_run_dir('pca')
-    with span('步骤','受控延迟'):
-     entered.set();release.wait(3);raise PipelineError('模拟失败')
-   def worker():
-    try:
-     with scoped_run_root(Path(tmp)),operation(monitor,'模拟任务'):task()
-    except PipelineError:pass
-   thread=threading.Thread(target=worker);thread.start()
-   try:
-    self.assertTrue(entered.wait(2));end=time.monotonic()+.5
-    while time.monotonic()<end:root.update();time.sleep(.01)
-    self.assertIn('受控延迟',panel.step_elapsed.get());self.assertIn('运行中',panel.step_elapsed.get())
-    self.assertEqual(str(panel.bar['mode']),'indeterminate')
-    release.set();thread.join(3);time.sleep(.3);root.update()
-    self.assertIn('失败',panel.step_elapsed.get());self.assertIn('受控延迟',panel.step_elapsed.get())
-   finally:release.set();thread.join(4);panel.destroy();root.destroy()
 
 if __name__=='__main__':unittest.main()

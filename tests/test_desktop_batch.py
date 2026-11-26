@@ -48,8 +48,6 @@ class DesktopBatchTests(unittest.TestCase):
 
     def test_all_original_csv_columns_round_trip_and_legacy_alias(self):
         self.assertEqual(self.batch.catalog()['draft_error'],'')
-        from app.preset_ui import CSV_FIELDS as legacy
-        self.assertEqual(CSV_FIELDS,legacy)
         self.assertEqual(CSV_FIELDS[-1],'graph_inputs')
         row={k:'value,\n'+str(i) for i,k in enumerate(CSV_FIELDS)}
         c={**self.config,'items':[row]}

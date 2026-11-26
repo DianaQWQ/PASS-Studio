@@ -6,8 +6,9 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from urllib.parse import quote
 
-from app.result_figures import figure_catalog, describe_metrics, write_figure_report
+from app.result_figures import current_figure_report, figure_catalog, describe_metrics, write_figure_report
 from app.results_library import ResultsLibrary
 from app.proteomics import RunResult
 
@@ -16,7 +17,7 @@ class ResultFigureTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
-        self.root = Path(self.temporary.name)
+        self.root = Path(self.temporary.name).resolve()
         self.library = ResultsLibrary(self.root / 'selected')
 
     def result(self, root, name, kind='pca', *, direction=''):
@@ -69,6 +70,109 @@ class ResultFigureTests(unittest.TestCase):
         self.assertEqual([item['direction'] for item in figures], ['上调','下调'])
         self.assertTrue(all('GO富集气泡图' in item['title'] for item in figures))
 
+    def test_direct_report_distinguishes_david_results_and_each_plot_table(self):
+        worksheets = {}
+        plots = {}
+        with self.library.execution_scope(project='A', dataset='protein', title='富集报告') as scope:
+            for name, direction in (('富集汇总', 'both'), ('上调', 'up'), ('下调', 'down')):
+                run = scope.run_root / '比较 1' / '富集结果' / name
+                run.mkdir(parents=True)
+                (run / 'run_info.tsv').write_text(
+                    f'key\tvalue\nstage\tdavid-enrichment\nstatus\tcomplete\ndataset\tprotein\n'
+                    f'comparison\t比较 1\ndirection\t{direction}\n', encoding='utf-8')
+                workbook = run / 'DAVID_results.xlsx'
+                workbook.write_bytes(b'david-result')
+                worksheets[name] = workbook
+            for kind in ('GO', 'KEGG'):
+                for name, direction in (('上调', 'up'), ('下调', 'down')):
+                    result = self.result(scope.run_root / kind, name, kind.lower(), direction=direction)
+                    run = result.run_dir
+                    (run / 'source').mkdir()
+                    (run / 'source' / 'DAVID_results.xlsx').write_bytes(b'david-input')
+                    first = run / 'plot_data.csv'
+                    second = run / 'enrichment_all.csv'
+                    first.write_text('term,fold\nshown,2\n', encoding='utf-8')
+                    second.write_text('term,fold\nshown,2\nfiltered,1\n', encoding='utf-8')
+                    plots[(kind, name)] = (first, second)
+        folder = scope.folder
+        page = (folder / '结果说明.html').read_text(encoding='utf-8')
+        enrichment = page.split('<section id="enrichment">', 1)[1].split('</section>', 1)[0]
+        self.assertEqual(enrichment.count('>XLSX</span>'), 3)
+        self.assertNotIn('/source/DAVID_results.xlsx', enrichment)
+        for name, workbook in worksheets.items():
+            url = quote(workbook.relative_to(folder).as_posix())
+            label = ('DAVID GO/KEGG 富集汇总（上下调）' if name == '富集汇总'
+                     else f'{name} · DAVID GO/KEGG 富集结果及成员基因')
+            self.assertIn(f'href="{url}">下载比较 1 · 蛋白组 · {label}</a>', enrichment)
+        cards = enrichment.split('<figure ')[1:]
+        self.assertEqual(len(cards), len(plots))
+        for (kind, direction), paths in plots.items():
+            title = f'蛋白组 · {direction} · {kind}富集气泡图'
+            card = next(card for card in cards if f'<h3>{title}</h3>' in card)
+            self.assertEqual(card.count('（CSV）</a>'), 2)
+            self.assertIn('class="plot-data"', card.partition('</header>')[0])
+            for path, label in zip(paths, ('图中条目', '筛选前条目')):
+                url = quote(path.relative_to(folder).as_posix())
+                self.assertIn(f'href="{url}">{kind} · {direction} · {label}（CSV）</a>', card)
+
+    def test_open_overview_uses_current_template_for_existing_task(self):
+        from unittest.mock import patch
+        from app.desktop_api import DesktopState
+        from app.overview_report import TEMPLATE_META
+
+        with self.library.execution_scope(project='A', dataset='protein', title='已有报告') as scope:
+            result = self.result(scope.run_root, 'pca')
+            table = result.run_dir / 'plot_data.csv'
+            table.write_text('sample,PC1\nA,1\n', encoding='utf-8')
+        report = scope.folder / '结果说明.html'
+        task = self.library.list_tasks()[0]
+        self.assertEqual(current_figure_report(task), report)
+        original = report.read_text(encoding='utf-8').replace(TEMPLATE_META, TEMPLATE_META.replace('"2"', '"1"'))
+        report.write_text(original, encoding='utf-8')
+        catalog = scope.folder / '图表清单.csv'
+        catalog_bytes = catalog.read_bytes()
+
+        state = DesktopState(self.root / 'preferences.json')
+        state.settings.update(project='A', results_root=str(self.library.root))
+        self.assertTrue(state.tasks()[0]['has_overview'])
+        with patch('app.desktop_api.os.startfile', create=True) as open_browser:
+            state.open_result({'task': task['id'], 'kind': 'overview'})
+        opened, = open_browser.call_args.args
+        self.assertEqual(opened, scope.folder / '结果说明（图表数据）.html')
+        self.assertEqual(current_figure_report(task), opened)
+        self.assertEqual(report.read_text(encoding='utf-8'), original)
+        self.assertEqual(catalog.read_bytes(), catalog_bytes)
+        page = opened.read_text(encoding='utf-8')
+        url = quote(table.relative_to(scope.folder).as_posix())
+        self.assertIn(TEMPLATE_META, page)
+        self.assertIn(f'href="{url}">PCA · 样本坐标（CSV）</a>', page)
+
+    def test_archived_plot_links_target_copied_tables_from_the_same_direction(self):
+        root = self.root / 'paired'
+        files = {}
+        for direction in ('Up', 'Down'):
+            result = self.result(root, direction, 'go', direction=direction)
+            files.update({f'{direction} · {label}': path for label, path in result.files.items()})
+            # Only the up-regulated plot has a registered table.
+            if direction == 'Up':
+                table = result.run_dir / 'plot_data.csv'
+                table.write_text('term,fold\nup,2\n', encoding='utf-8')
+                files['Up · 绘图数据'] = table
+        paired = RunResult(root, {'module': 'go_bubble', 'direction': 'both', 'dataset': 'protein'}, files, '')
+        task = self.library.archive_result(paired, project='A', dataset='protein', title='成对富集图')
+        folder = Path(task['folder'])
+        archived = next(Path(item['path']) for item in task['records'][0]['files']
+                        if item['label'] == 'Up · 绘图数据')
+        self.assertEqual(archived.read_bytes(), table.read_bytes())
+        self.assertNotEqual(archived.name, table.name)
+        page = (folder / '结果说明.html').read_text(encoding='utf-8')
+        cards = page.split('<figure ')[1:]
+        up = next(card for card in cards if '<h3>蛋白组 · 上调 · GO富集气泡图</h3>' in card)
+        down = next(card for card in cards if '<h3>蛋白组 · 下调 · GO富集气泡图</h3>' in card)
+        url = quote(archived.relative_to(folder).as_posix())
+        self.assertIn(f'href="{url}">GO · 上调 · 图中条目（CSV）</a>', up)
+        self.assertNotIn('class="plot-data"', down)
+
     def test_catalog_and_native_special_stage_names_are_identifiable(self):
         from app.graphs import catalog
         for spec in catalog():
@@ -84,6 +188,12 @@ class ResultFigureTests(unittest.TestCase):
                 self.assertEqual(figure['kind'], expected)
                 self.assertEqual(figure['dataset'], 'acetyl')
                 self.assertEqual(figure['direction'], '下调')
+
+    def test_custom_gene_set_names_are_preserved_in_figure_metadata(self):
+        for name in ('Mid_Down', '两组交集', 'Up'):
+            figure = describe_metrics({'dataset': '自定义基因集', 'kind': 'go', 'direction': name})
+            self.assertEqual(figure['direction'], name)
+            self.assertIn(name, figure['title'])
 
     def test_new_direct_output_uses_chinese_folder_and_keeps_technical_hashes(self):
         with self.library.execution_scope(project='A', dataset='protein', title='输出验证') as scope:

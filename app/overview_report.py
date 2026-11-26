@@ -3,8 +3,11 @@ from datetime import datetime
 from html import escape
 from pathlib import Path
 
+from app.result_figures import DATASETS
 from app.results_library import native_path
 
+
+TEMPLATE_META = '<meta name="proms-report-template-version" content="2">'
 
 STYLES = """
 :root{color-scheme:light;--ink:#152b30;--muted:#475e63;--accent:#145849;
@@ -60,6 +63,9 @@ tr+tr>*{border-top:1px solid var(--line)}
 figcaption{padding:10px 14px;border-top:1px solid var(--line);margin-top:auto}
 figcaption p{margin-bottom:6px}
 .links{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:.88rem}
+.plot-data{margin-top:8px;padding:7px 9px 8px;border-radius:7px;background:#edf6f1}
+.plot-data p{font-weight:650;margin:0 0 3px}
+.plot-data a{font-weight:620;overflow-wrap:anywhere}
 .status{padding:12px 15px;margin-top:15px}
 .status ul{margin:5px 0;padding-left:20px}
 .status li,pre,code{overflow-wrap:anywhere;white-space:pre-wrap}
@@ -90,7 +96,7 @@ PRIMARY_FILES = {
     "site_counts.csv": ("results", "乙酰化位点数量统计"),
     "pro.xlsx": ("results", "蛋白组整理结果"),
     "ace.xlsx": ("results", "乙酰化组整理结果"),
-    "david_results.xlsx": ("enrichment", "DAVID 富集条目与成员基因"),
+    "david_results.xlsx": ("enrichment", "DAVID GO/KEGG 富集结果及成员基因"),
     "go_chart.csv": ("enrichment", "GO 富集条目"),
     "kegg_chart.csv": ("enrichment", "KEGG 富集条目"),
 }
@@ -108,6 +114,37 @@ QUALITY = {"pca", "pearson", "rsd", "generic_pca", "generic_pearson", "generic_r
 HEATMAP = {"heatmap_six", "heatmap_mean", "generic_heatmap", "generic_mean_heatmap"}
 DIFFERENTIAL = {"volcano", "generic_volcano", "summary_bar", "site_volcano"}
 DIFFERENTIAL_HEATMAP = {"heatmap_six", "heatmap_mean"}
+DIRECTIONS = {"up": "上调", "down": "下调", "both": "上下调", "all": "全部"}
+
+PLOT_TABLES = {
+    "summary_bar": {"plot_data.csv": "上下调数量 · 统计数据"},
+    "volcano": {"volcano_data.csv": "火山图 · FC、P 值及差异分类",
+                "acetyl_volcano_data.csv": "乙酰化火山图 · FC、P 值及差异分类"},
+    "site_volcano": {"site_volcano_data.csv": "位点数量火山图 · 位点数和变化量"},
+    "pca": {"plot_data.csv": "PCA · 样本坐标"},
+    "pearson": {"plot_data.csv": "Pearson · 样本相关系数"},
+    "rsd": {"plot_data.csv": "RSD · 各组重复性数值"},
+    "heatmap_six": {"plot_data.csv": "六样本热图 · 样本值与标准化值"},
+    "heatmap_mean": {"plot_data.csv": "组均值热图 · 分组均值及绘图值"},
+    "generic_volcano": {"volcano_data.csv": "火山图 · FC、P 值及差异分类"},
+    "generic_pca": {"pca-scores.csv": "PCA · 样本坐标"},
+    "generic_pearson": {"plot-data.csv": "Pearson · 样本相关系数"},
+    "generic_rsd": {"rsd-values.csv": "RSD · 各组重复性数值"},
+    "generic_heatmap": {"plot-data.csv": "热图 · 绘图矩阵"},
+    "generic_mean_heatmap": {"plot-data.csv": "组均值热图 · 绘图矩阵"},
+    "generic_scatter": {"selected-input.csv": "散点图 · 坐标及标签"},
+    "generic_venn": {"selected-input.csv": "Venn 图 · 集合成员"},
+    "external_venn": {"venn_counts.csv": "Venn 图 · 交集及差集数量",
+                      "venn_membership.csv": "Venn 图 · 集合成员"},
+    "nine_quadrant": {"plot_data.csv": "九象限图 · 变化量及象限分类"},
+    "gene_venn": {"plot_data.csv": "鉴定基因 Venn 图 · 集合数据"},
+    "de_venn": {"plot_data.csv": "差异基因 Venn 图 · 集合数据"},
+    "composition": {"plot_data.csv": "数据组成 · 各层级数量"},
+    "de_bar": {"plot_data.csv": "差异基因数量 · 分组统计"},
+    "enzyme_coverage": {"plot_data.csv": "酶家族覆盖 · 分组统计"},
+    "enzyme_scatter_protein": {"plot_data.csv": "酶蛋白表达 · 散点数据"},
+    "enzyme_scatter_acetyl": {"plot_data.csv": "酶乙酰化 · 散点数据"},
+}
 
 
 def text(value):
@@ -134,20 +171,43 @@ def comparison(metrics):
 
 def label_context(record):
     metrics = record.get("metrics", {})
-    direction = metrics.get("direction")
-    wording = {"up": "上调", "down": "下调", "both": "上下调"}.get(str(direction).lower(), "")
+    wording = DIRECTIONS.get(str(metrics.get("direction", "")).lower(), "")
     case = str(comparison(metrics) or "").strip()
     return " · ".join(filter(None, (case, wording)))
+
+
+def enrichment_label(task, record, name, label):
+    metrics = record.get("metrics", {})
+    dataset = str(metrics.get("dataset") or task.get("dataset") or "")
+    direction = str(metrics.get("direction") or "")
+    if name == "david_results.xlsx" and direction.lower() == "both":
+        label = "DAVID GO/KEGG 富集汇总（上下调）"
+        direction = ""
+    return " · ".join(filter(None, (
+        str(comparison(metrics) or "").strip(), DATASETS.get(dataset, dataset),
+        str(metrics.get("set_name") or DIRECTIONS.get(direction.lower(), direction)), label,
+    )))
 
 
 def primary_files(task, folder, preview_folder, href):
     files = {"results": [], "enrichment": []}
     seen = set()
     for record in task.get("records", []):
-        entries = [(item, Path(item.get("source") or item["path"]).name.lower())
-                   for item in record.get("files", []) if item.get("path")]
-        ready = [(item, name) for item, name in entries
-                 if name in PRIMARY_FILES and present(item["path"], folder, preview_folder)]
+        ready = []
+        for item in record.get("files", []):
+            if not item.get("path"):
+                continue
+            origin = Path(item.get("source") or item["path"])
+            name = origin.name.lower()
+            if name not in PRIMARY_FILES:
+                continue
+            if PRIMARY_FILES[name][0] == "enrichment" and (
+                record.get("metrics", {}).get("stage") != "david-enrichment"
+                or origin.parent != Path(record.get("source_dir") or origin.parent)
+            ):
+                continue
+            if present(item["path"], folder, preview_folder):
+                ready.append((item, name))
         formats = {name for _, name in ready}
         for item, name in ready:
             if "david_results.xlsx" in formats and name in {"go_chart.csv", "kegg_chart.csv"}:
@@ -159,9 +219,11 @@ def primary_files(task, folder, preview_folder, href):
                 continue
             seen.add(url)
             section, label = PRIMARY_FILES[name]
-            context = label_context(record)
-            label = f"{context} · {label}" if context else label
-            if url.startswith("file:") and not task.get("legacy"):
+            if section == "enrichment":
+                label = enrichment_label(task, record, name, label)
+            elif context := label_context(record):
+                label = f"{context} · {label}"
+            if not task.get("legacy") and not native_path(item["path"]).is_relative_to(folder):
                 label += "（引用原任务）"
             kind = Path(name).suffix[1:].upper()
             action = link(f"下载{label}", url)
@@ -216,21 +278,44 @@ def figure_section(figure):
     return "figures"
 
 
-def figure_contexts(records):
-    contexts = {}
+def recorded_images(records):
+    images = {}
     for record in records:
-        context = label_context(record)
-        if not context:
-            continue
         for file in record.get("files", []):
-            for key in ("path", "source"):
-                value = file.get(key)
-                if value and Path(value).suffix.lower() in {".png", ".pdf", ".svg"}:
-                    contexts[native_path(value)] = context
-    return contexts
+            path = file.get("path")
+            if path and Path(path).suffix.lower() in {".png", ".pdf", ".svg"}:
+                images[native_path(path)] = (record, file)
+    return images
 
 
-def figure_card(figure, files, context, href, folder, preview_folder):
+def plot_data_links(figure, record, image, href, folder, preview_folder):
+    kind = figure.get("kind")
+    tables = PLOT_TABLES.get(kind, {})
+    if kind in {"go_bubble", "kegg_bubble"}:
+        prefix = " · ".join(filter(None, (kind.split("_")[0].upper(), figure.get("direction"))))
+        tables = {"plot_data.csv": f"{prefix} · 图中条目",
+                  "enrichment_all.csv": f"{prefix} · 筛选前条目"}
+    if not tables:
+        return ""
+    # Archived files can be flattened and renamed. Compare the original parents
+    # so two directions in one registered module still link to their own data.
+    image_parent = Path(image.get("source") or image["path"]).parent
+    by_name = {}
+    for item in record.get("files", []):
+        if not item.get("path"):
+            continue
+        origin = Path(item.get("source") or item["path"])
+        name = origin.name.lower()
+        if name in tables and origin.parent == image_parent and present(item["path"], folder, preview_folder):
+            by_name[name] = item["path"]
+    if not by_name:
+        return ""
+    controls = "".join(link(f"{label}（CSV）", href(by_name[name]))
+                       for name, label in tables.items() if name in by_name)
+    return f'<div class="plot-data"><p class="muted">图表数据</p><div class="links">{controls}</div></div>'
+
+
+def figure_card(figure, files, context, href, folder, preview_folder, data_links):
     title = text(figure.get("display_title", figure["title"]))
     context = f'<p class="muted">{text(context)}</p>' if context else ""
     controls = [link(action, href(files[key])) for key, action in (
@@ -251,18 +336,18 @@ def figure_card(figure, files, context, href, folder, preview_folder):
         description = " ".join(filter(None, (description, "图件引用自原任务位置。")))
     explanation = text(description)
     return (
-        f'<figure class="plot panel"><header><h3>{title}</h3>{context}</header>{preview}'
+        f'<figure class="plot panel"><header><h3>{title}</h3>{context}{data_links}</header>{preview}'
         f'<figcaption><p class="muted">{explanation}</p><div class="links">{"".join(controls)}</div></figcaption>'
         '</figure>'
     )
 
 
-def technical_links(preview_folder):
+def technical_links(preview_folder, href):
     paths = (
         ("图表清单.csv", "下载图表清单 CSV"),
         ("task.json", "查看完整文件与参数记录"),
     )
-    files = [link(label, name) for name, label in paths if (preview_folder / name).is_file()]
+    files = [link(label, href(name)) for name, label in paths if (preview_folder / name).is_file()]
     return f'<div class="links">{"".join(files)}</div>' if files else ""
 
 
@@ -279,25 +364,31 @@ def render_overview(task, figures, destination, *, href, feedback, dataset_label
     """Build one report for both direct outputs and tasks published by rename."""
     folder = native_path(task["folder"])
     preview_folder = native_path(destination).parent
-    downloads = primary_files(task, folder, preview_folder, href)
-    contexts = figure_contexts(task.get("records", []))
+    artifact_folder = folder if task.get("legacy") else preview_folder
+    downloads = primary_files(task, folder, artifact_folder, href)
+    images = recorded_images(task.get("records", []))
     figures_by_section = {section: [] for section, _ in ARTIFACTS}
     chart_kinds = set()
     shown = 0
     formats = 0
     for figure in figures:
         files = {ext: path for ext, path in figure["files"].items()
-                 if present(path, folder, preview_folder)}
+                 if present(path, folder, artifact_folder)}
         if not files:
             continue
         shown += 1
         formats += len(files)
         chart_kinds.add(figure.get("kind"))
         key = figure_section(figure)
-        provenance = figure.get("sources", files)
-        context = next((contexts[native_path(path)] for path in provenance.values()
-                        if native_path(path) in contexts), figure.get("comparison", ""))
-        figures_by_section[key].append(figure_card(figure, files, context, href, folder, preview_folder))
+        registered = next((match for path in (*files.values(), *figure.get("sources", {}).values())
+                           if (match := images.get(native_path(path))) is not None), None)
+        context = figure.get("comparison", "")
+        data_links = ""
+        if registered:
+            record, image = registered
+            context = label_context(record) or context
+            data_links = plot_data_links(figure, record, image, href, folder, artifact_folder)
+        figures_by_section[key].append(figure_card(figure, files, context, href, folder, artifact_folder, data_links))
 
     counts = counts_table(task.get("records", []))
     status = STATUS.get(task.get("status"), str(task.get("status", "")))
@@ -326,10 +417,11 @@ def render_overview(task, figures, destination, *, href, feedback, dataset_label
     source_values = task.get("source_dirs", [])
     source_list = ("<ul>" + "".join(f"<li><code>{text(path)}</code></li>" for path in source_values) + "</ul>"
                    if source_values else "")
+    technical_href = str if task.get("legacy") else lambda name: href(folder / name)
     technical = (
         '<section id="technical"><h2>运行与留档</h2><div class="record panel">'
         f'<details{open_details}><summary>运行详情与实际筛选条件</summary>{run_details}'
-        f'{technical_links(preview_folder)}{source_list}</details></div></section>'
+        f'{technical_links(preview_folder, technical_href)}{source_list}</details></div></section>'
     )
     nav.append(link("运行与留档", "#technical"))
     context = " · ".join(str(v) for v in (task.get("project"), display_time(task.get("created_at"))) if v)
@@ -337,7 +429,7 @@ def render_overview(task, figures, destination, *, href, feedback, dataset_label
     return (
         '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
-        '<meta name="proms-report-template-version" content="1">'
+        f'{TEMPLATE_META}'
         f'<title>{title}</title><style>{STYLES}</style></head><body><div class="layout">'
         f'<aside><nav aria-label="结果导航">{"".join(nav)}</nav></aside><main>'
         f'<header class="hero"><div><p class="hero-eyebrow">{text(dataset_label or "分析结果")}</p>'

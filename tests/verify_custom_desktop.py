@@ -114,7 +114,6 @@ def main():
     david_analysis.DavidSOAPClient=offline_service
     state=DesktopState(root/'preferences.json')
     state.settings={'project':'自定义迁移合成验收','results_root':str(root/'results'),'rscript':os.environ.get('PROMS_PASS_RSCRIPT','')}
-    state.open_legacy=lambda: (_ for _ in ()).throw(AssertionError('Legacy window forbidden during acceptance'))
     server=DesktopServer(state)
     connection={'url':server.url,'output':str(root),'fixtures':source,'scope':'synthetic local React/Python/R; DAVID offline injected interface fixture','version':state.bootstrap()['version']}
     (root/'connection.json').write_text(json.dumps(connection,ensure_ascii=False,indent=2),encoding='utf-8')

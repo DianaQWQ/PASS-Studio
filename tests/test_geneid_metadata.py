@@ -49,10 +49,7 @@ class GeneIDTests(unittest.TestCase):
   self.reference([('P2','gene2','123')]);self.assertEqual(list(ncbi_annotations(self.fx.reference)),[('P2','gene2','')])
   p=self.fx.root/'x.gff';p.write_text('##gff-version 3\nchr\tN\tgene\t1\t8\t.\t+\t.\tID=g;Name=LOC999;Dbxref=GeneID:234\nchr\tN\tCDS\t1\t8\t.\t+\t0\tParent=g;protein_id=P2\n',encoding='utf-8')
   self.assertEqual(list(ncbi_annotations(p,include_geneid=True)),[('P2','LOC999','','234')])
- def test_removed_symbol_selectors_and_old_recipe_require_choice(self):
-  from app.david_ui import ID_CHOICES
-  from app.preset_ui import DAVID_IDS
-  self.assertEqual(set(ID_CHOICES.values()),{'REFSEQ_PROTEIN','ENTREZ_GENE_ID'});self.assertEqual(ID_CHOICES,DAVID_IDS)
+ def test_old_symbol_recipe_requires_an_explicit_choice(self):
   raw=dict(schema_version=presets.PRESET_SCHEMA_VERSION,name='旧编号',stages=['david_enrichment'],design_file='',analysis={},plot={},david_settings={'species':'Siniperca chuatsi','id_type':'OFFICIAL_GENE_SYMBOL'})
   original=json.dumps(raw,sort_keys=True);p=presets.decode_preset(raw)
   self.assertIn('重新选择',p.migration_note);self.assertEqual(p.david_settings['id_type'],'OFFICIAL_GENE_SYMBOL');self.assertEqual(original,json.dumps(raw,sort_keys=True))
@@ -65,10 +62,3 @@ class GeneIDTests(unittest.TestCase):
   book.active.append(['Gene name','NCBI GeneID']);book.active.append(['LOC999','123']);book.save(path)
   with patch('app.david_analysis._source',return_value=(RunResult(self.fx.root,{'stage':'preprocess'},{},''),path,'Up')):
    self.assertEqual(select_table(self.fx.root,'protein','up','ENTREZ_GENE_ID').genes,('123',))
- def test_old_symbol_GUI_actions_stop_with_clear_reselection_notice(self):
-  from app.david_ui import DavidPanel
-  from types import SimpleNamespace
-  fake=SimpleNamespace(app=SimpleNamespace(running=False),id_type_var=SimpleNamespace(get=lambda:'Official Gene Symbol'))
-  for method,args in ((DavidPanel._edit_custom,()),(DavidPanel._start,(True,))):
-   with patch('app.david_ui.messagebox.showerror') as show:
-    method(fake,*args);self.assertIn('重新选择',show.call_args.args[1])

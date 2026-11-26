@@ -263,7 +263,7 @@ def materialize_figures(figures, destination, *, previous=()):
 
 
 @timed_step('图集网页导出')
-def write_figure_report(task, destination):
+def write_figure_report(task, destination, *, refresh_view=False):
     from app.batch_feedback import task_feedback
     from app.overview_report import render_overview
 
@@ -284,17 +284,18 @@ def write_figure_report(task, destination):
         text = str(value)
         return "'" + text if text.lstrip().startswith(('=', '+', '-', '@')) else text
 
-    with (destination.parent / '图表清单.csv').open('w', encoding='utf-8-sig', newline='') as stream:
-        writer = csv.writer(stream)
-        writer.writerow(('图名', '分类', '用途说明', '比较方向', '格式', '文件位置', '原始模块位置'))
-        for figure in figures:
-            for extension in FORMATS:
-                if extension not in figure['files']:
-                    continue
-                path = figure['files'][extension]
-                writer.writerow(tuple(csv_text(value) for value in (
-                    figure.get('display_title', figure['title']), figure['category'], figure['description'],
-                    figure.get('comparison', ''), extension[1:].upper(), href(path), figure['source_dir'])))
+    if not refresh_view:
+        with (destination.parent / '图表清单.csv').open('w', encoding='utf-8-sig', newline='') as stream:
+            writer = csv.writer(stream)
+            writer.writerow(('图名', '分类', '用途说明', '比较方向', '格式', '文件位置', '原始模块位置'))
+            for figure in figures:
+                for extension in FORMATS:
+                    if extension not in figure['files']:
+                        continue
+                    path = figure['files'][extension]
+                    writer.writerow(tuple(csv_text(value) for value in (
+                        figure.get('display_title', figure['title']), figure['category'], figure['description'],
+                        figure.get('comparison', ''), extension[1:].upper(), href(path), figure['source_dir'])))
 
     page = render_overview(
         task,
@@ -304,4 +305,38 @@ def write_figure_report(task, destination):
         feedback=task_feedback(task),
         dataset_label=DATASETS.get(task.get('dataset'), task.get('dataset', '')),
     )
-    destination.write_text(page, encoding='utf-8')
+    with destination.open('x' if refresh_view else 'w', encoding='utf-8') as stream:
+        stream.write(page)
+
+
+def current_figure_report(task):
+    """Use current report markup for saved runs while preserving the archived view."""
+    from app.overview_report import TEMPLATE_META
+
+    def is_current(path):
+        if not path.is_file():
+            return False
+        with path.open('rb') as stream:
+            if TEMPLATE_META.encode('ascii') not in stream.read(4096):
+                return False
+            stream.seek(-len(b'</html>'), os.SEEK_END)
+            return stream.read() == b'</html>'
+
+    folder = _path(task['folder'])
+    report = folder / '结果说明.html'
+    if not report.is_file() or is_current(report):
+        return report
+
+    revision = 1
+    while True:
+        suffix = f' {revision}' if revision > 1 else ''
+        updated = folder / f'结果说明（图表数据{suffix}）.html'
+        if not updated.exists():
+            try:
+                write_figure_report(task, updated, refresh_view=True)
+                return updated
+            except FileExistsError:
+                pass
+        if is_current(updated):
+            return updated
+        revision += 1

@@ -2,7 +2,6 @@
 import tempfile
 import threading
 import time
-import tkinter as tk
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -10,7 +9,6 @@ from app import david_analysis as d
 from app.david_timing import timed_run, timing_target, timed_excel, _SESSION
 from app.proteomics import RunResult, PipelineError
 from app.runtime_progress import RuntimeMonitor, operation
-from app.runtime_progress_ui import RuntimeSidebar
 from test_david_analysis import _Response, _soap_reply
 
 SECRET_EMAIL='private-contact@example.invalid'
@@ -119,10 +117,10 @@ class TimingTests(unittest.TestCase):
             text=(Path(directory)/'david-timing.log').read_text(encoding='utf-8')
             self.assertIn('耗时=2.750000s',text)
 
-    def test_sidebar_live_wait_and_cancel_waits_for_original_response(self):
+    def test_cancellation_waits_for_original_response(self):
         with tempfile.TemporaryDirectory() as directory:
             folder=Path(directory);entered=threading.Event();release=threading.Event();cancel=threading.Event()
-            monitor=RuntimeMonitor();errors=[];root=tk.Tk();root.withdraw();panel=RuntimeSidebar(root,monitor)
+            monitor=RuntimeMonitor();errors=[]
             class Opener:
                 def open(self,request,timeout):
                     entered.set();release.wait(3)
@@ -133,17 +131,13 @@ class TimingTests(unittest.TestCase):
             thread=threading.Thread(target=worker)
             try:
                 thread.start();self.assertTrue(entered.wait(2))
-                until=time.monotonic()+.6
-                while time.monotonic()<until:root.update();time.sleep(.02)
-                self.assertIn('addList',panel.interface.get());self.assertIn('等待响应',panel.interface.get())
-                self.assertEqual(str(panel.bar['mode']),'indeterminate')
-                cancel.set();time.sleep(.3);root.update()
-                self.assertTrue(thread.is_alive());self.assertIn('已请求取消',panel.interface.get())
-                release.set();thread.join(3);time.sleep(.3);root.update()
-                self.assertFalse(errors);self.assertEqual(panel.status.get(),'已取消')
-                self.assertIn('addList',panel.interface.get());self.assertIn('已取消',panel.interface.get())
+                cancel.set()
+                self.assertTrue(thread.is_alive())
+                release.set();thread.join(3)
+                self.assertFalse(thread.is_alive())
+                self.assertFalse(errors)
                 self.assertIn('cancelled=1',(folder/'david-timing.log').read_text(encoding='utf-8'))
             finally:
-                release.set();thread.join(4);panel.destroy();root.destroy()
+                release.set();thread.join(4)
 
 if __name__=='__main__':unittest.main()

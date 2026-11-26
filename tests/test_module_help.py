@@ -2,7 +2,6 @@
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 from app.graphs import catalog, GraphSpec
 from app.module_help import graph_help, topic_help
@@ -55,75 +54,6 @@ class ModuleHelpTests(unittest.TestCase):
     def test_contact_details_are_excluded_from_parameter_copy(self):
         self.assertNotIn("private@example.invalid",
                          topic_help("david", {"email": "private@example.invalid"}).text())
-
-
-class ModuleHelpUITests(unittest.TestCase):
-    def setUp(self):
-        import app.main as main
-        self.temp = tempfile.TemporaryDirectory(prefix="proms-help-")
-        self.addCleanup(self.temp.cleanup)
-        self.runs_patch = patch.object(main, "RUNS_DIR", Path(self.temp.name) / "runs")
-        self.runs_patch.start()
-        self.addCleanup(self.runs_patch.stop)
-        self.app = main.ProMSApp()
-        self.app.geometry("1180x760")
-        self.app.update()
-        self.addCleanup(self.app.destroy)
-
-    def test_every_page_corner_button_opens_readonly_contextual_help(self):
-        for page in ("preprocess", "acetyl", "david", "presets", "gallery", "history", "overview"):
-            with self.subTest(page=page):
-                self.app._show_page(page)
-                self.app.update()
-                self.assertTrue(self.app.module_help_button.winfo_viewable())
-                self.app.module_help_button.invoke()
-                window = self.app._module_help_window
-                self.app.update()
-                self.assertEqual(str(window.body.cget("state")), "disabled")
-                self.assertGreater(len(window.body.get("1.0", "end")), 100)
-                window.close()
-
-    def test_live_values_refresh_and_window_reuse(self):
-        self.app.analysis_vars["up_fc"].set("2.5")
-        self.app.module_help_button.invoke()
-        first = self.app._module_help_window
-        self.assertIn("上调 FC 阈值：2.5", first.document.text())
-        self.app.analysis_vars["up_fc"].set("3.5")
-        self.app.module_help_button.invoke()
-        self.assertIs(first, self.app._module_help_window)
-        self.assertIn("上调 FC 阈值：3.5", first.document.text())
-        first.close()
-
-    def test_each_chart_question_is_bound_to_its_chart_and_current_values(self):
-        self.app._show_page("gallery")
-        panel = self.app.graph_panel
-        panel.select_dataset("acetyl", chart_keys=("pca",))
-        panel.parameter_vars["font_size"].set("15")
-        panel.chart_help_buttons["pca"].invoke()
-        window = self.app._module_help_window
-        self.assertIn("乙酰化组", window.document.title)
-        self.assertIn("字体大小（pt）：15", window.document.text())
-        panel.chart_help_buttons["pearson"].invoke()
-        self.assertIn("Pearson", window.document.title)
-        self.assertIn("0 仍参与", window.document.text())
-        self.assertEqual(panel._editing_chart, "pca")  # Help must not select or run a chart.
-        for spec in catalog():
-            panel.select_module(spec.key)
-            self.assertIn(spec.label, panel.help_document().title)
-        window.close()
-        self.assertFalse(self.app.running)
-
-    def test_modal_parent_grab_is_restored(self):
-        import tkinter as tk
-        from app.help_ui import show_help
-        dialog = tk.Toplevel(self.app)
-        dialog.grab_set()
-        window = show_help(dialog, topic_help("presets"))
-        self.assertIs(window.grab_current(), window)
-        window.close()
-        self.assertIs(dialog.grab_current(), dialog)
-        dialog.grab_release()
-        dialog.destroy()
 
 
 if __name__ == "__main__":

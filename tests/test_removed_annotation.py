@@ -98,34 +98,4 @@ class AnnotationRetirementTests(unittest.TestCase):
         with self.assertRaisesRegex(PipelineError,'校验失败'):load_legacy_annotation_result(folder)
 
 
-class AnnotationRetirementUITests(unittest.TestCase):
-    def setUp(self):
-        import app.main as main
-        temporary=tempfile.TemporaryDirectory();self.addCleanup(temporary.cleanup)
-        self.root=Path(temporary.name)
-        patcher=patch.object(main,'RUNS_DIR',self.root/'runs');patcher.start();self.addCleanup(patcher.stop)
-        self.app=main.ProMSApp();self.app.withdraw();self.addCleanup(self.app.destroy)
-
-    def test_no_navigation_buttons_or_preset_controls_remain(self):
-        self.assertNotIn('annotation',self.app.nav_buttons)
-        self.assertFalse(hasattr(self.app,'annotation_panel'))
-        self.app._show_page('preprocess')
-        self.assertFalse(hasattr(self.app,'annotation_button'))
-        self.app._show_page('presets')
-        self.assertNotIn('gene_annotation',self.app.preset_panel.stage_vars)
-        state=self.app.capture_workspace()
-        self.assertNotIn('annotation',state)
-        self.assertNotIn('annotation',state['presets'])
-        self.assertNotIn('gene_annotation_dir_var',state['inputs'])
-
-    def test_old_project_restores_without_removed_page_or_controls(self):
-        state=self.app.capture_workspace()
-        state.update(current_page='annotation',annotation={'species':'Siniperca chuatsi'})
-        state['inputs']['gene_annotation_dir_var']='historical-only'
-        warnings=self.app.apply_workspace(state)
-        self.assertEqual(self.app.current_page,'overview')
-        self.assertTrue(any('LOC注释模块已移除' in item for item in warnings))
-        self.assertFalse(hasattr(self.app,'annotation_panel'))
-
-
 if __name__=='__main__':unittest.main()

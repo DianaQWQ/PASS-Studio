@@ -375,6 +375,7 @@ class DesktopState:
         tasks = self.library.list_tasks(project=self.settings['project'])
         for task in tasks:
             task['figures'] = figure_catalog(task)
+            task['has_overview'] = (native_path(task['folder']) / '结果说明.html').is_file()
             task['has_config'] = (native_path(task['folder']) / 'analysis-config.json').is_file()
             if task['has_config']:
                 try:
@@ -421,7 +422,9 @@ class DesktopState:
     def open_result(self, values):
         task = self._task(values['task'])
         if values.get('kind') == 'overview':
-            path = native_path(task['folder']) / '结果说明.html'
+            from app.result_figures import current_figure_report
+            with self.lock:
+                path = current_figure_report(task)
         else:
             path = self.artifact(task['id'], values['path']) if values.get('path') else native_path(task['folder'])
         if not path.exists():
@@ -459,9 +462,6 @@ class DesktopState:
         suggestions=info.get('suggested_options',{})
         return {**info,'suggested_options':{k:v for k,v in suggestions.items() if k in allowed},
                 'source_metadata':{k:v for k,v in suggestions.items() if k not in allowed}}
-
-    def open_legacy(self):
-        raise ValueError('新版仅提供 React 界面，旧窗口入口已移除。')
 
     def check(self, values):
         from app.preflight import check_protein, check_acetyl, check_dataset_graphs

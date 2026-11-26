@@ -1,11 +1,10 @@
 """Direct-only import behavior, legacy rejection and background scope regressions."""
-import json,tempfile,threading,tkinter as tk,unittest
+import json,tempfile,unittest
 from pathlib import Path
 from unittest.mock import patch
 from dataclasses import asdict,replace
 from openpyxl import Workbook
 from app.david_custom import preview_list,preview_inputs,require_valid,batch_inputs,reusable_rules
-from app.david_custom_ui import CustomSetEditor
 from app.proteomics import PipelineError
 from app import presets
 from app.workflow_config import compile_workflow
@@ -78,62 +77,3 @@ class DirectOnlyTests(unittest.TestCase):
   path=self.folder/'state.proms.json';save_session(path,state);restored=load_session(path)
   self.assertEqual(restored['state']['david']['custom_inputs'],config)
   self.assertEqual(batch_inputs({'background_mode':'david'},restored['state']['presets']['rows'][0])['background_mode'],'source')
-
-class DirectOnlyUITests(unittest.TestCase):
- def setUp(self):
-  self.root=tk.Tk();self.root.withdraw();self.addCleanup(self.root.destroy)
- def editor(self,config=None,**kw):
-  editor=CustomSetEditor(self.root,config or {'set_name':'paste','foreground':{},'background_mode':'david'},'ENTREZ_GENE_ID','Homo sapiens',lambda v:None,**kw)
-  self.root.update();self.addCleanup(lambda:editor.destroy() if editor.winfo_exists() else None);return editor
- def test_removed_controls_absent_for_both_lists_and_recipe_editor(self):
-  for rules_only in (False,True):
-   e=self.editor(rules_only=rules_only);texts=[]
-   def visit(w):
-    try:texts.append(str(w.cget('text')))
-    except tk.TclError:pass
-    for c in w.winfo_children():visit(c)
-   visit(e)
-   self.assertEqual(e.title(),'自定义基因集 · 导入与预览')
-   for forbidden in ('编号处理','转换前编号类型','可视化条件','映射／全部背景来源','删除所选条件'):
-    self.assertFalse(any(forbidden in t for t in texts),forbidden)
-   self.assertIn('提交编号列',texts)
- def test_paste_previews_without_refresh_and_invalidates_old_preview(self):
-  e=self.editor();fg=e.editors['foreground'];fg.paste.insert('1.0','7157 1956');self.root.update()
-  p=e.preview();self.assertIsNotNone(p);self.assertEqual(p['foreground']['identifiers'],['7157','1956'])
-  fg.paste.insert('end',' 5290');self.root.update();self.assertIsNone(e.preview_key)
-  self.assertIn('重新预览',e.output.get('1.0','end'))
-  self.assertEqual(e.preview()['foreground']['identifiers'],['7157','1956','5290'])
- def test_background_widgets_switch_and_explicit_legacy_background_restores(self):
-  e=self.editor({'set_name':'source','foreground':{'text':'7157'},'background_mode':'source','background':{'mapping_source':'old-source','mapping_dataset':'acetyl'}})
-  self.assertTrue(e.background_source_frame.winfo_manager());self.assertFalse(e.background_list_frame.winfo_manager())
-  self.assertEqual(e.value()['background']['source_dir'],'old-source');self.assertEqual(e.value()['background']['source_dataset'],'acetyl')
-  e.background_mode.set('DAVID 默认背景');self.root.update();self.assertFalse(e.background_source_frame.winfo_manager());self.assertFalse(e.background_list_frame.winfo_manager())
-  e.background_mode.set('独立自定义背景');self.root.update();self.assertTrue(e.background_list_frame.winfo_manager());self.assertFalse(e.background_source_frame.winfo_manager())
- def test_removed_legacy_rule_requires_explicit_replacement_then_preview(self):
-  e=self.editor({'set_name':'old','foreground':{'text':'7157 1956','conditions':[{'column':0,'op':'eq','value':'7157'}]},'background_mode':'david'})
-  self.assertIsNone(e.preview());self.assertIn('已移除',e.output.get('1.0','end'))
-  fg=e.editors['foreground'];fg.paste.delete('1.0','end');fg.paste.insert('1.0','7157');self.root.update()
-  self.assertEqual(e.preview()['foreground']['identifiers'],['7157']);self.assertNotIn('conditions',e.value()['foreground'])
- def test_file_content_change_after_preview_cannot_be_silently_accepted(self):
-  with tempfile.TemporaryDirectory() as temp:
-   path=Path(temp)/'ids.txt';path.write_text('7157\n1956',encoding='utf-8')
-   saved=[];e=CustomSetEditor(self.root,{'set_name':'file','foreground':{'path':str(path),'has_header':False,'column':0},'background_mode':'david'},'ENTREZ_GENE_ID','Homo sapiens',saved.append)
-   self.addCleanup(lambda:e.destroy() if e.winfo_exists() else None)
-   e.preview();path.write_text('7157\n5290',encoding='utf-8')
-   with patch('app.david_custom_ui.messagebox.showerror') as error:e.accept()
-   self.assertFalse(saved);self.assertIn('重新预览',error.call_args.args[1])
-
-class SavedBackgroundProjectTests(unittest.TestCase):
- def test_explicit_saved_page_background_wins_over_older_editor_draft(self):
-  import app.main as main
-  with tempfile.TemporaryDirectory() as temp,patch.object(main,'RUNS_DIR',Path(temp)/'runs'):
-   app=main.ProMSApp();app.withdraw()
-   try:
-    app._show_page('david');panel=app.david_panel
-    panel.custom_config={'set_name':'restore','foreground':{'text':'7157'},'background_mode':'source','background':{'source_dir':'older-source','source_dataset':'protein'}}
-    panel.analysis_mode_var.set('自定义基因集分析');panel._mode_changed()
-    panel.background_mode_var.set('DAVID 默认背景')
-    state=app.capture_workspace();app.apply_workspace(state);panel=app.david_panel
-    self.assertEqual(panel.background_mode_var.get(),'DAVID 默认背景')
-    self.assertEqual(panel._custom_value()['background_mode'],'david')
-   finally:app.destroy()

@@ -1,15 +1,10 @@
-"""Actual worker lifecycle, bounded telemetry and main-thread Tk consumption."""
-import queue
+"""Worker lifecycle, bounded telemetry and subprocess progress."""
 import subprocess
 import sys
 import threading
-import time
-import tkinter as tk
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
 from app.runtime_progress import RuntimeMonitor, emit, operation, note_error, observed, consume_process_output, communicate_live
-from app.runtime_progress_ui import RuntimeSidebar
 
 class RuntimeProgressTests(unittest.TestCase):
     def drain(self, monitor):
@@ -64,25 +59,5 @@ class RuntimeProgressTests(unittest.TestCase):
                     self.assertIn('working',[e.get('message') for e in self.drain(monitor)])
                 else:self.fail('Process unexpectedly completed before observation')
                 communicate_live(process)
-
-    def test_tk_sidebar_handles_background_events_sampling_failure_and_small_window(self):
-        root=tk.Tk();root.withdraw()
-        try:
-            monitor=RuntimeMonitor()
-            with patch('app.runtime_progress_ui.memory_mb',side_effect=OSError('unavailable')):
-                panel=RuntimeSidebar(root,monitor)
-                def worker():
-                    with operation(monitor,'analysis'):
-                        emit('reading','reader.py')
-                thread=threading.Thread(target=worker);thread.start();thread.join()
-                time.sleep(.3);root.update()
-                self.assertEqual(panel.status.get(),'已完成')
-                self.assertEqual(panel.code.get(),'reader.py')
-                self.assertFalse(panel.running)
-                panel.responsive(1200);self.assertFalse(panel.expanded)
-                panel.responsive(1480);self.assertFalse(panel.expanded)
-                panel.responsive(1800);self.assertTrue(panel.expanded)
-                panel.destroy()
-        finally:root.destroy()
 
 if __name__=='__main__':unittest.main()

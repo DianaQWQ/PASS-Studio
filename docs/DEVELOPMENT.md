@@ -16,6 +16,10 @@
 
 `app/result_figures.py` 的常规导出入口复用 `app/overview_report.py` 生成 `结果说明.html`，单项、批处理和结果库归档使用同一版式。模板读取任务清单中的图件、已声明结果表和实际筛选参数，依据已生成的内容显示章节。归档临时目录中的本地链接在任务发布后仍使用相对路径。续跑引用及遗留任务保留原始路径，运行详情和图表清单集中在运行与留档。
 
+图表数据通过图件的登记记录和原模块子目录定位，再使用登记的文件路径生成链接。这样归档重命名后，成对导出的上调、下调图仍各自对应同一方向的数据。通路富集列表收录 DAVID 富集模块直接生成的结果表，绘图输入快照继续留在完整结果中。
+
+结果库「网页总览」按 HTML 模板版本打开报告。历史任务首次打开时在同一目录生成 `结果说明（图表数据）.html`，保留原报告、图表清单和分析文件。相对链接以原任务目录为基准。
+
 ## React 完整工作区（v2026.11.12.1）
 
 当前任务源码为 `D:\xukaiqi\ProMS-PASS`。本轮在 v2026.11.11.5 候选上继续完成，备份在 `.work/backups/react-complete-20261112-files`（包括此前未提交的候选改动与 DAVID 名称修复）。下文 v5/v4 及旧固定入口均为历史记录，不能替代本版的路径与验证。
@@ -208,40 +212,36 @@ MaxQuant txt + 本次 FASTA/同版参考
 
 | 职责 | 主要代码入口 |
 | --- | --- |
-| 桌面状态和导航 | `app/main.py`、`workspace_ui.py`、`project_files.py` |
-| 通用上游整理 | `app/preparation.py`、`preparation_builtins.py`、`preparation_ui.py` |
+| 桌面状态和导航 | `frontend/src/App.tsx`、`app/desktop.py`、`app/desktop_api.py`、`app/desktop_workspace.py` |
+| 通用上游整理 | `app/preparation.py`、`app/preparation_builtins.py`、`app/desktop_separated.py` |
 | MaxQuant 解析、参考及肽段明细 | `app/maxquant_import.py`、`maxquant_reference.py`、`maxquant_peptides.py` |
-| 导入和运行前检查 | `app/input_import.py`、`input_ui.py`、`preflight.py`、`sample_display.py` |
+| 导入和运行前检查 | `app/input_import.py`、`app/preflight.py`、`app/sample_display.py`、`app/desktop_tables.py` |
 | 两类预处理 | `app/proteomics.py`、`acetylation.py` → `scripts/` → `R/proteomics.R`、`acetylation.R` |
 | 模块契约和数据接口 | `app/module_contracts.py`、`analysis_data.py`、`result_sources.py`、`xlsx_reader.py` |
-| 图形目录与数据能力 | `app/graphs.py`、`data_workflow.py`、`graph_ui.py` |
+| 图形目录与数据能力 | `app/graphs.py`、`app/data_workflow.py`、`app/desktop_custom.py` |
 | Python 矩阵计算/绘图 | `app/pca_compute.py`、`rsd_compute.py`、`pearson_compute.py` 及对应 style 文件、`pca_vector.py` |
 | R 图形桥接 | `app/graph_matrix.py`、`graph_joint.py`、`graph_site.py`、`graph_external_venn.py`、`graph_enzyme.py`、`enrichment_r.py` |
-| DAVID | `app/david_custom.py`、`david_custom_ui.py`、`app/david_analysis.py`、`david_timing.py`、`david_inputs.py`、`david_pair.py`、`david_connection.py`、`david_email_settings.py` |
-| 预设和续跑 | `app/presets.py`、`preset_ui.py`、`resume_store.py` |
-| 统一流程与预设管理 | `workflow_config.py` 编译唯一依赖计划；`workflow_editor.py`、`workflow_inputs.py`、`preset_management.py` 管理界面与配方 |
-| 蛋白组复用与反馈 | `protein_reuse.py` / `_ui.py` 核对样本身份；`batch_feedback.py` 提供运行/最近任务/HTML反馈 |
-| 论文样式 | `app/paper_style.py`、`paper_style_ui.py`、`R/paper_style.R` |
-| 结果、预览、帮助 | `app/results_library.py`、`output_paths.py`、`recent_results_ui.py`、`results_history_ui.py`、`zoom_preview.py`、`module_help.py`、`help_ui.py` |
+| DAVID | `app/david_custom.py`、`app/david_analysis.py`、`app/david_timing.py`、`app/david_inputs.py`、`app/david_pair.py`、`app/david_connection.py`、`app/david_email_settings.py` |
+| 预设和续跑 | `app/presets.py`、`app/desktop_batch.py`、`app/resume_store.py` |
+| 统一流程与预设管理 | `app/workflow_config.py` 编译依赖计划，`app/preset_management.py` 管理预设 |
+| 蛋白组复用与反馈 | `app/protein_reuse.py` 核对样本身份，`app/batch_feedback.py` 生成运行反馈 |
+| 论文样式 | `app/paper_style.py`、`R/paper_style.R` |
+| 结果、预览、帮助 | `app/results_library.py`、`app/output_paths.py`、`app/result_figures.py`、`app/overview_report.py`、`app/module_help.py` |
 
-`R/` 主要放统计和 R 绘图，`scripts/` 是命令行入口，`config/` 放默认配置与参考登记，`tests/` 放隔离测试/回归工具，`packaging/` 放 PyInstaller 配置和构建入口。旧 `maxquant_ui.py` 为兼容代码，新整理功能维护通用 preparation 界面。
+`R/` 主要放统计和 R 绘图，`scripts/` 是命令行入口，`config/` 放默认配置与参考登记，`tests/` 放隔离测试与回归工具，`packaging/` 放 PyInstaller 配置和构建入口。
 
 ## 环境与源码运行
 
-未发布的深色界面由 `app/ui_theme.py` 统一维护颜色、字体和 ttk 样式；主窗口与首页布局位于 `app/main.py`。旧页面和延迟打开的对话框在 Map 时适配已知界面颜色，不修改 Canvas 图形内容、用户选色或图表导出样式。首页快捷入口继续调用原导航，最近结果沿用原索引；默认打开概览。运行监视在较窄窗口默认折叠，可手动展开。原生 Windows 标题栏在系统支持时使用深色。
-
-上述 Tk 样式保留在原工作台中；新版主要入口采用下节的 HeroUI 界面。
-
-修改界面后需检查全部页面初始化、导航、项目恢复、结果浏览和图像缩放；视觉验收还需在实际 Windows 窗口查看宽窄布局。源码启动脚本优先使用本目录 `.venv`，未找到时沿用原 Python 启动方式。本机界面开发环境不等同于已发布便携包的构建验证。
+当前桌面界面由 `frontend/src/` 开发，使用 `app/desktop.py` 启动 WebView2 窗口。源码启动脚本优先使用本目录 `.venv`。修改界面后检查导航、项目恢复、结果浏览和图像缩放，视觉验收在实际 Windows 窗口查看宽窄布局。
 
 本机从源码启动：
 
 ```powershell
 Set-Location 'D:\ProMS PASS\workspace'
-& '.\.venv\Scripts\python.exe' -m app.main
+& '.\.venv\Scripts\python.exe' -m app.desktop
 ```
 
-开发机需要带 Tkinter 的 Python 和 64 位 R。Python 构建依赖以 `packaging/requirements-build.txt` 为准；R 用到 readxl、writexl、ggplot2、ggrepel、pheatmap、gtable。`.Rlib` 为本地 R 包，不纳入 Git。需要时使用 `PROMS_PASS_RSCRIPT` 指定 Rscript，`PROMS_PASS_R_HOME` 指定打包用 R 安装根目录。
+开发机需要 Python 和 64 位 R。Python 构建依赖以 `packaging/requirements-build.txt` 为准。R 用到 readxl、writexl、ggplot2、ggrepel、pheatmap、gtable。`.Rlib` 为本地 R 包，不纳入 Git。需要时使用 `PROMS_PASS_RSCRIPT` 指定 Rscript，`PROMS_PASS_R_HOME` 指定打包用 R 安装根目录。
 
 新机器在自己的源码目录建立环境，不覆盖本机共享 `.venv`：
 
@@ -252,7 +252,7 @@ python -m venv .venv
 
 不要仅靠文档中的旧绝对路径推断本机已安装位置。配置模板中，sample-design.csv 管分组，analysis-defaults.csv 管蛋白组统计，plot-starter.csv 是原有火山图起始样式；新图形参数来自共享目录。分析配置和视觉配置分开使用。
 
-## HeroUI 桌面界面（未发布）
+## HeroUI 桌面界面
 
 `frontend/` 使用 React 19、HeroUI 3.2.7、Tailwind CSS 4、Vite 和 TypeScript，依赖精确解析保存在 `package-lock.json`。页面通过 `app/desktop_api.py` 调用原有整理、预处理和绘图接口；`app/desktop.py` 提供 pywebview / WebView2 桌面壳。科学计算、来源校验、输出路径、图形渲染及阈值仍由原模块负责。
 
@@ -269,7 +269,7 @@ Set-Location ..
 & '.\.venv\Scripts\python.exe' -m app.desktop
 ```
 
-Windows 桌面壳使用 WebView2。源码脚本 `Start-HeroUI.cmd` 和已构建后的 `Start-ProMS-PASS.cmd` 启动新界面；`Start-Legacy.cmd` 保留完整原工作台。左侧“批处理”直接切换 React 独立页面，不启动旧窗口；`Start-Batch.cmd` / `python -m app.batch` 通过 `app.desktop --page batch` 直接进入新版批处理页，同样需要前端构建。浏览器调试可执行 `python -m app.desktop --browser --page batch`，使用终端输出的本次会话链接。关闭浏览器调试服务使用 Ctrl+C；桌面窗口关闭会终止其服务，运行中会先询问取消并等待当前步骤退出。
+Windows 桌面壳使用 WebView2。构建前端后，`Start-ProMS-PASS.cmd` 启动桌面界面。左侧“批处理”进入独立页面，`Start-Batch.cmd` 或 `python -m app.batch` 也可直接打开。浏览器调试可执行 `python -m app.desktop --browser --page batch`，使用终端输出的本次会话链接。按 Ctrl+C 停止浏览器调试服务。关闭桌面窗口时，运行中的任务会先请求取消并等待当前步骤退出。
 
 组学数据分析保留 MaxQuant 蛋白组或乙酰化组整理（含分组与参考文件配置）、两组学预处理、本软件结果的六类通用图形、输入预览与标准样本列分组、分析草稿和原预设。独立文件另在下节自定义数据分析中操作。基于预处理结果的单次 DAVID、复杂上游元数据映射及完整项目包迁移仍保留原工作台入口；自定义 DAVID 已迁移。原组学单任务多图不新增检查点；自定义任务和批处理使用原批处理引擎的检查点。
 
@@ -350,7 +350,7 @@ GUI新任务按中文图名生成同任务内的展示导出，PNG/PDF/SVG位于
 
 `task.json` 的 images 指向可读命名的展示导出，figures 保存同图三种格式、用途和原技术位置；records 保留技术产物和来源。完整成果库迁移时两套路径字段均重定位。旧任务在预览中只读识别，不补写旧清单、不重命名原图。独立API/CLI未绑定GUI上下文时，时间和任务编号保留在技术运行外层，内部同样采用比较名称和中文模块序号。
 
-一键批处理完成登记后，“查看结果网页总览”只打开当前 batch_entry.folder 内的 `结果说明.html`，不回退到软件目录、技术runs或其他预览位置；打开动作在Tk主线程执行。可勾选结束后自动打开，此选项只影响查看，不进入分析预设或续跑参数。新运行开始清空旧入口，网页缺失或登记失败时禁用按钮并保留计算结果；全部失败但已写出批次CSV时仍可登记失败总览，不能显示成成功。取消并关闭软件时不自动打开浏览器。
+React 批处理的「网页总览」通过桌面接口打开当前任务目录中的 `结果说明.html`。报告使用本次任务已登记的文件，批次部分完成或失败时显示实际状态。
 
 `RunResult` 包含 run_dir、metrics、files、log。只有阶段、状态、必需输出和来源校验满足要求，才可交给下游。`run_info.tsv` 记录阶段/状态及来源哈希；`module.json` 保存模块契约与有效参数；preflight/quality 报告、输入快照、审核表和图形导出记录随实际任务保存。
 
@@ -394,7 +394,7 @@ DAVID 的 `connection_mode` 取 `system` 或 `direct`，由单次和批处理界
 
 ## 如何扩展模块
 
-运行侧栏通过线程安全事件传递后端阶段及代码位置，界面在Tk主线程消费。计数进度只用于已知真实总量的步骤，阶段事件不代表整体完成百分比。扩展运行器时应保留取消、错误与终止状态，避免将邮箱等认证信息写入可见日志。预处理柱图复用已完成统计的计数，预设中独立保存柱图检查点，补图不能重新计算或替换上游统计结果。
+React 运行侧栏从桌面接口接收运行事件。计数进度用于已知实际总量的步骤，阶段事件用于显示当前位置。扩展运行器时应保留取消、错误与终止状态，并从可见日志中排除邮箱等认证信息。预处理柱图复用已完成统计的计数，预设中独立保存柱图检查点，补图不能重新计算或替换上游统计结果。
 
 | 接入层 | 必须实现并注册的内容 |
 | --- | --- |
@@ -420,7 +420,7 @@ $env:PROMS_PASS_USER_SETTINGS = Join-Path $env:TEMP ('proms-test-' + [guid]::New
 & '.\.venv\Scripts\python.exe' -X utf8 -m unittest discover -s tests -v
 ```
 
-GUI 测试必须能创建 Tk 窗口；不能把显示环境不可用而跳过的测试算成界面验收。较多 Tk 测试后接线程池时，曾出现 Tk 变量被后台垃圾回收导致阻塞。最近发布的验证运行器在主线程的 TextTestResult.stopTest 中调用 gc.collect 清理；若复现，参考该做法，不能把未结束的测试记为通过。
+Python 测试覆盖 React 桌面接口和后端工作流。实际桌面界面验收使用 WebView2 窗口，另行记录界面检查和程序退出结果。
 
 R 边界测试直接用已配置的 Rscript 执行，如 `tests/test_proteomics_edges.R`、`test_acetyl_edges.R`。完整 Excel 数值回归工具为 `tests/check_reference.py`、`check_acetyl_reference.py`，需要其对应输入，不能拿别批数据的行数充当期望值。
 
@@ -458,11 +458,11 @@ $env:PROMS_PASS_R_HOME = 'C:\Users\dianaqwq\AppData\Local\Programs\R\R-4.6.1'
 
 `packaging/prepare_windows.py --root <新的构建目录>` 在显式目录准备隔离解释器、构建虚拟环境、R、R 库、Node.js、前端和离线界面组件。`runtime-lock.json` 固定运行环境和全部 R 二进制/源码的 URL 与 SHA256；`python-windows-lock.json` 和 `requirements-windows.lock` 固定 Python 全部依赖及 PyPI SHA256。准备过程不使用现有 `.venv`、`.Rlib`、`node_modules` 或个人 R 库；源码默认配置及计算方法不改。
 
-准备后运行 `packaging/build.ps1 -BuildRoot <同一目录>`。构建器只调用该目录的 `build-env`，使用更新后的 `ProMS-PASS.spec`，将前端 dist、全部 app 模块、Tcl/Tk、Python 依赖、正式 R、33 个 R 包、.NET Desktop 8.0.34 和固定 WebView2 放入 `release/ProMS PASS`。现有 release 目录存在即停止，不覆盖旧版本。默认进入 React；`--page batch` 进入新版批处理；`--legacy` 保留完整原分析工作台。PyInstaller 下不使用 `python -m app.main` 再调用自身。
+准备后运行 `packaging/build.ps1 -BuildRoot <同一目录>`。构建器使用该目录的 `build-env`，将前端 dist、应用模块、Python 依赖、R 与锁定的 R 包、.NET Desktop 和固定 WebView2 放入 `release/ProMS PASS`。现有 release 目录存在即停止。软件默认进入 React 桌面，`--page batch` 直接进入批处理页。
 
 Python 3.13.17 的 pathlib 扫描会先字符串化目录，结果路径适配因此在 `__fspath__`、目录遍历及 glob/rglob 的 I/O 边界保留 Windows 扩展路径前缀；此变更不涉及统计计算。pywebview 6.2.1 使用随包 .NET 8，加载官方 .NET Core WebView2 SDK 1.0.4314.35 程序集；`pywebview_coreclr.py` 仅在隔离构建环境把旧私有反射目录选择改为公开 `FolderBrowserDialog` 单目录接口，符合本软件 `allow_multiple=False` 的调用契约。补丁及原许可随包保留。
 
-EXE 启动时固定包内 R/.Rlib、.NET 和 WebView2 路径，禁用个人 R 启动配置及 Python 用户包目录；Windows 10 下仅对解压目录内 WebView2 授予微软要求的 AppContainer 读取执行权限，不要求管理员、不安装系统运行组件。用户数据写入 `%LOCALAPPDATA%/ProMS PASS Portable`；原 Tk 工作台仍使用其本机 workspace 偏好。前端仅包含本地资源，无在线 CDN。分发支持本机 Windows 10 22H2/Windows 11 x64、中文和空格路径；固定 WebView2 不支持 UNC/网络共享路径。
+EXE 启动时固定包内 R/.Rlib、.NET 和 WebView2 路径，禁用个人 R 启动配置及 Python 用户包目录。Windows 10 下仅对解压目录内 WebView2 授予要求的 AppContainer 读取执行权限。用户数据写入 `%LOCALAPPDATA%/ProMS PASS Portable`。前端仅使用本地资源。分发支持本机 Windows 10 22H2/Windows 11 x64、中文和空格路径，要求本机磁盘路径。
 
 `--portable-self-test <输出JSON>` 检查包内真实版本、R 包及 writexl 接口；`--verify-portable <全新可写目录>` 生成专用合成蛋白/乙酰化数据，实际运行 R 预处理、R 火山/热图、Python PCA，并检查受控中断、只续跑失败步骤、补图、真实 R 子进程取消及原输入 SHA256。`--verify-portable-ui <输出JSON>` 用随包 .NET/WebView2 打开真实 React 批处理页，核对 DOM 后正常关闭。这些开关只在显式验收时使用，不参与日常分析。R 及 R 包精确对应源码和许可证随包携带，不分发实验输入、原结果、用户预设、缓存、邮箱或认证信息；示例仅包含空批次模板和公开的合成火山图模板。
 

@@ -45,7 +45,7 @@ def main():
     python=root/'build-python/python.exe'
     if not python.is_file():
         run([downloads/f"python-{lock['python']}-amd64.exe",'/quiet','InstallAllUsers=0',f'TargetDir={python.parent}',
-            'Include_launcher=0','InstallLauncherAllUsers=0','Include_test=0','Include_doc=0','Include_pip=1','Include_tcltk=1','Shortcuts=0','PrependPath=0','AssociateFiles=0'])
+            'Include_launcher=0','InstallLauncherAllUsers=0','Include_test=0','Include_doc=0','Include_pip=1','Include_tcltk=0','Shortcuts=0','PrependPath=0','AssociateFiles=0'])
     rscript=runtime/'R/bin/x64/Rscript.exe'
     if not rscript.is_file():
         run([downloads/f"R-{lock['r']}-win.exe",'/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/NOICONS',f'/DIR={runtime / "R"}', '/MERGETASKS=!desktopicon,!quicklaunchicon,!recordversion,!associate'])
