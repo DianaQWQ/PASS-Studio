@@ -252,7 +252,7 @@ gm_heatmap <- function(source, settings, kind) {
     check.names = FALSE)
   heat <- gm_render_heatmap(display, settings, kind, row_cluster, column_cluster)
   gt <- heat$gtable
-  if (kind == "heatmap_mean" && ncol(display) > 0L) {
+  if (ncol(display) > 0L) {
     ord <- if (inherits(heat$tree_col, "hclust")) heat$tree_col$order else seq_len(ncol(display))
     marks <- regulation[ord]
     colors <- if (paper_active()) ifelse(marks == "Up", "#D65F5F", "#4878D1") else ifelse(marks == "Up", "#E69F00", "#009E73")
@@ -275,6 +275,14 @@ gm_heatmap <- function(source, settings, kind) {
     gt <- gtable::gtable_add_grob(gt, grob,
                                   t = 6L, l = 3L, b = 6L, r = 3L,
                                   name = "up_down_annotation")
+    if (kind == "heatmap_six") {
+      # Reserve space for the annotation on shorter exports.
+      matrix_row <- gt$layout$t[gt$layout$name == "matrix"]
+      available <- grid::unit(1, "npc") - sum(gt$heights[-matrix_row]) -
+        grid::unit(6, "bigpts")
+      gt$heights[matrix_row] <- grid::unit.pmin(
+        gt$heights[matrix_row], grid::unit.pmax(grid::unit(0, "inches"), available))
+    }
   }
   list(gtable = gt, data = data, features = ncol(display),
        dropped = length(selected$rows) - ncol(display))

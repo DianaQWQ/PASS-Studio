@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import csv
 import hashlib
-import html
 import json
 import os
 import shutil
@@ -265,9 +264,12 @@ def materialize_figures(figures, destination, *, previous=()):
 
 @timed_step('图集网页导出')
 def write_figure_report(task, destination):
+    from app.batch_feedback import task_feedback
+    from app.overview_report import render_overview
+
     destination = _path(destination)
     figures = figure_catalog(task)
-    esc = lambda value: html.escape(str(value), quote=True)
+
     def href(value):
         path = _path(value)
         if task.get('legacy'):
@@ -277,15 +279,15 @@ def write_figure_report(task, destination):
             return quote(path.relative_to(_path(task['folder'])).as_posix(), safe='/')
         except ValueError:
             return path.as_uri()
-    cards = []
+
     def csv_text(value):
         text = str(value)
         return "'" + text if text.lstrip().startswith(('=', '+', '-', '@')) else text
+
     with (destination.parent / '图表清单.csv').open('w', encoding='utf-8-sig', newline='') as stream:
         writer = csv.writer(stream)
         writer.writerow(('图名', '分类', '用途说明', '比较方向', '格式', '文件位置', '原始模块位置'))
-        for index, figure in enumerate(figures, 1):
-            links = []
+        for figure in figures:
             for extension in FORMATS:
                 if extension not in figure['files']:
                     continue
@@ -293,31 +295,13 @@ def write_figure_report(task, destination):
                 writer.writerow(tuple(csv_text(value) for value in (
                     figure.get('display_title', figure['title']), figure['category'], figure['description'],
                     figure.get('comparison', ''), extension[1:].upper(), href(path), figure['source_dir'])))
-                links.append(f'<a href="{esc(href(path))}">{extension[1:].upper()}</a>')
-            if figure.get('gene_list'):
-                links.append(f'<a href="{esc(href(figure["gene_list"]))}">九象限基因列表 Excel</a>')
-            png = figure['files'].get('.png')
-            preview = f'<a href="{esc(href(png))}"><img loading="lazy" src="{esc(href(png))}" alt="{esc(figure["title"])}"></a>' if png else ''
-            cards.append(f'<article><div class="tag">{esc(figure["category"])}</div><h2>{index:02d}　{esc(figure.get("display_title", figure["title"]))}</h2>'
-                         f'<p>{esc(figure["description"])}</p><p>{esc(figure.get("comparison", ""))}</p>'
-                         f'<nav>{" ".join(links)}</nav>{preview}<details><summary>原始文件位置</summary>'
-                         f'<code>{esc(figure["source_dir"])}</code></details></article>')
-    warnings = ''.join(f'<li>{esc(value)}</li>' for value in task.get('warnings', []))
-    from app.batch_feedback import task_feedback
-    feedback=task_feedback(task)
-    sources = ''.join(f'<li><code>{esc(value)}</code></li>' for value in task.get('source_dirs', []))
-    page = ('<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
-            f'<title>{esc(task.get("title", "图表说明"))}</title>'
-            '<style>body{font:16px Arial,"Microsoft YaHei",sans-serif;max-width:1080px;margin:32px auto;padding:0 24px;line-height:1.65;background:#f3f6fa;color:#172b49}'
-            'article{background:white;border:1px solid #dbe2ec;border-radius:10px;padding:20px;margin:20px 0}h2{font-size:21px;margin:5px 0}.tag{color:#63758d}'
-            'img{max-width:100%;max-height:700px;display:block;margin-top:16px}nav a{display:inline-block;background:#eaf1fb;padding:6px 18px;margin:4px 8px 4px 0;border-radius:5px}'
-            'a{color:#185aa5}code{overflow-wrap:anywhere}details{margin-top:12px;color:#63758d}</style>'
-            f'<h1>{esc(task.get("title", "图表说明"))}</h1><p>项目：{esc(task.get("project", ""))}　数据集：{esc(DATASETS.get(task.get("dataset"), task.get("dataset", "")))}</p>'
-            f'<p>时间：{esc(task.get("created_at", ""))}　状态：{esc({"complete":"完成", "partial":"部分完成", "failed":"失败", "cancelled":"已取消"}.get(task.get("status"), task.get("status", "")))}</p>'
-            f'<p><b>{len(figures)} 张图</b>，共 {sum(len(item["files"]) for item in figures)} 个格式文件。PNG便于预览，PDF/SVG便于排版，具体以导出记录为准。</p>'
-            '<p><a href="图表清单.csv">打开图表清单 CSV</a> · <a href="task.json">完整文件与参数记录</a></p>'
-            + (f'<ul>{warnings}</ul>' if warnings else '')
-            + ('<article><h2>运行详情与实际筛选条件</h2><pre style="white-space:pre-wrap">'+esc(feedback)+'</pre></article>' if feedback else '') + ''.join(cards)
-            + ('<p>本次没有图片。</p>' if not figures else '')
-            + f'<details><summary>技术运行目录与来源</summary><ul>{sources}</ul></details></html>')
+
+    page = render_overview(
+        task,
+        figures,
+        destination,
+        href=href,
+        feedback=task_feedback(task),
+        dataset_label=DATASETS.get(task.get('dataset'), task.get('dataset', '')),
+    )
     destination.write_text(page, encoding='utf-8')

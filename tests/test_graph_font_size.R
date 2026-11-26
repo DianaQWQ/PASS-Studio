@@ -43,19 +43,38 @@ stopifnot(acetyl_plot$plot$theme$text$size == 18)
 matrix_path <- write_settings(c("font_size,18", "top_n,5"))
 matrix_settings <- gm_read_settings(matrix_path, "heatmap_six", "protein")
 stopifnot(matrix_settings$font_size == 18)
-small <- data.frame(FC = c(2, 0.5), P = c(0.01, 0.02))
+small <- data.frame(FC = c(2.4, 1.8, 0.5), P = c(0.01, 0.02, 0.01))
 samples <- c("Case_1", "Case_2", "Case_3", "Control_1", "Control_2",
              "Control_3")
 for (i in seq_along(samples)) {
-  small[[samples[[i]]]] <- c(i, 7 - i)
+  small[[samples[[i]]]] <- c(i, 1.1 * i, 7 - i)
 }
 matrix_source <- list(
-  data = small, ids = c("P1", "P2"), genes = c("G1", "G2"),
+  data = small, ids = c("P1", "P2", "P3"), genes = paste0("Long_label_", 1:3),
   samples = samples, groups = c(rep("Case", 3), rep("Control", 3)),
   case = "Case", control = "Control", normalized = samples,
   fc_col = "FC", p_col = "P",
   thresholds = c(up = 1.5, down = 0.667, p = 0.05))
 heatmap <- gm_heatmap(matrix_source, matrix_settings, "heatmap_six")
+mean_heatmap <- gm_heatmap(matrix_source, matrix_settings, "heatmap_mean")
+for (figure in list(heatmap, mean_heatmap)) {
+  layout <- figure$gtable$layout
+  columns <- which(layout$name == "col_names")
+  annotation <- which(layout$name == "up_down_annotation")
+  stopifnot(length(annotation) == 1L, layout$t[annotation] > layout$b[columns],
+            layout$l[annotation] == layout$l[columns], layout$r[annotation] == layout$r[columns])
+  displayed <- figure$gtable$grobs[[columns]]$label
+  markers <- figure$data$regulation[match(displayed, figure$data$plot_label)]
+  strip <- figure$gtable$grobs[[annotation]]$children
+  stopifnot(identical(markers, c("Down", "Up", "Up")),
+            identical(strip[[1L]]$gp$fill, c("#009E73", "#E69F00", "#E69F00")),
+            identical(strip[[2L]]$label, rle(markers)$values))
+}
+grDevices::pdf(NULL, width = 11, height = 4.2)
+tryCatch({
+  height <- grid::convertHeight(sum(heatmap$gtable$heights), "inches", valueOnly = TRUE)
+  stopifnot(height < 4.2)
+}, finally = grDevices::dev.off())
 heatmap_dir <- tempfile(pattern = "font-heatmap-")
 dir.create(heatmap_dir)
 gm_save(heatmap, matrix_settings, heatmap_dir)
@@ -93,3 +112,4 @@ stopifnot(enzyme$theme$text$size == 18,
           enzyme$layers[[2L]]$aes_params$size == 3.5 * 18 / 11)
 
 cat("All R graph families accept font_size; defaults and bounds passed\n")
+cat("Both differential heatmaps label Up and Down below the clustered columns\n")
