@@ -262,12 +262,42 @@ def materialize_figures(figures, destination, *, previous=()):
     return output
 
 
+def _report_table_copy(source, folder, filename):
+    """Publish a browser-friendly copy, reusing a previous copy with matching bytes."""
+    folder.mkdir(exist_ok=True)
+    if _path(folder) != folder:
+        raise OSError('报告表格目录指向其他位置：' + str(folder))
+    expected = _digest(source)
+    target = folder / filename
+    counter = 1
+    while True:
+        try:
+            writer = target.open('xb')
+        except FileExistsError:
+            if target.is_file() and not target.is_symlink() and _digest(target) == expected:
+                return target
+            counter += 1
+            name = Path(filename)
+            target = folder / f'{name.stem}（{counter}）{name.suffix}'
+        else:
+            try:
+                with writer, source.open('rb') as reader:
+                    shutil.copyfileobj(reader, writer)
+                if _digest(target) != expected:
+                    raise OSError('报告表格校验失败：' + str(source))
+            except OSError:
+                target.unlink(missing_ok=True)
+                raise
+            return target
+
+
 @timed_step('图集网页导出')
 def write_figure_report(task, destination, *, refresh_view=False):
     from app.batch_feedback import task_feedback
     from app.overview_report import render_overview
 
     destination = _path(destination)
+    folder = _path(task['folder'])
     figures = figure_catalog(task)
 
     def href(value):
@@ -276,9 +306,16 @@ def write_figure_report(task, destination, *, refresh_view=False):
             return path.as_uri()
         try:
             # Native archive reports are written before their temporary folder is published.
-            return quote(path.relative_to(_path(task['folder'])).as_posix(), safe='/')
+            return quote(path.relative_to(folder).as_posix(), safe='/')
         except ValueError:
             return path.as_uri()
+
+    def export_table(value, filename):
+        source = _path(value)
+        if not task.get('legacy') and source.is_relative_to(folder):
+            source = destination.parent / source.relative_to(folder)
+        exported = _report_table_copy(source, destination.parent / '报告表格', filename)
+        return quote(exported.relative_to(destination.parent).as_posix(), safe='/')
 
     def csv_text(value):
         text = str(value)
@@ -302,6 +339,7 @@ def write_figure_report(task, destination, *, refresh_view=False):
         figures,
         destination,
         href=href,
+        export_table=export_table,
         feedback=task_feedback(task),
         dataset_label=DATASETS.get(task.get('dataset'), task.get('dataset', '')),
     )
@@ -327,10 +365,15 @@ def current_figure_report(task):
     if not report.is_file() or is_current(report):
         return report
 
+    for existing in sorted(folder.glob('结果说明（图表浏览*）.html')):
+        suffix = existing.name.removeprefix('结果说明（图表浏览').removesuffix('）.html')
+        if (not suffix or suffix.startswith(' ') and suffix[1:].isascii() and suffix[1:].isdecimal()) and is_current(existing):
+            return existing
+
     revision = 1
     while True:
         suffix = f' {revision}' if revision > 1 else ''
-        updated = folder / f'结果说明（图表数据{suffix}）.html'
+        updated = folder / f'结果说明（图表浏览{suffix}）.html'
         if not updated.exists():
             try:
                 write_figure_report(task, updated, refresh_view=True)

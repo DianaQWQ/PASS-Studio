@@ -206,7 +206,8 @@ class ResultsLibraryTests(unittest.TestCase):
     def test_html_escapes_text_and_encodes_image_links(self):
         task = self.archive(self.result(), project='项目<script>alert(1)</script>', title='<img src=x onerror="bad">', label="图#1")
         report = (type(self.root)(task["folder"]) / "结果说明.html").read_text(encoding="utf-8")
-        self.assertNotIn("<script>", report)
+        self.assertEqual(report.count("<script>"), 1)
+        self.assertIn("项目&lt;script&gt;alert(1)&lt;/script&gt;", report)
         self.assertNotIn('<img src=x onerror="bad">', report)
         self.assertIn("&lt;img", report)
         self.assertIn("%23", report)

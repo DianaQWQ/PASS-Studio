@@ -2,6 +2,7 @@
 import csv
 import hashlib
 import json
+import re
 import shutil
 import tempfile
 import unittest
@@ -96,24 +97,39 @@ class ResultFigureTests(unittest.TestCase):
                     plots[(kind, name)] = (first, second)
         folder = scope.folder
         page = (folder / '结果说明.html').read_text(encoding='utf-8')
-        enrichment = page.split('<section id="enrichment">', 1)[1].split('</section>', 1)[0]
-        self.assertEqual(enrichment.count('>XLSX</span>'), 3)
-        self.assertNotIn('/source/DAVID_results.xlsx', enrichment)
+        charts, downloads = page.split('<div id="data" data-view', 1)
+        self.assertNotIn('（CSV）</a>', charts)
+        self.assertNotIn('>XLSX</span>', charts)
+        self.assertNotIn('<figure ', downloads)
+        self.assertEqual(downloads.count('>XLSX</span>'), 3)
+        self.assertNotIn('/source/DAVID_results.xlsx', downloads)
         for name, workbook in worksheets.items():
             url = quote(workbook.relative_to(folder).as_posix())
             label = ('DAVID GO/KEGG 富集汇总（上下调）' if name == '富集汇总'
                      else f'{name} · DAVID GO/KEGG 富集结果及成员基因')
-            self.assertIn(f'href="{url}">下载比较 1 · 蛋白组 · {label}</a>', enrichment)
-        cards = enrichment.split('<figure ')[1:]
+            filename = f'比较 1_蛋白组_{label.replace(" · ", "_").replace("GO/KEGG", "GO与KEGG")}.xlsx'
+            exported = folder / '报告表格' / filename
+            download_url = quote(exported.relative_to(folder).as_posix())
+            self.assertIn(f'data-source="{url}" href="{download_url}">下载比较 1 · 蛋白组 · {label}</a>', downloads)
+            self.assertEqual(exported.read_bytes(), workbook.read_bytes())
+        cards = charts.split('<figure ')[1:]
         self.assertEqual(len(cards), len(plots))
         for (kind, direction), paths in plots.items():
             title = f'蛋白组 · {direction} · {kind}富集气泡图'
             card = next(card for card in cards if f'<h3>{title}</h3>' in card)
-            self.assertEqual(card.count('（CSV）</a>'), 2)
-            self.assertIn('class="plot-data"', card.partition('</header>')[0])
+            data_id, = re.findall(r'href="#(data-chart-\d+)">查看本图数据</a>', card)
+            chart_id = data_id.removeprefix('data-')
+            self.assertIn(f'id="{chart_id}"', card)
+            row = downloads.split(f'id="{data_id}"', 1)[1].split('</article>', 1)[0]
+            self.assertIn(f'<strong>{title}</strong>', row)
+            self.assertIn(f'href="#{chart_id}">返回图表</a>', row)
             for path, label in zip(paths, ('图中条目', '筛选前条目')):
                 url = quote(path.relative_to(folder).as_posix())
-                self.assertIn(f'href="{url}">{kind} · {direction} · {label}（CSV）</a>', card)
+                filename = f'SCRaV vs Con_蛋白组_{direction}_{kind}富集气泡图_{label}.csv'
+                exported = folder / '报告表格' / filename
+                download_url = quote(exported.relative_to(folder).as_posix())
+                self.assertIn(f'data-source="{url}" href="{download_url}">{kind} · {direction} · {label}（CSV）</a>', row)
+                self.assertEqual(exported.read_bytes(), path.read_bytes())
 
     def test_open_overview_uses_current_template_for_existing_task(self):
         from unittest.mock import patch
@@ -127,8 +143,14 @@ class ResultFigureTests(unittest.TestCase):
         report = scope.folder / '结果说明.html'
         task = self.library.list_tasks()[0]
         self.assertEqual(current_figure_report(task), report)
-        original = report.read_text(encoding='utf-8').replace(TEMPLATE_META, TEMPLATE_META.replace('"2"', '"1"'))
+        old_template = '<meta name="proms-report-template-version" content="1">'
+        original = report.read_text(encoding='utf-8').replace(TEMPLATE_META, old_template)
         report.write_text(original, encoding='utf-8')
+        old_view = scope.folder / '结果说明（图表数据）.html'
+        old_view.write_text(original.replace('content="1"', 'content="2"'), encoding='utf-8')
+        old_view_bytes = old_view.read_bytes()
+        reader_view = scope.folder / '结果说明（图表浏览）.html'
+        reader_view.write_text(original.replace('content="1"', 'content="3"'), encoding='utf-8')
         catalog = scope.folder / '图表清单.csv'
         catalog_bytes = catalog.read_bytes()
 
@@ -138,14 +160,21 @@ class ResultFigureTests(unittest.TestCase):
         with patch('app.desktop_api.os.startfile', create=True) as open_browser:
             state.open_result({'task': task['id'], 'kind': 'overview'})
         opened, = open_browser.call_args.args
-        self.assertEqual(opened, scope.folder / '结果说明（图表数据）.html')
+        self.assertEqual(opened, scope.folder / '结果说明（图表浏览 2）.html')
         self.assertEqual(current_figure_report(task), opened)
         self.assertEqual(report.read_text(encoding='utf-8'), original)
+        self.assertEqual(old_view.read_bytes(), old_view_bytes)
+        self.assertIn('proms-report-template-version" content="3"', reader_view.read_text(encoding='utf-8'))
         self.assertEqual(catalog.read_bytes(), catalog_bytes)
         page = opened.read_text(encoding='utf-8')
         url = quote(table.relative_to(scope.folder).as_posix())
         self.assertIn(TEMPLATE_META, page)
-        self.assertIn(f'href="{url}">PCA · 样本坐标（CSV）</a>', page)
+        self.assertIn(f'data-source="{url}"', page)
+        self.assertIn('>PCA · 样本坐标（CSV）</a>', page)
+        self.assertEqual(len(list((scope.folder / '报告表格').glob('*.csv'))), 1)
+        renamed = opened.rename(scope.folder / '结果说明（图表浏览 3）.html')
+        self.assertEqual(current_figure_report(task), renamed)
+        self.assertFalse(opened.exists())
 
     def test_archived_plot_links_target_copied_tables_from_the_same_direction(self):
         root = self.root / 'paired'
@@ -170,8 +199,14 @@ class ResultFigureTests(unittest.TestCase):
         up = next(card for card in cards if '<h3>蛋白组 · 上调 · GO富集气泡图</h3>' in card)
         down = next(card for card in cards if '<h3>蛋白组 · 下调 · GO富集气泡图</h3>' in card)
         url = quote(archived.relative_to(folder).as_posix())
-        self.assertIn(f'href="{url}">GO · 上调 · 图中条目（CSV）</a>', up)
-        self.assertNotIn('class="plot-data"', down)
+        up_card = up.partition('</figure>')[0]
+        data_id, = re.findall(r'href="#(data-chart-\d+)">查看本图数据</a>', up_card)
+        row = page.split(f'id="{data_id}"', 1)[1].split('</article>', 1)[0]
+        self.assertIn(f'data-source="{url}"', row)
+        self.assertIn('>GO · 上调 · 图中条目（CSV）</a>', row)
+        exported, = (folder / '报告表格').glob('*.csv')
+        self.assertEqual(exported.read_bytes(), archived.read_bytes())
+        self.assertNotIn('查看本图数据', down.partition('</figure>')[0])
 
     def test_catalog_and_native_special_stage_names_are_identifiable(self):
         from app.graphs import catalog
@@ -212,7 +247,8 @@ class ResultFigureTests(unittest.TestCase):
         self.assertEqual(len(list(expected.parent.iterdir())), 1)
         html = (Path(entry['folder']) / '结果说明.html').read_text(encoding='utf-8')
         self.assertIn('1 张图', html)
-        self.assertIn('3 个格式文件', html)
+        for label in ('查看 PNG 原图', '下载 PDF', '下载 SVG'):
+            self.assertIn(label, html)
 
     def test_modified_display_copy_is_preserved_on_later_registration(self):
         with self.library.execution_scope(project='A', dataset='protein', title='保护已有图') as scope:
@@ -255,7 +291,8 @@ class ResultFigureTests(unittest.TestCase):
         target = self.root / 'report.html'
         write_figure_report(entry, target)
         page = target.read_text(encoding='utf-8')
-        self.assertNotIn('<script>', page)
+        self.assertEqual(page.count('<script>'), 1)
+        self.assertNotIn('<script>alert(1)</script>', page)
         self.assertIn('&lt;script&gt;', page)
         self.assertIn(result.files['PNG'].as_uri(), page)
         result.metrics.clear()

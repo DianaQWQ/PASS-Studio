@@ -4,46 +4,48 @@ from html import escape
 from pathlib import Path
 
 from app.result_figures import DATASETS
-from app.results_library import native_path
+from app.results_library import _component, native_path
 
 
-TEMPLATE_META = '<meta name="proms-report-template-version" content="2">'
+TEMPLATE_META = '<meta name="proms-report-template-version" content="5">'
 
 STYLES = """
 :root{color-scheme:light;--ink:#152b30;--muted:#475e63;--accent:#145849;
   --line:#d6e2de;--canvas:#f3f6f4;--surface:white}
 *{box-sizing:border-box}
-html{scroll-padding-top:22px}
+html{scroll-padding-top:76px}
 body{margin:0;color:var(--ink);background:var(--canvas);
   font:15px/1.65 "Aptos","Microsoft YaHei UI","Segoe UI",sans-serif}
 a{color:var(--accent);text-underline-offset:.22em}
 a:focus-visible,summary:focus-visible,.table-scroll:focus-visible{outline:2px solid #217962;outline-offset:3px}
-h1,h2,h3,p,figure,dl,dd{margin:0}
-h1,h2,h3{line-height:1.28;letter-spacing:-.02em}
-h1{font-size:clamp(1.8rem,4vw,3rem);overflow-wrap:anywhere}
-h2{font-size:1.65rem}h3{font-size:1.08rem;overflow-wrap:anywhere}
+h1,h2,h3,h4,p,figure,dl,dd{margin:0}
+h1,h2,h3,h4{line-height:1.28;overflow-wrap:anywhere}
+h1{font-size:clamp(1.65rem,3.4vw,2.55rem)}
+h2{font-size:1.5rem}h3{font-size:1.13rem}h4{font-size:1rem}
 .muted{color:var(--muted);font-size:.89rem}
-.layout{display:grid;grid-template-columns:174px minmax(0,1fr);gap:28px;
-  max-width:1450px;margin:auto;padding:32px clamp(14px,3.4vw,50px) 62px}
-aside{position:sticky;top:30px;align-self:start;border-right:1px solid var(--line);padding:10px 12px 10px 0}
-nav{display:grid;gap:3px}
-nav a{display:block;padding:7px 9px;border-radius:6px;color:var(--ink);text-decoration:none;font-weight:620;white-space:nowrap}
-nav a:hover,nav a:focus-visible{background:#e7f2ec}
+.layout{max-width:1440px;margin:auto;padding:24px clamp(14px,3.4vw,48px) 56px}
+.view-nav{position:sticky;top:0;z-index:2;display:flex;gap:7px;align-items:center;
+  background:var(--canvas);padding:10px 0;border-bottom:1px solid var(--line)}
+.view-nav a{padding:7px clamp(9px,2vw,17px);border-radius:7px;color:var(--ink);text-decoration:none;font-weight:650}
+.view-nav a:hover{background:#e7f2ec}
+.view-nav a[aria-current=page]{background:var(--accent);color:white}
+.section-nav{display:flex;flex-wrap:wrap;gap:3px 18px;margin-block:14px 0;font-size:.93rem}
 main{min-width:0}
 .hero{display:grid;grid-template-columns:minmax(0,1fr) minmax(150px,27%);
-  gap:20px;align-items:stretch;padding:clamp(20px,4.1vw,40px);
-  border-radius:15px;color:white;background:#123a34}
-.hero-eyebrow{color:#c7e5d8;font-weight:690;margin-bottom:7px}
-.hero-meta{color:#e1efe9;margin-top:10px;overflow-wrap:anywhere}
-.hero-data{display:grid;align-content:center;gap:7px;padding-left:20px;border-left:1px solid #56736b}
+  gap:14px;align-items:stretch;padding:clamp(16px,2.6vw,29px);
+  border-radius:12px;color:white;background:#123a34}
+.hero-eyebrow{color:#c7e5d8;font-weight:690;margin-bottom:4px}
+.hero-meta{color:#e1efe9;margin-top:6px;overflow-wrap:anywhere}
+.hero-data{display:grid;align-content:center;gap:5px;padding-left:20px;border-left:1px solid #56736b}
 .hero-data div{display:flex;justify-content:space-between;align-items:baseline;gap:9px}
 .hero-data dt{color:#d2e8df;font-size:.87rem}
 .hero-data dd{font-size:1.24rem;font-weight:680;font-variant-numeric:tabular-nums}
-section{margin-top:28px}
-section h2{margin-bottom:12px}
+section,.view-heading{margin-top:24px}
+section h2,section h3{margin-bottom:10px}
 .panel{min-width:0;background:var(--surface);border:1px solid var(--line);border-radius:11px}
-.file-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-block:10px}
+.file-list{overflow:hidden;margin-block:10px}
 .file{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 12px}
+.file+.file,.data-row+.data-row{border-top:1px solid var(--line)}
 .file a{font-weight:650;overflow-wrap:anywhere}
 .file span{font-size:.8rem;color:var(--muted);flex-shrink:0}
 .table-scroll{overflow-x:auto;margin-bottom:9px}
@@ -56,29 +58,53 @@ tr+tr>*{border-top:1px solid var(--line)}
 .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px}
 #heatmaps .grid{grid-template-columns:1fr}
 .plot{display:flex;flex-direction:column}
-.plot header{padding:13px 14px 0}
+.plot header{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:13px 14px 0}
+.plot header h3{margin:0}
 .plot header p{margin-top:3px}
+.jump{font-size:.85rem;white-space:nowrap}
 .plot-image{display:block;text-align:center;padding:9px 14px}
 .plot-image img{display:block;max-width:100%;height:auto;max-height:670px;object-fit:contain;margin:auto}
 figcaption{padding:10px 14px;border-top:1px solid var(--line);margin-top:auto}
 figcaption p{margin-bottom:6px}
 .links{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:.88rem}
-.plot-data{margin-top:8px;padding:7px 9px 8px;border-radius:7px;background:#edf6f1}
-.plot-data p{font-weight:650;margin:0 0 3px}
-.plot-data a{font-weight:620;overflow-wrap:anywhere}
+.image-files .links{padding-top:5px}
+.data-group{margin:17px 0}
+.data-group h4{margin:0 0 7px}
+.data-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:12px;align-items:center;padding:10px 12px}
+.data-row strong,.data-row a{overflow-wrap:anywhere}
+.data-row:target,.plot:target{outline:2px solid #217962;outline-offset:-2px}
+.data-row p{margin-top:2px}
 .status{padding:12px 15px;margin-top:15px}
 .status ul{margin:5px 0;padding-left:20px}
 .status li,pre,code{overflow-wrap:anywhere;white-space:pre-wrap}
 details>summary{cursor:pointer;color:var(--accent);font-weight:650}
 .record{padding:12px 15px}
 .record>div{padding:8px 0 1px}
-@media(max-width:820px){html{scroll-padding-top:62px}.layout{display:block;padding:0 14px 45px}
-  aside{top:0;z-index:3;margin:0 -14px 13px;padding:5px 14px;overflow:auto;
-    background:#f8fbf9;border-right:0;border-bottom:1px solid var(--line)}
-  nav{display:flex;width:max-content}}
-@media(max-width:595px){.hero,.grid,.file-list{grid-template-columns:1fr}
- .hero-data{grid-template-columns:repeat(3,minmax(0,1fr));border-left:0;border-top:1px solid #56736b;padding:9px 0 0}
+@media(max-width:700px){.hero,.grid,.data-row{grid-template-columns:1fr}
+ .data-row{gap:5px}
+ .hero-data{grid-template-columns:repeat(2,minmax(0,1fr));border-left:0;border-top:1px solid #56736b;padding:9px 0 0}
  .hero-data div{flex-direction:column-reverse;gap:1px}}
+"""
+
+VIEW_SCRIPT = """
+const views = [...document.querySelectorAll('[data-view]')];
+const switches = document.querySelectorAll('.view-nav a');
+function showView() {
+  const target = document.getElementById(location.hash.slice(1));
+  const active = target?.closest('[data-view]') ?? views[0];
+  const changed = active.hidden || views.some(view => view !== active && !view.hidden);
+  for (const view of views) view.hidden = view !== active;
+  for (const entry of switches) {
+    if (entry.hash === '#' + active.id) entry.setAttribute('aria-current', 'page');
+    else entry.removeAttribute('aria-current');
+  }
+  if (changed && target) {
+    target.focus({preventScroll: true});
+    target.scrollIntoView();
+  }
+}
+addEventListener('hashchange', showView);
+showView();
 """
 
 STATUS = {
@@ -102,8 +128,7 @@ PRIMARY_FILES = {
 }
 
 ARTIFACTS = (
-    ("results", "结果表"),
-    ("differential", "差异图与统计"),
+    ("differential", "差异图"),
     ("heatmaps", "差异热图"),
     ("enrichment", "通路富集"),
     ("quality", "样本质控"),
@@ -155,6 +180,13 @@ def link(label, url):
     return f'<a href="{text(url)}">{text(label)}</a>'
 
 
+def download_link(label, path, stem, extension, href, export_table):
+    stem = stem.replace(" · ", "_").replace("GO/KEGG", "GO与KEGG")
+    filename = _component(stem, limit=180) + extension
+    url = export_table(path, filename)
+    return f'<a data-source="{text(href(path))}" href="{text(url)}">{text(label)}</a>'
+
+
 def present(value, folder, preview_folder):
     """Map a registered final path to its actual location during publication."""
     path = native_path(value)
@@ -189,7 +221,7 @@ def enrichment_label(task, record, name, label):
     )))
 
 
-def primary_files(task, folder, preview_folder, href):
+def primary_files(task, folder, preview_folder, href, export_table):
     files = {"results": [], "enrichment": []}
     seen = set()
     for record in task.get("records", []):
@@ -223,13 +255,15 @@ def primary_files(task, folder, preview_folder, href):
                 label = enrichment_label(task, record, name, label)
             elif context := label_context(record):
                 label = f"{context} · {label}"
+            download_name = label
             if not task.get("legacy") and not native_path(item["path"]).is_relative_to(folder):
                 label += "（引用原任务）"
-            kind = Path(name).suffix[1:].upper()
-            action = link(f"下载{label}", url)
-            files[section].append(f'<div class="file panel">{action}<span>{kind}</span></div>')
+            extension = Path(name).suffix
+            kind = extension[1:].upper()
+            action = download_link(f"下载{label}", item["path"], download_name, extension, href, export_table)
+            files[section].append(f'<div class="file">{action}<span>{kind}</span></div>')
     return {
-        section: f'<div class="file-list">{"".join(items)}</div>' if items else ""
+        section: f'<div class="file-list panel">{"".join(items)}</div>' if items else ""
         for section, items in files.items()
     }
 
@@ -288,42 +322,44 @@ def recorded_images(records):
     return images
 
 
-def plot_data_links(figure, record, image, href, folder, preview_folder):
+def plot_data_links(figure, registered, context, href, folder, preview_folder, export_table):
     kind = figure.get("kind")
     tables = PLOT_TABLES.get(kind, {})
     if kind in {"go_bubble", "kegg_bubble"}:
         prefix = " · ".join(filter(None, (kind.split("_")[0].upper(), figure.get("direction"))))
         tables = {"plot_data.csv": f"{prefix} · 图中条目",
                   "enrichment_all.csv": f"{prefix} · 筛选前条目"}
-    if not tables:
-        return ""
-    # Archived files can be flattened and renamed. Compare the original parents
-    # so two directions in one registered module still link to their own data.
-    image_parent = Path(image.get("source") or image["path"]).parent
     by_name = {}
-    for item in record.get("files", []):
-        if not item.get("path"):
-            continue
-        origin = Path(item.get("source") or item["path"])
-        name = origin.name.lower()
-        if name in tables and origin.parent == image_parent and present(item["path"], folder, preview_folder):
-            by_name[name] = item["path"]
-    if not by_name:
-        return ""
-    controls = "".join(link(f"{label}（CSV）", href(by_name[name]))
-                       for name, label in tables.items() if name in by_name)
-    return f'<div class="plot-data"><p class="muted">图表数据</p><div class="links">{controls}</div></div>'
+    if tables and registered:
+        record, image = registered
+        # Archived files may be renamed. Match the original parents to preserve direction.
+        image_parent = Path(image.get("source") or image["path"]).parent
+        for item in record.get("files", []):
+            if not item.get("path"):
+                continue
+            origin = Path(item.get("source") or item["path"])
+            name = origin.name.lower()
+            if name in tables and origin.parent == image_parent and present(item["path"], folder, preview_folder):
+                by_name[name] = item["path"]
+    figure_title = figure.get("display_title", figure["title"])
+    prefix = " · ".join(str(value) for value in (context, figure_title) if value)
+    controls = [download_link(f"{label}（CSV）", by_name[name],
+                              f'{prefix} · {label.rsplit(" · ", 1)[-1]}', ".csv", href, export_table)
+                for name, label in tables.items() if name in by_name]
+    gene_list = figure.get("gene_list") or figure.get("gene_list_source")
+    if gene_list and present(gene_list, folder, preview_folder):
+        controls.append(download_link("下载九象限基因列表 Excel", gene_list,
+                                      f"{prefix} · 基因列表", ".xlsx", href, export_table))
+    return "".join(controls)
 
 
-def figure_card(figure, files, context, href, folder, preview_folder, data_links):
+def figure_card(figure, files, context, href, folder, chart_id, data_id):
     title = text(figure.get("display_title", figure["title"]))
     context = f'<p class="muted">{text(context)}</p>' if context else ""
     controls = [link(action, href(files[key])) for key, action in (
         (".png", "查看 PNG 原图"), (".pdf", "下载 PDF"), (".svg", "下载 SVG")
     ) if key in files]
-    gene_list = figure.get("gene_list")
-    if gene_list and present(gene_list, folder, preview_folder):
-        controls.append(link("下载九象限基因列表 Excel", href(gene_list)))
+    data_jump = f'<span class="jump">{link("查看本图数据", "#" + data_id)}</span>' if data_id else ""
     preview = ""
     image = files.get(".png", files.get(".svg"))
     if image:
@@ -336,8 +372,10 @@ def figure_card(figure, files, context, href, folder, preview_folder, data_links
         description = " ".join(filter(None, (description, "图件引用自原任务位置。")))
     explanation = text(description)
     return (
-        f'<figure class="plot panel"><header><h3>{title}</h3>{context}{data_links}</header>{preview}'
-        f'<figcaption><p class="muted">{explanation}</p><div class="links">{"".join(controls)}</div></figcaption>'
+        f'<figure class="plot panel" id="{chart_id}" tabindex="-1">'
+        f'<header><div><h3>{title}</h3>{context}</div>{data_jump}</header>{preview}'
+        f'<figcaption><p class="muted">{explanation}</p><details class="image-files"><summary>图件下载</summary>'
+        f'<div class="links">{"".join(controls)}</div></details></figcaption>'
         '</figure>'
     )
 
@@ -360,56 +398,85 @@ def display_time(value):
         return str(value)
 
 
-def render_overview(task, figures, destination, *, href, feedback, dataset_label):
+def render_overview(task, figures, destination, *, href, export_table, feedback, dataset_label):
     """Build one report for both direct outputs and tasks published by rename."""
     folder = native_path(task["folder"])
     preview_folder = native_path(destination).parent
     artifact_folder = folder if task.get("legacy") else preview_folder
-    downloads = primary_files(task, folder, artifact_folder, href)
+    downloads = primary_files(task, folder, artifact_folder, href, export_table)
     images = recorded_images(task.get("records", []))
     figures_by_section = {section: [] for section, _ in ARTIFACTS}
+    tables_by_section = {section: [] for section, _ in ARTIFACTS}
     chart_kinds = set()
     shown = 0
-    formats = 0
     for figure in figures:
         files = {ext: path for ext, path in figure["files"].items()
                  if present(path, folder, artifact_folder)}
         if not files:
             continue
         shown += 1
-        formats += len(files)
         chart_kinds.add(figure.get("kind"))
         key = figure_section(figure)
         registered = next((match for path in (*files.values(), *figure.get("sources", {}).values())
                            if (match := images.get(native_path(path))) is not None), None)
         context = figure.get("comparison", "")
-        data_links = ""
         if registered:
-            record, image = registered
-            context = label_context(record) or context
-            data_links = plot_data_links(figure, record, image, href, folder, artifact_folder)
-        figures_by_section[key].append(figure_card(figure, files, context, href, folder, artifact_folder, data_links))
+            record = registered[0]
+            context = (comparison(record.get("metrics", {})) if figure.get("direction")
+                       else label_context(record)) or context
+        data_links = plot_data_links(figure, registered, context, href, folder, artifact_folder, export_table)
+        chart_id = f"chart-{shown}"
+        data_id = ""
+        if data_links:
+            data_id = f"data-chart-{shown}"
+            title = text(figure.get("display_title", figure["title"]))
+            comparison_note = f'<p class="muted">{text(context)}</p>' if context else ""
+            tables_by_section[key].append(
+                f'<article class="data-row" id="{data_id}" tabindex="-1"><div><strong>{title}</strong>{comparison_note}</div>'
+                f'<div class="links">{data_links}</div><span class="jump">{link("返回图表", "#" + chart_id)}</span></article>'
+            )
+        figures_by_section[key].append(figure_card(figure, files, context, href, folder, chart_id, data_id))
 
     counts = counts_table(task.get("records", []))
     status = STATUS.get(task.get("status"), str(task.get("status", "")))
-    nav, sections = [], []
+    figure_nav, figure_sections, table_groups = [], [], []
     for key, label in ARTIFACTS:
         cards = figures_by_section[key]
+        rows = tables_by_section[key]
         if key == "heatmaps" and not chart_kinds & DIFFERENTIAL_HEATMAP:
             label = "热图"
-        content = (counts if key == "results" else "") + downloads.get(key, "")
         if cards:
-            content += f'<div class="grid">{"".join(cards)}</div>'
+            figure_nav.append(link(label, "#" + key))
+            figure_sections.append(f'<section id="{key}"><h2>{label}</h2><div class="grid">{"".join(cards)}</div></section>')
+        if rows:
+            table_groups.append(f'<div class="data-group"><h4>{label}</h4><div class="panel">{"".join(rows)}</div></div>')
+
+    views = []
+    nav = []
+    if figure_sections:
+        nav.append(link("图表浏览", "#charts"))
+        views.append(f'<div id="charts" data-view tabindex="-1" aria-label="图表浏览">'
+                     f'<nav class="section-nav" aria-label="图表分类">{"".join(figure_nav)}</nav>'
+                     f'{"".join(figure_sections)}</div>')
+    data_sections = []
+    for key, heading, content in (
+        ("results", "分析结果表", counts + downloads["results"]),
+        ("enrichment-files", "DAVID 富集结果", downloads["enrichment"]),
+        ("chart-data", "各图数据表", "".join(table_groups)),
+    ):
         if content:
-            nav.append(link(label, "#" + key))
-            sections.append(f'<section id="{key}"><h2>{label}</h2>{content}</section>')
+            data_sections.append(f'<section id="{key}"><h3>{heading}</h3>{content}</section>')
+    if data_sections:
+        nav.append(link("数据下载", "#data"))
+        views.append(f'<div id="data" data-view tabindex="-1" aria-labelledby="data-title">'
+                     f'<h2 class="view-heading" id="data-title">数据下载</h2>{"".join(data_sections)}</div>')
 
     warnings = task.get("warnings", [])
     notice = ""
     if warnings:
         items = "".join(f"<li>{text(warning)}</li>" for warning in warnings)
         notice = f'<div class="status panel"><h3>结果提示</h3><ul>{items}</ul></div>'
-    if not sections:
+    if not views:
         notice += '<p class="status panel">本次没有可查阅的结果文件。</p>'
 
     open_details = ' open' if task.get("status") in {"failed", "partial", "cancelled", "empty"} else ""
@@ -419,7 +486,7 @@ def render_overview(task, figures, destination, *, href, feedback, dataset_label
                    if source_values else "")
     technical_href = str if task.get("legacy") else lambda name: href(folder / name)
     technical = (
-        '<section id="technical"><h2>运行与留档</h2><div class="record panel">'
+        '<section id="technical" data-view tabindex="-1"><h2>运行与留档</h2><div class="record panel">'
         f'<details{open_details}><summary>运行详情与实际筛选条件</summary>{run_details}'
         f'{technical_links(preview_folder, technical_href)}{source_list}</details></div></section>'
     )
@@ -431,11 +498,10 @@ def render_overview(task, figures, destination, *, href, feedback, dataset_label
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
         f'{TEMPLATE_META}'
         f'<title>{title}</title><style>{STYLES}</style></head><body><div class="layout">'
-        f'<aside><nav aria-label="结果导航">{"".join(nav)}</nav></aside><main>'
         f'<header class="hero"><div><p class="hero-eyebrow">{text(dataset_label or "分析结果")}</p>'
         f'<h1>{title}</h1><p class="hero-meta">{text(context)}</p></div><dl class="hero-data">'
         f'<div><dt>状态</dt><dd>{text(status or "—")}</dd></div>'
-        f'<div><dt>结果图片</dt><dd>{shown} 张图</dd></div>'
-        f'<div><dt>图件格式</dt><dd>{formats} 个格式文件</dd></div></dl></header>'
-        f'{notice}{"".join(sections)}{technical}</main></div></body></html>'
+        f'<div><dt>结果图片</dt><dd>{shown} 张图</dd></div></dl></header>'
+        f'<nav class="view-nav" aria-label="结果导航">{"".join(nav)}</nav><main>'
+        f'{notice}{"".join(views)}{technical}</main></div><script>{VIEW_SCRIPT}</script></body></html>'
     )
