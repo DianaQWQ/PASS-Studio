@@ -4,8 +4,9 @@ import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from inputs import apply_prm_schedule, rt_bounds
-from quantitation_settings import (below_min_points, configure_generic_quantitation, exceeds_max_ppm,
+from inputs import IDENTITY_PPM, rt_bounds
+from quantitation_settings import (below_min_points, configure_generic_quantitation,
+                                   configure_label_free_quantitation, exceeds_max_ppm,
                                    normalize_extraction, normalize_integrate_all, normalize_ion_mobility,
                                    normalize_qc, normalize_rt_filter)
 from templates import CSF_OXT, ROOT
@@ -13,6 +14,7 @@ from templates import CSF_OXT, ROOT
 ASSETS = {level: ROOT / "assets" / f"oxt-{level}.sky" for level in ("ms1", "ms2")}
 SEQUENCE = "CYIQNCPLG"
 MS2_IONS = ("y3", "b6")
+DEFAULT_MS2_TOP = 2
 LABELS = ("light", "heavy")
 DEFAULT_MS1_IONS = ("M", "M+1")
 
@@ -20,6 +22,12 @@ DEFAULT_MS1_IONS = ("M", "M+1")
 def configure_quantitation(choices, ms1_extraction="template", *, paired_template, ms2_ppm=None,
                            ms2_extraction=None, ion_mobility=None, qc=None, template=None,
                            integrate_all=None, rt_filter=None):
+    if (template or {}).get("workflow") == "label_free":
+        return configure_label_free_quantitation(
+            template, choices, ms1_extraction=ms1_extraction, ms2_extraction=ms2_extraction,
+            ms2_ppm=ms2_ppm, ion_mobility=ion_mobility, qc=qc,
+            integrate_all=integrate_all, rt_filter=rt_filter,
+        )
     choices = {} if choices is None else choices
     limits = ion_rank_limits()
     if not isinstance(choices, dict) or choices.keys() - limits.keys() - {"ms1_fixed"}:
@@ -39,6 +47,7 @@ def configure_quantitation(choices, ms1_extraction="template", *, paired_templat
             ms2_ppm=ms2_ppm, ion_mobility=ion_mobility, qc=qc,
             integrate_all=integrate_all, rt_filter=rt_filter,
         )
+    ranks["ms2_top"] = ranks["ms2_top"] or DEFAULT_MS2_TOP
     ms1_spec = normalize_extraction(ms1_extraction, allow_tof30000=True, label="MS1 色谱提取")
     ms2_spec = normalize_extraction(ms2_extraction, legacy_ppm=ms2_ppm, label="MS2 色谱提取")
     im_spec = normalize_ion_mobility(ion_mobility)
@@ -84,52 +93,44 @@ def ion_rank_limits():
     return limits
 
 
-def preview_targets(template):
-    centers = template.get("im_centers") or {}
-    return [
-        dict(sequence=SEQUENCE, modified_sequence=p.get("modified_sequence", SEQUENCE), protein_name="OXT",
-             label=p.get("isotope_label", "light"), charge=int(p.attrib["charge"]),
-             mz=float(p.attrib["precursor_mz"]), rt=template["expected_rt"] if p.get("charge") == "1" else None,
-             im=number(p.get("explicit_ion_mobility")) if p.get("explicit_ion_mobility") else centers.get(p.attrib["charge"]),
-             ionStatus="M、M+1 / y3⁺、b6⁺" if p.get("charge") == "1" else "诊断",
-             external_id="OXT")
-        for p in ET.parse(ASSETS["ms2"]).findall(".//peptide/precursor")
-    ]
-
-
 def configure_rt(template, schedule):
-    targets = apply_prm_schedule(preview_targets(template), schedule, optional_charges=(2,))
-    quant = {}
-    for target in targets:
-        sequence = target.get("acquisition_peptide", "")
-        if sequence and sequence.upper() not in {SEQUENCE, target["modified_sequence"].upper()}:
-            raise ValueError(f"采集预设的 Peptide 与 OXT 模板不符：{sequence}")
-        label = target.get("acquisition_label", "")
-        if label in LABELS and label != target["label"]:
-            raise ValueError(f"采集预设的 Description 与 OXT 前体标记不符：m/z {target['mz']:.5f}")
-        if sequence:
-            target["sequence"] = sequence.upper()
-        external_id = target.get("acquisition_external_id", "")
-        if external_id and not re.fullmatch(r"d[05]\+[12]", external_id, re.IGNORECASE):
-            target["protein_name"] = external_id
-        if target.get("acquisition_im_range"):
-            start, end = target["acquisition_im_range"]
-            target["im"] = round((start + end) / 2, 6)
-            target["im_source"] = "采集预设"
-        if "rt_source" not in target:
-            target["rt"] = None
-            continue
-        width = target.get("rt_width", 2 * template["review_rt_radius"])
-        target["rt_start"], target["rt_end"] = rt_bounds(target["rt"], width)
-        target["rt_window_source"] = "采集预设" if "rt_width" in target else "模板窗宽"
-        if target["charge"] == 1:
-            quant[target["label"]] = target
+    """Use the CSV targets with the matching OXT chemistry in the Skyline template."""
+    precursors = {(int(p.attrib["charge"]), p.get("isotope_label", "light")): p
+                  for p in ET.parse(ASSETS["ms2"]).findall(".//peptide/precursor")}
+    targets = {}
+    for row in schedule:
+        charge, label = row["charge"], row["label"]
+        key = charge, label
+        prefix = f"采集预设 CSV 第 {row['line']} 行"
+        if key in targets:
+            raise ValueError(f"{prefix}：OXT 的 {charge}+ / {label} 前体重复")
+        precursor = precursors.get(key)
+        sequence = row["peptide"].upper()
+        if precursor is None or sequence not in {SEQUENCE, precursor.get("modified_sequence", "").upper()}:
+            raise ValueError(f"{prefix}：Peptide、电荷或轻重标与 OXT 模板不符。其他肽段请选择通用 MS2 模板。")
+        mz = float(precursor.attrib["precursor_mz"])
+        if abs(row["mz"] - mz) > max(0.01, mz * IDENTITY_PPM / 1e6):
+            raise ValueError(f"{prefix}：m/z {row['mz']:.5f} 与 OXT 的 {charge}+ / {label} 前体不符")
+        im_range = row["acquisition_im_range"]
+        im = round(sum(im_range) / 2, 6) if im_range else number(precursor.get("explicit_ion_mobility"))
+        width = row["rt_width"] if row["rt_width"] is not None else 2 * template["review_rt_radius"]
+        rt_start, rt_end = rt_bounds(row["rt"], width)
+        targets[key] = dict(sequence=sequence, protein_name=row["external_id"], external_id=row["external_id"],
+                            label=label, charge=charge, mz=mz, acquisition_mz=row["mz"],
+                            rt=row["rt"], rt_width=width, rt_start=rt_start, rt_end=rt_end, rt_source="采集预设",
+                            rt_window_source="模板窗宽" if row["rt_width"] is None else "采集预设",
+                            acquisition_im_range=im_range, im=im)
+    if any((1, label) not in targets for label in LABELS):
+        raise ValueError("OXT 定量需要在采集预设 CSV 中填写一价轻标和一价重标前体")
+    quant = {label: targets[1, label] for label in LABELS}
     low = max(t["rt_start"] for t in quant.values())
     high = min(t["rt_end"] for t in quant.values())
     if low >= high:
         raise ValueError("采集预设的一价轻、重标 RT 窗口没有重叠，请核对预设。")
-    im_centers = {f"{t['charge']}:{t['label']}": t["im"] for t in targets if t.get("im") is not None}
-    return template | {"expected_rt": quant["heavy"]["rt"], "rt_search_window": [low, high], "im_centers": im_centers}, targets
+    im_centers = {f"{charge}:{label}": t["im"] for (charge, label), t in targets.items() if t["im"] is not None}
+    configured = template | {"expected_rt": quant["heavy"]["rt"], "rt_search_window": [low, high],
+                             "im_centers": im_centers, "target_precursors": list(targets)}
+    return configured, list(targets.values())
 
 
 def rt_outside(result, template, *, radius=None):
@@ -326,6 +327,10 @@ def ion_review_flag(result):
 
 REVIEW_LABELS = {
     "missing_quant_xic": "定量离子色谱缺失",
+    "insufficient_scans_for_smoothing": "色谱点不足，无法进行 9 点平滑",
+    "no_smoothed_baseline_return_window": "平滑后未找到符合条件的峰脚窗口",
+    "light_smoothed_boundary_uses_valley": "轻标平滑曲线未回到基线，使用低谷作为边界",
+    "heavy_smoothed_boundary_uses_valley": "重标平滑曲线未回到基线，使用低谷作为边界",
     "missing_quant_or_companion_xic": "定量或同位素色谱缺失",
     "incompatible_scan_grids": "扫描时间无法对齐",
     "missing_rt_search_region": "预期 RT 附近缺少采样",

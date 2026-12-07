@@ -8,7 +8,9 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 from engine import HIDE
+from inputs import canonical
 from integration_updates import OXT_PROJECTS, revision_folder
+from ms1_boundaries import savitzky_golay
 import oxt
 from ratio_review import read_review
 from templates import read_json
@@ -76,7 +78,8 @@ def _shaded_trace(peak, xic, low, high):
     # Line the shaded polygon up with the exact two saved RTs, within export rounding.
     visible_times[left - first] = start
     visible_times[right - first] = end
-    return dict(times=visible_times, intensities=y[first:stop], background_curve=clipped,
+    return dict(times=visible_times, intensities=y[first:stop],
+                smoothed_intensities=savitzky_golay(y)[first:stop], background_curve=clipped,
                 left=left - first, right=right - first)
 
 
@@ -108,8 +111,104 @@ def _source_documents(folder, revision, route):
     yield folder / OXT_PROJECTS[route]
 
 
-def read_preview(folder, revision, replicate, route, ion, charge, executable, scratch):
+def _matching_label_free_xic(path, replicate, route, target_entry, ion_entry):
+    csv.field_size_limit(max(csv.field_size_limit(), 10_000_000))
+    peak = ion_entry["peak"]
+    if peak["mz"] is None:
+        return None
+    want_cseq = canonical(target_entry["sequence"])
+    want_prec_z = str(target_entry["charge"])
+    want_prod_z = str(ion_entry["charge"])
+    want_frag = "precursor" if route == "ms1" else ion_entry["ion"]
+    matched = None
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        for row in csv.DictReader(stream, delimiter="\t"):
+            if (PureWindowsPath(row["FileName"]).stem != replicate
+                    or row["PrecursorCharge"] != want_prec_z
+                    or row.get("ProductCharge", want_prod_z) != want_prod_z
+                    or row["FragmentIon"] != want_frag
+                    or canonical(row["PeptideModifiedSequence"]) != want_cseq
+                    or abs(float(row["ProductMz"]) - peak["mz"]) > 0.003):
+                continue
+            if matched is not None:
+                return None
+            matched = ([float(x) for x in row["Times"].split(",") if x],
+                       [float(x) for x in row["Intensities"].split(",") if x])
+    return matched
+
+
+def _export_label_free_xic(document, route, executable, scratch, replicate, target_entry, ion_entry):
+    cache = document.with_suffix(".skyd")
+    if not executable or not executable.is_file() or not cache.is_file() or not document.is_file():
+        return None
+    with TemporaryDirectory(prefix="review-xic-", dir=scratch) as temp:
+        work = Path(temp)
+        copy = work / document.name
+        shutil.copyfile(document, copy)
+        shutil.copyfile(cache, copy.with_suffix(".skyd"))
+        path = work / "chromatograms.tsv"
+        option = "--chromatogram-precursors" if route == "ms1" else "--chromatogram-products"
+        result = subprocess.run([str(executable), f"--in={copy}", f"--chromatogram-file={path}", option],
+                                cwd=work, capture_output=True, timeout=60, creationflags=HIDE)
+        if result.returncode or not path.is_file():
+            return None
+        return _matching_label_free_xic(path, replicate, route, target_entry, ion_entry)
+
+
+def _read_label_free_preview(folder, data, revision, replicate, route, ion, charge, target_id, executable, scratch):
+    sample = next((s for s in data["samples"] if s["replicate"] == replicate), None)
+    if sample is None:
+        raise ValueError("此积分版本中没有该样品")
+    target_entry = next(
+        (t for t in sample["targets"] if (target_id is None or t["target_id"] == target_id)),
+        None,
+    )
+    if target_entry is None:
+        raise ValueError("此积分版本中没有该目标前体")
+    route_entry = next((r for r in target_entry["routes"] if r["route"] == route), None)
+    ion_entry = next(
+        (item for item in (route_entry["ions"] if route_entry else ())
+         if item["ion"] == ion and item["charge"] == charge),
+        None,
+    )
+    if ion_entry is None:
+        raise ValueError("此积分版本中没有该入选离子")
+
+    peak = ion_entry["peak"]
+    drawable = (all(peak[field] is not None for field in ("start", "end", "area", "background"))
+                and peak["start"] < peak["end"])
+    curve = None
+    low, high = None, None
+    if drawable:
+        start, end = peak["start"], peak["end"]
+        margin = max((end - start) * 0.25, 0.02)
+        low, high = start - margin, end + margin
+        document = folder / OXT_PROJECTS[route]
+        try:
+            xic = _matching_label_free_xic(document.with_name("chromatograms.tsv"), replicate, route, target_entry, ion_entry)
+            if xic is not None:
+                curve = _shaded_trace(peak, xic, low, high)
+        except (OSError, ValueError, KeyError, csv.Error):
+            pass
+        if curve is None:
+            for source in _source_documents(folder, revision, route):
+                try:
+                    xic = _export_label_free_xic(source, route, executable, scratch, replicate, target_entry, ion_entry)
+                    if xic is not None:
+                        curve = _shaded_trace(peak, xic, low, high)
+                        if curve is not None:
+                            break
+                except (OSError, ValueError, KeyError, csv.Error, subprocess.TimeoutExpired):
+                    continue
+    return dict(workflow="label_free", low=low, high=high,
+                traces=[dict(label="target", peak=peak, curve=curve)])
+
+
+def read_preview(folder, revision, replicate, route, ion, charge, executable, scratch, target_id=None):
     data = read_review(folder, revision)
+    if data.get("workflow") == "label_free":
+        return _read_label_free_preview(folder, data, revision, replicate, route, ion, charge,
+                                        target_id, executable, scratch)
     pair = next((p for sample in data["samples"] if sample["replicate"] == replicate
                  for item in sample["routes"] if item["route"] == route
                  for p in item["ions"] if p["ion"] == ion and p["charge"] == charge), None)
@@ -148,6 +247,6 @@ def read_preview(folder, revision, replicate, route, ion, charge, executable, sc
             except (OSError, ValueError, KeyError, csv.Error, subprocess.TimeoutExpired):
                 continue
 
-    return dict(low=low, high=high, traces=[
+    return dict(workflow="oxt", low=low, high=high, traces=[
         dict(label=label, peak=peaks.get(label), curve=curves.get(label)) for label in oxt.LABELS
     ])

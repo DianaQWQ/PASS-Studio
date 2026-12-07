@@ -3,13 +3,16 @@ from bisect import bisect_left, bisect_right
 from collections.abc import Callable
 import csv
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from shutil import copyfile
 from statistics import median
 import xml.etree.ElementTree as ET
 
 import oxt
-from ms1_boundaries import label_window, propose_ms1, score_independent_windows
+from ms1_boundaries import (SMOOTH_LABEL_FREE_MS1_RULES, SMOOTH_LABEL_FREE_MS2_RULES,
+                            SMOOTH_MS1_RULES, SMOOTH_MS2_RULES, label_window, propose_ms1,
+                            savitzky_golay, score_independent_windows, smoothed_label_window)
 from peak_rules import apex_search_limits, locate_paired_peaks, read_xics, unresolved
 from quantitation_settings import apply_skyline_settings, normalize_extraction
 from templates import ROOT, read_json, write_xml
@@ -23,11 +26,20 @@ class IntegrationAlgorithm:
     name: str
     plan: Callable | None = None
     level: str | None = None
-    independent_labels: bool = False
 
 
-def prepare_template(source, destination, level, quantitation, *, rt_window=None, im_centers=None, expected_rt=None):
+def prepare_template(source, destination, level, quantitation, *, im_centers=None, expected_rt=None,
+                     target_precursors=None):
     doc = ET.parse(source).getroot()
+    removed = False
+    if target_precursors is not None:
+        allowed = set(target_precursors)
+        peptide, = doc.findall(".//peptide")
+        for precursor in peptide.findall("precursor"):
+            key = int(precursor.attrib["charge"]), precursor.get("isotope_label", "light")
+            if key not in allowed:
+                peptide.remove(precursor)
+                removed = True
     ms1_spec = normalize_extraction(quantitation.get("ms1_extraction"), allow_tof30000=True, label="MS1 色谱提取")
     ms2_spec = normalize_extraction(
         quantitation.get("ms2_extraction"), legacy_ppm=quantitation.get("ms2_ppm"), label="MS2 色谱提取",
@@ -36,7 +48,7 @@ def prepare_template(source, destination, level, quantitation, *, rt_window=None
         doc, level=level, ms1_extraction=ms1_spec, ms2_extraction=ms2_spec,
         ion_mobility=quantitation.get("ion_mobility"), im_centers=im_centers,
         integrate_all=quantitation.get("integrate_all"),
-        rt_filter=None if rt_window is not None else quantitation.get("rt_filter"),
+        rt_filter=quantitation.get("rt_filter"),
         expected_rt=expected_rt,
     )
     fixed_m = level == "ms1" and tuple(quantitation.get("ms1_ions", ())) == ("M",)
@@ -45,21 +57,7 @@ def prepare_template(source, destination, level, quantitation, *, rt_window=None
             for transition in precursor.findall("transition"):
                 transition.set("quantitative", str(oxt.transition_name(transition) == "M").lower())
         changed = True
-    if rt_window is not None:
-        # Skyline schedules at the peptide level. Restrict only the peak-search document
-        # to z1 so the diagnostic z2 traces remain available in the final project.
-        peptide, = doc.findall(".//peptide")
-        for precursor in peptide.findall("precursor"):
-            if precursor.get("charge") != "1":
-                peptide.remove(precursor)
-        start, end = rt_window
-        peptide.attrib.update(explicit_retention_time=str((start + end) / 2),
-                              explicit_retention_time_window=str(end - start))
-        full_scan = doc.find(".//transition_full_scan")
-        full_scan.attrib.update(retention_time_filter_type="scheduling_windows",
-                                retention_time_filter_length=str((end - start) / 2))
-        changed = True
-    if not changed:
+    if not (changed or removed):
         copyfile(source, destination)
         return
     write_xml(doc, destination)
@@ -95,29 +93,44 @@ def align_products(xics, ions, profile):
 
 def propose_ms2(xics, profile, selected, count):
     ions = sorted(ion for label, ion in xics if label == "light" and ("heavy", ion) in xics)
+    smoothing = profile.get("smooth_ms2")
+    if smoothing and selected is not None:
+        if len(selected) != count or not set(selected).issubset(ions):
+            return unresolved("insufficient_paired_fragments")
+        ions = sorted(selected)
     if not ions:
         return unresolved("insufficient_paired_fragments")
     aligned = align_products(xics, ions, profile)
     if aligned is None:
         return unresolved("incompatible_scan_grids")
     times, traces = aligned
-    signals = {(label, "quant"): [sum(values) for values in zip(*(traces[label, ion] for ion in ions))]
-               for label in oxt.LABELS}
+    raw = {(label, "quant"): [sum(values) for values in zip(*(traces[label, ion] for ion in ions))]
+           for label in oxt.LABELS}
+    if smoothing and len(times) < smoothing["points"]:
+        return unresolved("insufficient_scans_for_smoothing")
+    signals = {key: savitzky_golay(signal) for key, signal in raw.items()} if smoothing else raw
     located = locate_paired_peaks(times, signals, profile)
     if "peaks" not in located:
         return located
     peaks = located["peaks"]
     windows = {}
+    reasons = []
     for label, apex in peaks.items():
         key = (label, "quant")
-        windows[label] = label_window(times, signals[key], apex, located["limits"],
-                                      located["baselines"][key], profile["independent_ms2"])
-    if any(window is None for window in windows.values()):
-        return unresolved("no_window_meets_width_and_sampling_limits")
-    reasons = []
-    for label, peak in peaks.items():
-        trace = signals[label, "quant"]
-        if peak in (0, len(times) - 1) or max(trace[peak - 1], trace[peak + 1]) > trace[peak]:
+        trace = signals[key]
+        if smoothing:
+            window, used_valley = smoothed_label_window(times, trace, raw[key], apex, located["limits"], profile, "ms2")
+            if window is None:
+                return unresolved("no_smoothed_baseline_return_window")
+            if used_valley:
+                reasons.append(f"{label}_smoothed_boundary_uses_valley")
+        else:
+            window = label_window(times, trace, apex, located["limits"], located["baselines"][key],
+                                  profile["independent_ms2"])
+            if window is None:
+                return unresolved("no_window_meets_width_and_sampling_limits")
+        windows[label] = window
+        if apex in (0, len(times) - 1) or max(trace[apex - 1], trace[apex + 1]) > trace[apex]:
             reasons.append(f"{label}_apex_not_local_maximum")
     aligned_xics = {key: (times, trace) for key, trace in traces.items()}
     composites = {label: (times, signals[label, "quant"]) for label in oxt.LABELS}
@@ -126,7 +139,7 @@ def propose_ms2(xics, profile, selected, count):
     return result
 
 
-def custom_preset(level, *, rt_center=None, rt_window=None):
+def custom_preset(level, *, rt_center=None, rt_window=None, smooth=False):
     preset = read_json(ROOT / "assets/custom1-ms1.json")
     if rt_window is not None:
         preset["target"].update(expected_rt_min=rt_center, rt_limits_min=rt_window)
@@ -139,9 +152,16 @@ def custom_preset(level, *, rt_center=None, rt_window=None):
             edge_penalty_weight=preset["window"]["edge_penalty_weight"],
             adjacent_rise_fraction=preset["independent_ms1"]["adjacent_rise_fraction"],
         )
-        preset["name"] = ALGORITHMS["custom1_ms2"].name
-    else:
-        preset["name"] = ALGORITHMS["custom1_ms1"].name
+    algorithm_id = f"custom2_smooth_{level}" if smooth else f"custom1_{level}"
+    preset["name"] = ALGORITHMS[algorithm_id].name
+    if smooth:
+        rules = SMOOTH_MS1_RULES if level == "ms1" else SMOOTH_MS2_RULES
+        preset[f"smooth_{level}"] = rules.copy()
+        if level == "ms1":
+            preset["calibration"] = dict(source_project="MS1-selected.sky", skyline_version="26.1.0.266",
+                                         extraction="Centroided 10 ppm", quantitation="M only on both labels.")
+        else:
+            preset.pop("calibration", None)
     return preset
 
 
@@ -158,17 +178,20 @@ def oxt_preview_settings(template):
         filtering = document.find(".//ion_mobility_filtering")
         mobility[level] = filtering.attrib if filtering is not None else {}
     extraction["ms1_tof"] = MS1_TOF
-    return dict(extraction=extraction, mobility=mobility, skyline_rt_window=rt_window,
+    return dict(extraction=extraction, mobility=mobility, rt_search_window=rt_window,
                 custom_apex_window=[value / 60 for value in apex_search_limits(preset["target"])],
                 custom_ms1_window=preset["independent_ms1"],
+                smooth_ms1_window=SMOOTH_MS1_RULES.copy(),
+                smooth_ms2_window=SMOOTH_MS2_RULES.copy(),
                 custom_window=preset["independent_ms2"], custom_review=preset["review"])
 
 
-def custom_plan(level, settings, xic, replicates, quantitation, *, rt_center=None, rt_window=None):
-    preset = custom_preset(level, rt_center=rt_center, rt_window=rt_window)
+def custom_plan(level, settings, xic, replicates, quantitation, *, rt_center=None, rt_window=None, smooth=False,
+                rank_fragments=None):
+    preset = custom_preset(level, rt_center=rt_center, rt_window=rt_window, smooth=smooth)
     preset["target"]["product_mz"] = oxt.candidate_masses(settings)
     route = "ms1" if level == "ms1" else "ms2_auto"
-    fixed = quantitation["ms1_ions"] if level == "ms1" else oxt.MS2_IONS
+    fixed = quantitation["ms1_ions"] if level == "ms1" else ()
     top = quantitation[f"{level}_top"]
     selected = quantitation["selected_ions"].get(route, {})
     full_scan = ET.parse(settings).find(".//transition_full_scan")
@@ -180,10 +203,14 @@ def custom_plan(level, settings, xic, replicates, quantitation, *, rt_center=Non
         if not str(error).startswith("No XICs match"):
             raise
         xics = {}
+    chromatograms = {name: xics.get(Path(sample["path"]).name, {}) for name, sample in replicates}
+    if rank_fragments is not None:
+        provisional = {name: propose_ms2(paired, preset, None, top) for name, paired in chromatograms.items()}
+        selected = rank_fragments(provisional)
+        preset["fragment_selection"] = "skyline_heavy_area_in_provisional_window"
     picks = {}
-    for name, sample in replicates:
-        paired = xics.get(Path(sample["path"]).name, {})
-        pick = propose_ms1 if level == "ms1" else propose_ms2
+    pick = propose_ms1 if level == "ms1" else propose_ms2
+    for name, paired in chromatograms.items():
         ions = selected.get(name) if top else fixed
         picks[name] = pick(paired, preset, ions, top or len(fixed))
         picks[name].setdefault("selected_ions", list(ions) if ions is not None else [])
@@ -204,26 +231,58 @@ def write_boundaries(path, replicates, picks, *, label=None):
 
 DEFAULT_ALGORITHM = "skyline"
 ALGORITHM_LEVELS = ("ms1", "ms2")
+DEFAULT_OXT_ALGORITHMS = {level: f"custom2_smooth_{level}" for level in ALGORITHM_LEVELS}
 ALGORITHMS = {
     DEFAULT_ALGORITHM: IntegrationAlgorithm("Skyline 自动积分"),
-    "custom1_ms1": IntegrationAlgorithm("自定义算法1（MS1）", custom_plan, "ms1", independent_labels=True),
-    "custom1_ms2": IntegrationAlgorithm("自定义算法1（MS2）", custom_plan, "ms2", independent_labels=True),
+    "custom1_ms1": IntegrationAlgorithm("自定义算法1（MS1）", custom_plan, "ms1"),
+    "custom2_smooth_ms1": IntegrationAlgorithm("自定义平滑算法2", partial(custom_plan, smooth=True), "ms1"),
+    "custom1_ms2": IntegrationAlgorithm("自定义算法1（MS2）", custom_plan, "ms2"),
+    "custom2_smooth_ms2": IntegrationAlgorithm("自定义平滑算法2", partial(custom_plan, smooth=True), "ms2"),
 }
 
 
-def algorithm_ids(value, *, paired_template):
+def label_free_preview_settings(template):
+    preset = custom_preset("ms2", rt_center=0.0, rt_window=None)
+    extraction = {
+        "ms1": {"mass_analyzer": template.get("ms1_analyzer", "centroided"), "res": str(template.get("ms1_resolution", 10))},
+        "ms2": {"mass_analyzer": template.get("analyzer", "centroided"), "res": str(template.get("resolution", 10))},
+        "ms1_tof": MS1_TOF,
+    }
+    mobility = {
+        "mode": template.get("im_mode", "fixed_width"),
+        "width": template.get("im_width", 0.1),
+    }
+    return dict(
+        extraction=extraction,
+        mobility=mobility,
+        rt_search_half_width_s=template.get("rt_search_half_width_s", 18),
+        custom_ms1_window=preset["independent_ms1"],
+        smooth_ms1_window=SMOOTH_LABEL_FREE_MS1_RULES.copy(),
+        smooth_ms2_window=SMOOTH_LABEL_FREE_MS2_RULES.copy(),
+        custom_window=preset["independent_ms2"],
+        custom_review=preset["review"],
+    )
+
+
+def algorithm_ids(value, *, paired_template, dual_route=None):
     """Normalize legacy choices and validate the two independently saved selections."""
+    is_dual = paired_template if dual_route is None else bool(dual_route)
     if value == DEFAULT_ALGORITHM:
         value = dict.fromkeys(ALGORITHM_LEVELS, DEFAULT_ALGORITHM)
     elif value == "custom1":
         value = {level: "custom1_" + level for level in ALGORITHM_LEVELS}
     if not isinstance(value, dict) or set(value) != set(ALGORITHM_LEVELS):
         raise ValueError("请分别选择 MS1 和 MS2 的积分算法")
-    for level, key in value.items():
+    selected = {}
+    for level in ALGORITHM_LEVELS:
+        key = value[level]
+        if is_dual and key == DEFAULT_ALGORITHM:
+            key = DEFAULT_OXT_ALGORITHMS[level]
         algorithm = ALGORITHMS.get(key) if isinstance(key, str) else None
-        if algorithm is None or (algorithm.level and (not paired_template or algorithm.level != level)):
+        if algorithm is None or algorithm.level != (level if is_dual else None):
             raise ValueError(f"{level.upper()} 积分算法不适用于当前模板")
-    return {level: value[level] for level in ALGORITHM_LEVELS}
+        selected[level] = key
+    return selected
 
 
 def plot_algorithms(run):

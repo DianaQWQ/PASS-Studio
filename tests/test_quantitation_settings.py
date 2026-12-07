@@ -11,7 +11,7 @@ import integration_algorithms as ia
 import oxt
 import quantitation_settings as qs
 from templates import CSF_OXT, DEFAULTS, ROOT, prepare_settings
-from tests.test_inputs import _create_sample_d, _peptide_mz
+from tests.test_inputs import _create_sample_d, _peptide_mz, _write_oxt_schedule
 
 
 class QuantitationSettingsTests(unittest.TestCase):
@@ -179,11 +179,14 @@ class QuantitationSettingsTests(unittest.TestCase):
                 "format": "PrmWorkbench.quantitation.v1",
                 "template_id": "csf-oxt-40min-1.0",
                 "algorithm": "skyline",
-                "ion_ranks": {"ms1_top": 2, "ms2_top": 2},
+                "ion_ranks": {"ms1_top": 2, "ms2_top": 0},
                 "ms1_extraction": "tof30000",
                 "ms2_ppm": 12,
             }
             validated_old = api._validate_preset(legacy_preset)
+            self.assertEqual(validated_old["algorithms"], {"ms1": "custom2_smooth_ms1", "ms2": "custom2_smooth_ms2"})
+            self.assertNotIn("skyline", {algorithm["id"] for algorithm in api.state()["integration_algorithms"]})
+            self.assertEqual(validated_old["ion_ranks"], {"ms1_top": 2, "ms2_top": 2})
             self.assertEqual(validated_old["ms1_extraction"], {"mode": "tof", "res": 30000.0})
             self.assertEqual(validated_old["ms2_extraction"], {"mode": "centroided", "res": 12.0})
             self.assertIsNone(validated_old["integrate_all"])
@@ -202,6 +205,7 @@ class QuantitationSettingsTests(unittest.TestCase):
                 "qc": {"min_fragments": 2, "max_ppm": 10, "min_points": 7},
             }
             validated_new = api._validate_preset(full_preset)
+            self.assertEqual(validated_new["algorithms"], {"ms1": "skyline", "ms2": "skyline"})
             self.assertFalse(validated_new["integrate_all"])
             self.assertEqual(validated_new["rt_filter"], {"mode": "scheduling_windows", "half_width": 3.0})
             self.assertEqual(validated_new["qc"]["min_points"], 7)
@@ -221,9 +225,16 @@ class QuantitationSettingsTests(unittest.TestCase):
             self.assertEqual(validated_fixed["ion_ranks"], {"ms1_fixed": True, "ms1_top": 0, "ms2_top": 2})
             self.assertEqual(validated_fixed["algorithms"], {"ms1": "custom1_ms1", "ms2": "custom1_ms2"})
             mixed = {"ms1": "custom1_ms1", "ms2": "skyline"}
-            self.assertEqual(api._validate_preset(fixed_m_preset | {"algorithms": mixed})["algorithms"], mixed)
+            self.assertEqual(api._validate_preset(fixed_m_preset | {"algorithms": mixed})["algorithms"],
+                             {"ms1": "custom1_ms1", "ms2": "custom2_smooth_ms2"})
+            smooth = {"ms1": "custom2_smooth_ms1", "ms2": "custom2_smooth_ms2"}
+            self.assertEqual(api._validate_preset(fixed_m_preset | {"algorithms": smooth})["algorithms"], smooth)
             with self.assertRaises(ValueError):
                 api._validate_preset(fixed_m_preset | {"algorithms": {"ms1": "custom1_ms2", "ms2": "skyline"}})
+            with self.assertRaises(ValueError):
+                api._validate_preset(fixed_m_preset | {"algorithms": {"ms1": "skyline", "ms2": "custom2_smooth_ms1"}})
+            with self.assertRaises(ValueError):
+                api._validate_preset(fixed_m_preset | {"algorithms": {"ms1": "custom2_smooth_ms2", "ms2": "skyline"}})
 
     def test_edit_ms2_template_updates_settings_under_same_id(self):
         with TemporaryDirectory() as tmp:
@@ -276,8 +287,9 @@ class QuantitationSettingsTests(unittest.TestCase):
             executable = root / "SkylineCmd.exe"
             executable.touch()
             sample = _create_sample_d(root, "s1", prm=True)
+            schedule = _write_oxt_schedule(root / "schedule.csv")
             with patch.object(wb, "skyline", return_value=executable), patch.object(wb, "_run"):
-                job = api.start([str(sample)], "", CSF_OXT["id"], ms2_ppm=12)
+                job = api.start([str(sample)], "", CSF_OXT["id"], rt_file=str(schedule), ms2_ppm=12)
                 wb.worker.join(timeout=3)
 
             self.assertEqual(job["integration_algorithms"]["ms1"]["id"], "custom1_ms1")
@@ -285,7 +297,7 @@ class QuantitationSettingsTests(unittest.TestCase):
             self.assertEqual(job["quantitation"]["ms1_ions"], ("M",))
             self.assertEqual(job["quantitation"]["ms2_extraction"], {"mode": "centroided", "res": 12.0})
             self.assertFalse(job["quantitation"]["integrate_all"])
-            self.assertEqual(job["rt_search_window"], [19.6, 25.6])
+            self.assertEqual(job["rt_search_window"], [19.5, 25.5])
 
     def test_oxt_start_rt_filter_updates_progress_total_and_window(self):
         with TemporaryDirectory() as tmp:
@@ -294,42 +306,39 @@ class QuantitationSettingsTests(unittest.TestCase):
             skyline_exe = root / "SkylineCmd.exe"
             skyline_exe.write_text("", encoding="utf-8")
             sample = _create_sample_d(root, "s1", prm=True)
-            sched = root / "prmPasefTargets.csv"
-            sched.write_text(
-                "External ID,Description,Mass [m/z],Charge,RT [s],RT Range [s],Start IM [1/K0],End IM [1/K0]\n"
-                "L,OXT,1007.44,1,1344,240,1.45,1.55\n"
-                "H,OXT,1012.48,1,1350,240,1.45,1.55\n",
-                encoding="utf-8",
-            )
+            sched = _write_oxt_schedule(root / "prmPasefTargets.csv")
             with (
                 patch.object(wb, "skyline", return_value=skyline_exe),
                 patch.object(wb, "_run"),
             ):
-                # rt_filter=none: no scheduled pick steps, no rt_search_window
+                # rt_filter=none uses the expected RT without a configured RT window.
                 job_none = wb.start([str(sample)], "", {}, rt_file=str(sched), template_id="csf-oxt-40min-1.0",
                                     integrate_all=False, rt_filter={"mode": "none"})
                 if wb.worker:
                     wb.worker.join(timeout=3.0)
                 wb.job["status"] = "complete"
                 self.assertNotIn("rt_search_window", job_none)
-                self.assertEqual(job_none["progress_total"], 7)
+                self.assertEqual(job_none["progress_total"], 15)
+                self.assertEqual(job_none["integration_algorithms"]["ms1"]["id"], "custom2_smooth_ms1")
+                self.assertEqual(job_none["integration_algorithms"]["ms2"]["id"], "custom2_smooth_ms2")
                 self.assertFalse(job_none["quantitation"]["integrate_all"])
 
-                # rt_filter=scheduling_windows: direct window without double-import scheduled picks
+                # Explicit scheduling uses the configured half-width.
                 job_win = wb.start([str(sample)], "", {}, rt_file=str(sched), template_id="csf-oxt-40min-1.0",
                                    integrate_all=True, rt_filter={"mode": "scheduling_windows", "half_width": 3.0})
                 if wb.worker:
                     wb.worker.join(timeout=3.0)
                 wb.job["status"] = "complete"
                 self.assertEqual(job_win["rt_search_window"], [19.5, 25.5])
-                self.assertEqual(job_win["progress_total"], 7)
+                self.assertEqual(job_win["progress_total"], 15)
 
-                # rt_filter=template + schedule: includes scheduled pick steps (+4 -> 11)
+                # The acquisition RT window drives custom boundary selection directly.
                 job_tpl = wb.start([str(sample)], "", {}, rt_file=str(sched), template_id="csf-oxt-40min-1.0",
                                    rt_filter={"mode": "template"})
                 if wb.worker:
                     wb.worker.join(timeout=3.0)
-                self.assertEqual(job_tpl["progress_total"], 11)
+                self.assertEqual(job_tpl["progress_total"], 15)
+                self.assertEqual(job_tpl["rt_search_window"], [20.5, 24.4])
 
     def test_results_lock_does_not_block_status(self):
         with TemporaryDirectory() as tmp:

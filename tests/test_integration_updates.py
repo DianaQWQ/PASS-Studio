@@ -25,6 +25,18 @@ class IntegrationUpdatesTests(unittest.TestCase):
         no_subtraction = _shaded_trace(peak | {"area": 17, "background": 0}, xic, 21.99, 22.06)
         self.assertEqual(no_subtraction["background_curve"], [0, 0, 0, 0])
 
+    def test_peak_preview_smooths_before_cropping_and_retains_raw_shading(self):
+        times = [22 + index / 60 for index in range(17)]
+        signal = [5] * len(times)
+        signal[8] = 236
+        peak = {"start": times[6], "end": times[10], "area": 231, "background": 20}
+        trace = _shaded_trace(peak, (times, signal), times[6], times[10])
+        self.assertEqual(trace["intensities"], [5, 5, 5, 236, 5, 5, 5])
+        self.assertEqual(trace["smoothed_intensities"], [19, 44, 59, 64, 59, 44, 19])
+        self.assertEqual(trace["background_curve"], [5] * 5)
+        self.assertEqual(trace["times"][trace["left"]], peak["start"])
+        self.assertEqual(trace["times"][trace["right"]], peak["end"])
+
     def test_skyline_report_strips_legacy_deepmrm_columns(self):
         raw = (
             "sample,replicate,ms1_ratio,ms2_auto_ratio,ms2_deepmrm_ratio,deepmrm_flag,y3_ratio,qc\n"

@@ -7,8 +7,9 @@ from unittest.mock import patch
 import engine
 import integration_algorithms as ia
 import ratio_plot
+import skyline_view
 import templates
-from tests.test_inputs import _create_sample_d, _peptide_mz
+from tests.test_inputs import _create_sample_d, _peptide_mz, _write_oxt_schedule
 
 
 class EngineAndTemplatesTests(unittest.TestCase):
@@ -221,7 +222,8 @@ class EngineAndTemplatesTests(unittest.TestCase):
             ):
                 poller = threading.Thread(target=poll_status, daemon=True)
                 poller.start()
-                wb.start([str(sample)], "", {}, template_id="csf-oxt-40min-1.0")
+                schedule = _write_oxt_schedule(root / "schedule.csv")
+                wb.start([str(sample)], "", {}, rt_file=str(schedule), template_id="csf-oxt-40min-1.0")
                 poller.join(timeout=3.0)
                 if wb.worker:
                     wb.worker.join(timeout=3.0)
@@ -235,17 +237,43 @@ class EngineAndTemplatesTests(unittest.TestCase):
             skyline_exe = root / "SkylineCmd.exe"
             skyline_exe.write_text("", encoding="utf-8")
             sample = _create_sample_d(root, "s1", prm=True)
-            bad_rt = root / "bad-rt.csv"
-            bad_rt.write_text("bad,header\n1,2\n", encoding="utf-8")
+            schedule = _write_oxt_schedule(root / "schedule.csv")
+            rows = engine.read_prm_schedule(schedule)
 
             with (
                 patch.object(wb, "skyline", return_value=skyline_exe),
                 patch("engine.probe_skyline", return_value="26.1"),
-                patch("engine.read_prm_schedule", side_effect=[[], ValueError("corrupt schedule")]),
+                patch("engine.read_prm_schedule", side_effect=[rows, ValueError("corrupt schedule")]),
             ):
-                with self.assertRaises(ValueError):
-                    wb.start([str(sample)], "", {}, rt_file=str(bad_rt), template_id="csf-oxt-40min-1.0")
+                with self.assertRaisesRegex(ValueError, "corrupt schedule"):
+                    wb.start([str(sample)], "", {}, rt_file=str(schedule), template_id="csf-oxt-40min-1.0")
             self.assertEqual(list(wb.runs.iterdir()), [])
+
+    def test_new_tasks_use_only_the_standard_csv_for_targets(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wb = engine.Workbench(root / "data")
+            sample = _create_sample_d(root, "s1", prm=True)
+            schedule = _write_oxt_schedule(root / "schedule.csv")
+            old = root / "old.csv"
+            old.write_text(schedule.read_text(encoding="utf-8").replace(",Peptide", "").replace(",CYIQNCPLG", ""),
+                           encoding="utf-8")
+            paths = [str(sample)]
+            for template_id in (templates.CSF_OXT["id"], templates.OXT_STANDARD_ID):
+                with self.subTest(template_id=template_id):
+                    for csv_file in ("", str(old)):
+                        preview = wb.preview(paths, "", csv_file, template_id)
+                        self.assertEqual(preview["oxt_targets"], [])
+                        self.assertEqual(preview["targets"], [])
+                        with self.assertRaisesRegex(ValueError, "Peptide"):
+                            wb.start(paths, "", {}, rt_file=csv_file, template_id=template_id)
+            with self.assertRaisesRegex(ValueError, "须从采集预设 CSV"):
+                wb.preview(paths, str(old), str(schedule), templates.CSF_OXT["id"])
+            with self.assertRaisesRegex(ValueError, "须从采集预设 CSV"):
+                wb.preview(paths, "", str(schedule), templates.OXT_STANDARD_ID, {str(sample): "CYIQNCPLG"})
+            preview = wb.preview(paths, "", str(schedule), templates.CSF_OXT["id"])
+            self.assertEqual([t["sequence"] for t in preview["oxt_targets"]], ["CYIQNCPLG"] * 2)
+            self.assertEqual([t["charge"] for t in preview["oxt_targets"]], [1, 1])
 
     def test_render_ratio_plot_creates_png(self):
         with TemporaryDirectory() as tmp:
@@ -260,6 +288,27 @@ class EngineAndTemplatesTests(unittest.TestCase):
             ratio_plot.render_ratio_plot(png, rows)
             self.assertTrue(png.is_file())
             self.assertEqual(png.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+
+    def test_ensure_tiled_view_creates_and_repairs_sky_view(self):
+        reps = "".join(f'<replicate name="rep_{i}"><sample_file file_path="C:\\raw\\{i}.d" /></replicate>'
+                       for i in range(1, 7))
+        sky_xml = (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            f"<srm_settings><settings_summary><measured_results>{reps}</measured_results></settings_summary>"
+            '<peptide_list><peptide sequence="CYIQNCPLG"><precursor charge="1" /><precursor charge="1" isotope_label="heavy" /></peptide></peptide_list>'
+            "</srm_settings>"
+        )
+        with TemporaryDirectory() as tmp:
+            sky = Path(tmp) / "MS1-selected.sky"
+            sky.write_text(sky_xml, encoding="utf-8")
+            view = skyline_view.ensure_tiled_view(sky)
+            self.assertEqual(view.name, "MS1-selected.sky.view")
+            self.assertTrue(skyline_view.is_tiled_view(view, [f"rep_{i}" for i in range(1, 7)]))
+            # Overwrite with a non-tiled view and verify ensure_tiled_view repairs it.
+            view.write_text("<DockPanel />", encoding="utf-8")
+            self.assertFalse(skyline_view.is_tiled_view(view, [f"rep_{i}" for i in range(1, 7)]))
+            skyline_view.ensure_tiled_view(sky)
+            self.assertTrue(skyline_view.is_tiled_view(view, [f"rep_{i}" for i in range(1, 7)]))
 
 
 if __name__ == "__main__":

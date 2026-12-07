@@ -7,6 +7,8 @@ ANALYZER_MODES = ("template", "centroided", "tof")
 IM_MODES = ("template", "none", "fixed_width", "resolving_power", "linear_range")
 RT_FILTER_MODES = ("template", "none", "scheduling_windows")
 QC_KEYS = frozenset({"min_idotp", "min_rdotp", "min_fragments", "rt_tolerance_min", "max_ppm", "min_points"})
+DEFAULT_LABEL_FREE_MS2_TOP = 6
+LABEL_FREE_MS2_TOP_MAX = 10
 
 
 def _parse_number(value, label, *, positive=True, integer=False, max_value=None):
@@ -121,7 +123,9 @@ def normalize_qc(value, template):
         raw = value
     else:
         raise ValueError("无法识别质控阈值设置")
-    paired = template.get("workflow") == "oxt"
+    workflow = template.get("workflow")
+    paired = workflow == "oxt"
+    label_free = workflow == "label_free"
     min_idotp = _optional_number(
         raw, "min_idotp", template.get("review_idotp", 0.9) if paired else None,
         "MS1 最低 idotp", max_value=1.0,
@@ -133,7 +137,8 @@ def normalize_qc(value, template):
     if not paired and (min_idotp is not None or min_rdotp is not None):
         raise ValueError("idotp 和 rdotp 阈值仅适用于配对轻重标的 OXT 模板")
     min_fragments = _optional_number(
-        raw, "min_fragments", template.get("min_fragments", 2) if paired else 3,
+        raw, "min_fragments",
+        template.get("min_fragments", 2 if paired else 3),
         "最少 MS2 定量碎片数", positive=False, integer=True,
     )
     if min_fragments == 0:
@@ -143,12 +148,52 @@ def normalize_qc(value, template):
         "min_rdotp": min_rdotp,
         "min_fragments": min_fragments,
         "rt_tolerance_min": _optional_number(
-            raw, "rt_tolerance_min", template.get("review_rt_radius", 0.5) if paired else None,
+            raw, "rt_tolerance_min", template.get("review_rt_radius", 0.5) if (paired or label_free) else None,
             "RT 允许偏差 (±min)",
         ),
         "max_ppm": _optional_number(raw, "max_ppm", None, "最大质量误差 (ppm)"),
         "min_points": _optional_number(raw, "min_points", None, "最少采样点数", integer=True),
     }
+
+
+def configure_label_free_quantitation(template, choices=None, *, ms1_extraction="template",
+                                      ms2_extraction=None, ms2_ppm=None, ion_mobility=None,
+                                      qc=None, integrate_all=None, rt_filter=None):
+    """Validate dual-route MS1 (M-only) + MS2 (Top-N) settings for label-free prm-PASEF."""
+    choices = {} if choices is None else choices
+    if not isinstance(choices, dict) or choices.keys() - {"ms1_fixed", "ms1_top", "ms2_top"}:
+        raise ValueError("无法识别无重标定量离子设置")
+    if choices.get("ms1_top"):
+        raise ValueError("无重标模式 MS1 仅使用单同位素峰 M，不支持多同位素参与定量")
+    ms1_fixed = choices.get("ms1_fixed", True)
+    if type(ms1_fixed) is not bool or not ms1_fixed:
+        raise ValueError("无重标模式 MS1 固定使用 M 峰定量")
+    raw_top = choices.get("ms2_top", 0)
+    if type(raw_top) is not int or not 0 <= raw_top <= LABEL_FREE_MS2_TOP_MAX:
+        raise ValueError(f"无重标模式 MS2 定量碎片数须为 1–{LABEL_FREE_MS2_TOP_MAX}")
+    ms2_top = raw_top or int((template or {}).get("default_ms2_top", DEFAULT_LABEL_FREE_MS2_TOP))
+    ms1_spec = normalize_extraction(ms1_extraction, allow_tof30000=True, label="MS1 色谱提取")
+    ms2_spec = normalize_extraction(ms2_extraction, legacy_ppm=ms2_ppm, label="MS2 色谱提取")
+    im_spec = normalize_ion_mobility(ion_mobility)
+    ia_spec = normalize_integrate_all(integrate_all)
+    rt_spec = normalize_rt_filter(rt_filter)
+    qc_spec = normalize_qc(qc, template or {"workflow": "label_free"})
+    settings = dict(
+        ms1_ions=("M",),
+        ms1_fixed=True,
+        ms1_top=0,
+        ms2_top=ms2_top,
+        ms1_extraction=ms1_spec,
+        ms2_extraction=ms2_spec,
+        ion_mobility=im_spec,
+        integrate_all=ia_spec,
+        rt_filter=rt_spec,
+        qc=qc_spec,
+        selected_ions={},
+    )
+    if ms2_spec["mode"] == "centroided":
+        settings["ms2_ppm"] = ms2_spec["res"]
+    return settings
 
 
 def configure_generic_quantitation(template, *, ms1_extraction="template", ms2_extraction=None,

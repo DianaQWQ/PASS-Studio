@@ -4,12 +4,52 @@ import unittest
 import xml.etree.ElementTree as ET
 
 import integration_algorithms as ia
-from ms1_boundaries import _edge_choices
+from ms1_boundaries import SMOOTH_MS1_RULES, SMOOTH_MS2_RULES, _edge_choices, _nearest, _smoothed_foot, savitzky_golay
 import oxt
+from peak_rules import integrated_area
 from tests.test_peak_rules import _gaussian_trace
 
 
 class IntegrationAlgorithmsTests(unittest.TestCase):
+    def test_smoothed_ms1_uses_separate_boundaries_and_scores_the_original_xics(self):
+        times, heavy = _gaussian_trace(height=1800.0)
+        _, light = _gaussian_trace(height=500.0, shift_s=2.0)
+        light[37] += 130
+        xics = {("heavy", "M"): (times, heavy), ("light", "M"): (times, light)}
+        profile = ia.custom_preset("ms1", smooth=True)
+        result = ia.propose_ms1(xics, profile, ("M",), 1)
+        windows = result["boundaries_min"]
+        self.assertGreater(windows["light"][0], windows["heavy"][0])
+        self.assertGreater(windows["light"][1], windows["heavy"][1])
+        indices = {label: [_nearest(times, time * 60) for time in bounds] for label, bounds in windows.items()}
+        raw_ratio = integrated_area(light, times, *indices["light"]) / integrated_area(heavy, times, *indices["heavy"])
+        smoothed_ratio = (integrated_area(savitzky_golay(light), times, *indices["light"]) /
+                          integrated_area(savitzky_golay(heavy), times, *indices["heavy"]))
+        self.assertAlmostEqual(result["candidate_ratio"], raw_ratio)
+        self.assertNotAlmostEqual(result["candidate_ratio"], smoothed_ratio, places=4)
+        short = {key: (times[:8], signal[:8]) for key, (times, signal) in xics.items()}
+        self.assertEqual(ia.propose_ms1(short, profile, ("M",), 1)["reasons"], ["insufficient_scans_for_smoothing"])
+
+    def test_smoothed_ms1_falls_back_to_low_valley_when_one_flank_is_elevated(self):
+        times, heavy = _gaussian_trace(height=6000.0, baseline=200.0)
+        _, light = _gaussian_trace(height=1000.0, baseline=200.0, shift_s=2.0)
+        apex = max(range(len(light)), key=light.__getitem__)
+        # Raise the entire right side and add a small downstream bump so the right valley stays ~5% above the pooled baseline.
+        _, right_bump = _gaussian_trace(height=120.0, baseline=0.0, shift_s=9.5, fwhm_s=4.0)
+        for i in range(apex, len(light)):
+            light[i] += 55.0 + right_bump[i]
+        xics = {("heavy", "M"): (times, heavy), ("light", "M"): (times, light)}
+        profile = ia.custom_preset("ms1", smooth=True)
+        self.assertEqual(profile["smooth_ms1"]["valley_max_fraction"], SMOOTH_MS1_RULES["valley_max_fraction"])
+        result = ia.propose_ms1(xics, profile, ("M",), 1)
+        self.assertEqual(result["status"], "review")
+        self.assertIn("light_smoothed_boundary_uses_valley", result["reasons"])
+        self.assertIsNotNone(result["boundaries_min"])
+        self.assertGreater(result["candidate_ratio"], 0.0)
+        strict = ia.custom_preset("ms1", smooth=True)
+        strict["smooth_ms1"].pop("valley_max_fraction")
+        self.assertEqual(ia.propose_ms1(xics, strict, ("M",), 1)["reasons"], ["no_smoothed_baseline_return_window"])
+
     def test_ms1_peak_foot_checks_low_scans_after_isolated_rebound(self):
         times = list(range(21))
         profile = ia.custom_preset("ms1")["independent_ms1"]
@@ -31,18 +71,42 @@ class IntegrationAlgorithmsTests(unittest.TestCase):
         times, heavy = _gaussian_trace(step_s=0.2, height=1000.0)
         _, light = _gaussian_trace(step_s=0.2, height=500.0, shift_s=2.0, fwhm_s=2.2)
         xics = {("heavy", "b6"): (times, heavy), ("light", "b6"): (times, light)}
-        profile = ia.custom_preset("ms2")
-        after = ia.propose_ms2(xics, profile, ("b6",), 1)
-        windows = after["boundaries_min"]
-        self.assertGreater(windows["light"][0], windows["heavy"][0])
-        self.assertGreater(windows["light"][1], windows["heavy"][1])
-        self.assertLess(after["peak_widths_s"]["light"], after["peak_widths_s"]["heavy"])
-        for label, (start, end) in windows.items():
-            self.assertLess(start, after["apices_min"][label])
-            self.assertLess(after["apices_min"][label], end)
-            self.assertGreaterEqual(after["scans"][label], profile["independent_ms2"]["minimum_scans"])
-        self.assertEqual(after["selected_ions"], ["b6"])
-        self.assertTrue(ia.ALGORITHMS["custom1_ms2"].independent_labels)
+        for smooth in (False, True):
+            with self.subTest(smooth=smooth):
+                profile = ia.custom_preset("ms2", smooth=smooth)
+                after = ia.propose_ms2(xics, profile, ("b6",), 1)
+                windows = after["boundaries_min"]
+                self.assertGreater(windows["light"][0], windows["heavy"][0])
+                self.assertGreater(windows["light"][1], windows["heavy"][1])
+                self.assertLess(after["peak_widths_s"]["light"], after["peak_widths_s"]["heavy"])
+                for label, (start, end) in windows.items():
+                    self.assertLess(start, after["apices_min"][label])
+                    self.assertLess(after["apices_min"][label], end)
+                    self.assertGreaterEqual(after["scans"][label], profile["independent_ms2"]["minimum_scans"])
+                self.assertEqual(after["selected_ions"], ["b6"])
+
+    def test_ms2_smoothed_boundary_prefers_baseline_then_lowest_valley(self):
+        shape = [100, 72, 29, 16, 31, 12, 18, 3, 0.5]
+        args = (0, 100, SMOOTH_MS2_RULES)
+        self.assertEqual(_smoothed_foot(shape, range(1, len(shape)), *args), (8, False))
+        self.assertEqual(_smoothed_foot(shape, range(1, 7), *args), (5, True))
+        self.assertIsNone(_smoothed_foot(shape, range(1, 3), *args)[0])
+
+    def test_smoothed_ms2_final_boundaries_only_use_selected_fragment_pairs(self):
+        times, heavy = _gaussian_trace(step_s=0.2, height=1000.0)
+        _, light = _gaussian_trace(step_s=0.2, height=500.0, shift_s=2.0)
+        _, interference = _gaussian_trace(step_s=0.2, height=5000.0, shift_s=-5.0)
+        selected = {("heavy", "b6"): (times, heavy), ("light", "b6"): (times, light)}
+        all_xics = selected | {(label, "y3"): (times, interference) for label in oxt.LABELS}
+        profile = ia.custom_preset("ms2", smooth=True)
+        clean = ia.propose_ms2(selected, profile, ("b6",), 1)
+        final = ia.propose_ms2(all_xics, profile, ("b6",), 1)
+        self.assertIsNotNone(clean["boundaries_min"])
+        self.assertEqual(final, clean)
+        self.assertNotEqual(ia.propose_ms2(all_xics, profile, None, 1)["boundaries_min"], clean["boundaries_min"])
+        missing = ia.propose_ms2(selected, profile, ("b6", "y3"), 2)
+        self.assertIsNone(missing["boundaries_min"])
+        self.assertEqual(missing["reasons"], ["insufficient_paired_fragments"])
 
     def test_align_products_interpolates_and_rejects_large_gaps(self):
         profile = ia.custom_preset("ms2")
@@ -137,8 +201,10 @@ class IntegrationAlgorithmsTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             dest = root / "ms1-tpl.sky"
-            quant = oxt.configure_quantitation({"ms1_fixed": True}, "tof30000", paired_template=True)
-            ia.prepare_template(oxt.ASSETS["ms1"], dest, "ms1", quant, rt_window=(21.0, 24.0))
+            quant = oxt.configure_quantitation({"ms1_fixed": True}, "tof30000", paired_template=True,
+                                               rt_filter={"mode": "scheduling_windows", "half_width": 1.5})
+            ia.prepare_template(oxt.ASSETS["ms1"], dest, "ms1", quant, expected_rt=22.5,
+                                target_precursors=[(1, "light"), (1, "heavy")])
 
             xml = ET.parse(dest).getroot()
             full_scan = xml.find(".//transition_full_scan")

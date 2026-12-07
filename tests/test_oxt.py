@@ -4,7 +4,9 @@ import unittest
 import xml.etree.ElementTree as ET
 
 import oxt
+from inputs import read_prm_schedule
 from templates import CSF_OXT
+from tests.test_inputs import _write_oxt_schedule
 
 
 def _build_oxt_sky_with_peaks(path, *, light_m=100.0, heavy_m=200.0, light_m1=50.0, heavy_m1=100.0,
@@ -67,21 +69,21 @@ class OxtTests(unittest.TestCase):
 
     def test_configure_rt_overlapping_and_disjoint(self):
         tpl = CSF_OXT.copy()
-        good_sched = [
-            {"mz": 1007.44, "charge": 1, "rt": 22.4, "rt_width": 4.0, "external_id": ""},
-            {"mz": 1012.48, "charge": 1, "rt": 22.5, "rt_width": 4.0, "external_id": ""},
-        ]
+        with TemporaryDirectory() as tmp:
+            good_sched = read_prm_schedule(_write_oxt_schedule(Path(tmp) / "targets.csv"))
         updated, targets = oxt.configure_rt(tpl, good_sched)
         self.assertAlmostEqual(updated["expected_rt"], 22.5)
         self.assertEqual(updated["rt_search_window"], [20.5, 24.4])
-        self.assertEqual(len(targets), 4)
+        self.assertEqual([(row["charge"], row["label"]) for row in targets], [(1, "light"), (1, "heavy")])
+        self.assertEqual(updated["target_precursors"], [(1, "light"), (1, "heavy")])
 
-        disjoint = [
-            {"mz": 1007.44, "charge": 1, "rt": 10.0, "rt_width": 1.0, "external_id": ""},
-            {"mz": 1012.48, "charge": 1, "rt": 22.5, "rt_width": 1.0, "external_id": ""},
-        ]
-        with self.assertRaises(ValueError):
+        disjoint = [good_sched[0] | {"rt": 10.0}, good_sched[1]]
+        with self.assertRaisesRegex(ValueError, "没有重叠"):
             oxt.configure_rt(tpl, disjoint)
+        with self.assertRaisesRegex(ValueError, "Peptide.*不符"):
+            oxt.configure_rt(tpl, [good_sched[0] | {"peptide": "PEPTIDE"}, good_sched[1]])
+        with self.assertRaisesRegex(ValueError, "需要.*一价重标"):
+            oxt.configure_rt(tpl, good_sched[:1])
 
     def test_read_integrations_and_summary_rows(self):
         replicates = [("s1", {"name": "s1", "path": "C:\\data\\2026_CSF_OXT_WT_female_A1_PRM_1.d"})]

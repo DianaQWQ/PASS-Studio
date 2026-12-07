@@ -19,6 +19,7 @@ WATER = 18.010564684
 PROTON = 1.0072764666
 IDENTITY_PPM = 10
 CAM = 57.021463735
+OXIDATION = 15.99491461957
 RESIDUE = re.compile(r"([A-Z])(?:\[([+-]?\d+(?:\.\d+)?)\])?")
 
 
@@ -115,10 +116,21 @@ def acquisition_mobility_range(fields):
     return [start, end] if start < end else None
 
 
-def read_prm_schedule(path):
-    """Read precursor RT centers and full window widths from a Bruker acquisition CSV."""
+def read_prm_schedule(path, *, require_label=True):
+    """Read target identities and their acquisition parameters from the batch CSV."""
     reader = csv.DictReader(read_csv(path))
     columns = set(map(csv_field_name, reader.fieldnames or ()))
+    if require_label:
+        required = {"external id": "External ID", "description": "Description", "peptide": "Peptide"}
+        missing = [name for key, name in required.items() if key not in columns]
+        if missing:
+            raise ValueError(f"采集预设 CSV 缺少必填列：{'、'.join(missing)}。")
+        seq_column = "peptide"
+    else:
+        seq_candidates = ("peptide", "modified sequence", "peptide sequence", "description")
+        seq_column = next((key for key in seq_candidates if key in columns), None)
+        if seq_column is None:
+            raise ValueError("采集预设 CSV 缺少肽段序列列（Peptide 或 Description）。")
     units = [unit for unit in ("s", "min") if f"rt [{unit}]" in columns]
     if len(units) != 1 or not {"mass [m/z]", "charge"} <= columns:
         raise ValueError("采集预设须包含 Mass [m/z]、Charge，以及 RT [s] 或 RT [min]。")
@@ -136,14 +148,24 @@ def read_prm_schedule(path):
                 raise ValueError("列数超过表头")
             fields = {csv_field_name(key): (value or "").strip() for key, value in row.items()}
             width = fields.get(width_column)
+            protein = fields.get("external id", "")
             description = fields.get("description", "")
+            sequence = fields.get(seq_column, "")
+            if require_label:
+                if not protein or not sequence:
+                    raise ValueError("External ID 须填写蛋白名称，Peptide 须填写目标肽段序列")
+                label = {"轻标": "light", "重标": "heavy"}.get(description, description.casefold())
+                if label not in ("light", "heavy"):
+                    raise ValueError("Description 须填写 light 或 heavy")
+            else:
+                if not sequence:
+                    raise ValueError("目标肽段序列不能为空")
+                label = ""
             rows.append(dict(mz=number(fields["mass [m/z]"], "m/z"), charge=charge_value(fields["charge"]),
                              rt=number(fields[rt_column], "RT") / scale,
                              rt_width=number(width, "RT Range") / scale if width else None,
                              acquisition_im_range=acquisition_mobility_range(fields),
-                             external_id=fields.get("external id", ""), description=description,
-                             label={"轻标": "light", "重标": "heavy"}.get(description, description.casefold()),
-                             peptide=fields.get("peptide", ""),
+                             external_id=protein, description=description, label=label, peptide=sequence,
                              line=reader.line_num))
         except (ValueError, TypeError) as error:
             raise ValueError(f"采集预设 CSV 第 {reader.line_num} 行：{error}") from error
@@ -203,43 +225,88 @@ def residue_masses(sequence):
     return parts, masses
 
 
-def peptide(sequence, charge, q1, *, minimum_tolerance=0):
+def peptide(sequence, charge, q1, *, minimum_tolerance=0, detect_oxidation=False):
     parts, masses = residue_masses(sequence)
     # The supplied Bruker CSV records CAM in Q1 but leaves it out of Description.
     plain = "".join(a for a, _ in parts)
     mz = (sum(masses) + WATER) / charge + PROTON
     tolerance = max(minimum_tolerance, q1 * IDENTITY_PPM / 1e6)
-    if abs(mz - q1) > tolerance and not any(m for _, m in parts) and "C" in plain:
+    unmodified = not any(m for _, m in parts)
+    if abs(mz - q1) > tolerance and unmodified and "C" in plain:
         cam_mz = mz + plain.count("C") * CAM / charge
         if abs(cam_mz - q1) <= tolerance:
             sequence = plain.replace("C", "C[+57.021464]")
             masses = [m + (CAM if a == "C" else 0) for a, m in zip(plain, masses)]
             mz = cam_mz
+    if abs(mz - q1) > tolerance and detect_oxidation and unmodified and plain.count("M") == 1:
+        ox_mz = mz + OXIDATION / charge
+        if abs(ox_mz - q1) <= tolerance:
+            sequence = plain.replace("M", "M[+15.994915]")
+            masses = [m + (OXIDATION if a == "M" else 0) for a, m in zip(plain, masses)]
+            mz = ox_mz
+        elif "C" in plain:
+            cam_ox_mz = mz + (plain.count("C") * CAM + OXIDATION) / charge
+            if abs(cam_ox_mz - q1) <= tolerance:
+                sequence = plain.replace("C", "C[+57.021464]").replace("M", "M[+15.994915]")
+                masses = [
+                    m + (CAM if a == "C" else 0) + (OXIDATION if a == "M" else 0)
+                    for a, m in zip(plain, masses)
+                ]
+                mz = cam_ox_mz
     if abs(mz - q1) > tolerance:
         raise ValueError(f"{sequence} / z{charge}：CSV m/z {q1:.6f}，按序列计算为 {mz:.6f}")
     return plain, sequence, masses, mz
 
 
-def targets_from_schedule(schedule):
-    """Build MS2 targets from the precursor list used for Bruker acquisition."""
+def targets_from_schedule(schedule, *, label_free=False):
+    """Build targets from the precursor list used for Bruker acquisition."""
     targets = {}
-    for row in schedule:
+    width_digits = max(2, len(str(len(schedule))))
+    for index, row in enumerate(schedule, 1):
         try:
             protein = row["external_id"]
             peptide_text = row["peptide"].upper()
-            if not protein or not peptide_text:
+            if not label_free and (not protein or not peptide_text):
                 raise ValueError("External ID 须填写蛋白名称，Peptide 须填写目标肽段序列")
+            if not peptide_text:
+                raise ValueError("目标肽段序列不能为空")
             mobility = row["acquisition_im_range"]
-            if mobility is None:
+            if not label_free and mobility is None:
                 raise ValueError("请填写有效的 Start IM [1/K0] 和 End IM [1/K0]")
-            plain, sequence, masses, mz = peptide(peptide_text, row["charge"], row["mz"], minimum_tolerance=0.01)
+            plain, sequence, masses, mz = peptide(
+                peptide_text, row["charge"], row["mz"],
+                minimum_tolerance=0.01, detect_oxidation=label_free,
+            )
             key = canonical(sequence), row["charge"]
             if key in targets:
                 raise ValueError(f"肽段 {sequence} / z{row['charge']} 有多条前体记录，请核对")
-            target = dict(protein_name=protein, external_id=protein, label=row["label"], plain=plain, sequence=sequence,
-                          charge=row["charge"], mz=mz, acquisition_mz=row["mz"], calculated_mz=mz,
-                          rt=row["rt"], rt_source="采集预设", im=sum(mobility) / 2,
-                          acquisition_im_range=mobility, masses=masses, products=[], kind="peptide")
+            target_id = f"T{index:0{width_digits}d}_z{row['charge']}"
+            notes = []
+            if "[+15.994915]" in sequence and "[+15.994915]" not in peptide_text:
+                notes.append("自动识别 M 氧化 (+15.9949 Da)")
+            if "[+57.021464]" in sequence and "[+57.021464]" not in peptide_text:
+                notes.append("自动识别 C 氨甲酰甲基化 (+57.0215 Da)")
+            target = dict(
+                protein_name=protein or target_id,
+                external_id=protein,
+                label=row["label"],
+                plain=plain,
+                sequence=sequence,
+                charge=row["charge"],
+                mz=mz,
+                acquisition_mz=row["mz"],
+                calculated_mz=mz,
+                rt=row["rt"],
+                rt_source="采集预设",
+                im=round(sum(mobility) / 2, 6) if mobility else None,
+                acquisition_im_range=mobility,
+                masses=masses,
+                products=[],
+                kind="peptide",
+            )
+            if label_free:
+                target["target_id"] = target_id
+                target["mod_note"] = "；".join(notes)
             if row["rt_width"] is not None:
                 target["rt_width"] = row["rt_width"]
             targets[key] = target
@@ -389,6 +456,22 @@ def theoretical(target, low, high):
                 if low <= q3 <= high and abs(q3 - q1) > 0.05:
                     yield dict(fragment=f"{series}{n}", product_charge=z,
                                product_mz=q3, source="理论候选·待复核")
+
+
+def theoretical_label_free(target, low, high):
+    """Generate theoretical b/y fragment ions (z=1..3, ion 2..last) for label-free peptidomics."""
+    masses = target["masses"]
+    q1 = target["mz"]
+    max_z = min(max(int(target["charge"]), 1), 3)
+    for n in range(2, len(masses)):
+        for series, neutral in (("b", sum(masses[:n])), ("y", sum(masses[-n:]) + WATER)):
+            for z in range(1, max_z + 1):
+                if z >= 2 and n < 2 * z:
+                    continue
+                q3 = neutral / z + PROTON
+                if low <= q3 <= high and abs(q3 - q1) > 1.8:
+                    yield dict(fragment=f"{series}{n}", product_charge=z,
+                               product_mz=q3, source="理论候选")
 
 
 def select_products(targets, template, library=()):

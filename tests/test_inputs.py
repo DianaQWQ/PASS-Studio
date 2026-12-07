@@ -11,6 +11,16 @@ def _peptide_mz(sequence, charge):
     return (sum(masses) + inputs.WATER) / charge + inputs.PROTON
 
 
+def _write_oxt_schedule(path):
+    path.write_text(
+        "External ID,Description,Peptide,Mass [m/z],Charge,RT [s],RT Range [s],Start IM [1/K0],End IM [1/K0]\n"
+        "OXT,light,CYIQNCPLG,1007.44,1,1344,240,1.45,1.55\n"
+        "OXT,heavy,CYIQNCPLG,1012.48,1,1350,240,1.45,1.55\n",
+        encoding="utf-8",
+    )
+    return path
+
+
 def _create_sample_d(root, name, *, prm=True, closed="1", targets=()):
     folder = root / f"{name}.d"
     folder.mkdir()
@@ -59,11 +69,18 @@ class InputsTests(unittest.TestCase):
             self.assertEqual([t["im"] for t in targets], [0.9, 0.9])
             self.assertAlmostEqual(targets[0]["mz"], _peptide_mz("PEPTIDE", 2))
 
-            old = source.read_text(encoding="utf-8").replace(",Peptide\n", "\n").replace(",PEPTIDE\n", "\n")
+            valid = source.read_text(encoding="utf-8")
+            old = valid.replace(",Peptide\n", "\n").replace(",PEPTIDE\n", "\n")
             old = old.replace(",PEPTIDE[+6.020129]\n", "\n")
             source.write_text(old, encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "缺少必填列.*Peptide"):
+                inputs.read_prm_schedule(source)
+            source.write_text(valid.replace(",light,PEPTIDE", ",light,"), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "第 2 行.*Peptide"):
-                inputs.targets_from_schedule(inputs.read_prm_schedule(source))
+                inputs.read_prm_schedule(source)
+            source.write_text(valid.replace(",light,", ",unknown,"), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "第 2 行.*Description"):
+                inputs.read_prm_schedule(source)
 
     def test_canonical_and_cam_inference(self):
         self.assertEqual(inputs.canonical("AC[+57.021464]DEF"), "AC[+57.0]DEF")
@@ -119,8 +136,8 @@ class InputsTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             sched_path = Path(tmp) / "schedule.csv"
             sched_path.write_text(
-                "External ID,Description,Mass [m/z],Charge,RT [s],RT Range [s],Start IM [1/K0],End IM [1/K0]\n"
-                f"P1,PEPTIDE,{mz:.2f},2,750,180,0.85,1.05\n",
+                "External ID,Description,Peptide,Mass [m/z],Charge,RT [s],RT Range [s],Start IM [1/K0],End IM [1/K0]\n"
+                f"P1,light,PEPTIDE,{mz:.2f},2,750,180,0.85,1.05\n",
                 encoding="utf-8",
             )
             schedule = inputs.read_prm_schedule(sched_path)

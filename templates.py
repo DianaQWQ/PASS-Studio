@@ -11,6 +11,7 @@ from inputs import number, read_targets
 ROOT = Path(__file__).resolve().parent
 LEGACY_DEMO_ID = "anther-40min-1.0"
 OXT_STANDARD_ID = "oxt-standard-1.0"
+LABEL_FREE_ID = "label-free-prm-1.0"
 MATCH_KEYS = ("instrument", "mode", "scan_min", "scan_max", "lc_method", "ms_method")
 DEFAULTS = dict(mode="prm-PASEF", product_min=200, product_max=1600, q1_tolerance=0.055,
                 analyzer="tof", resolution=50000, rt_width=5, im_width=0.3, integrate_all=True)
@@ -32,6 +33,23 @@ CSF_OXT = dict(
     expected_rt=22.6, review_rt_radius=0.5,
     review_idotp=0.9, review_rdotp=0.9, min_fragments=2,
 )
+LABEL_FREE = dict(
+    id=LABEL_FREE_ID, workflow="label_free", enabled=True, has_library=False,
+    name="无重标 prm-PASEF · 双路定量", version="1.0", instrument="timsTOF HT", mode="prm-PASEF",
+    scan_min=150, scan_max=1250, lc_method="", ms_method="",
+    product_min=150, product_max=1600, q1_tolerance=0.055,
+    ms1_analyzer="centroided", ms1_resolution=10,
+    analyzer="centroided", resolution=10,
+    im_mode="fixed_width", im_width=0.1,
+    integrate_all=True,
+    default_ms2_top=6,
+    rt_search_half_width_s=18,
+    review_rt_radius=0.5, min_fragments=3,
+)
+BUILTIN_WORKFLOWS = {
+    CSF_OXT["id"]: (CSF_OXT, "csf-oxt"),
+    LABEL_FREE["id"]: (LABEL_FREE, "label-free"),
+}
 
 
 def write_json(path, data):
@@ -58,14 +76,18 @@ class TemplateStore:
             self.add(OXT | {"sky": str(ROOT / "default-settings.sky")}, OXT_STANDARD_ID)
 
     def list(self):
-        oxt = CSF_OXT.copy()
-        quantitation = self.directory / "csf-oxt-quantitation.json"
-        if quantitation.exists():
-            oxt["quantitation_defaults"] = read_json(quantitation)
-        settings = self.directory / "csf-oxt-enabled.json"
-        if settings.exists():
-            oxt["enabled"] = read_json(settings)["enabled"]
-        templates = [] if (self.deleted / oxt["id"]).exists() else [oxt]
+        templates = []
+        for template_id, (base, prefix) in BUILTIN_WORKFLOWS.items():
+            if (self.deleted / template_id).exists():
+                continue
+            item = base.copy()
+            quantitation = self.directory / f"{prefix}-quantitation.json"
+            if quantitation.exists():
+                item["quantitation_defaults"] = read_json(quantitation)
+            settings = self.directory / f"{prefix}-enabled.json"
+            if settings.exists():
+                item["enabled"] = read_json(settings)["enabled"]
+            templates.append(item)
         for path in sorted(self.directory.glob("*/template.json")):
             if path.parent.name == LEGACY_DEMO_ID:
                 continue
@@ -101,7 +123,7 @@ class TemplateStore:
         destination = self.deleted / template_id
         if destination.resolve() != root / ".deleted" / template_id or destination.exists():
             raise ValueError("模板归档已存在，请检查模板目录")
-        if template_id == CSF_OXT["id"]:
+        if template_id in BUILTIN_WORKFLOWS:
             # This template uses shipped assets. Record its removal in this installation.
             destination.mkdir()
             return
@@ -115,8 +137,9 @@ class TemplateStore:
         if template is None:
             raise ValueError("模板不存在")
         template["enabled"] = bool(enabled)
-        if template.get("workflow") == "oxt":
-            write_json(self.directory / "csf-oxt-enabled.json", {"enabled": template["enabled"]})
+        if template["id"] in BUILTIN_WORKFLOWS:
+            _, prefix = BUILTIN_WORKFLOWS[template["id"]]
+            write_json(self.directory / f"{prefix}-enabled.json", {"enabled": template["enabled"]})
         else:
             write_json(self.folder(template) / "template.json", template)
 
@@ -133,8 +156,9 @@ class TemplateStore:
         return template
 
     def update(self, existing, values):
-        if existing["id"] == CSF_OXT["id"]:
-            write_json(self.directory / "csf-oxt-quantitation.json", values)
+        if existing["id"] in BUILTIN_WORKFLOWS:
+            _, prefix = BUILTIN_WORKFLOWS[existing["id"]]
+            write_json(self.directory / f"{prefix}-quantitation.json", values)
             return existing | {"quantitation_defaults": values}
 
         template, root, library = self._prepare(values, existing["id"], existing=existing)
@@ -260,7 +284,8 @@ def method_groups(samples, templates):
         method = dict(zip(MATCH_KEYS, key))
         matches = []
         for template in templates:
-            if template.get("enabled", True) and all(method[k] == template[k] if isinstance(method[k], (int, float))
+            if template.get("enabled", True) and template.get("workflow") != "label_free" and all(
+                   method[k] == template[k] if isinstance(method[k], (int, float))
                    else (method[k] or "").casefold() == (template[k] or "").casefold()
                    for k in MATCH_KEYS[:4]) and all(
                        (not method[k] and template.get("workflow") != "oxt")

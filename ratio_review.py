@@ -79,10 +79,85 @@ def _legacy_backgrounds(folder, report, rows):
     return backgrounds
 
 
+def _read_label_free_review(run, folder, revision):
+    report = revision_folder(folder, revision) if revision else folder
+    quant_rows = read_report(report, "quantification.csv")
+    frag_rows = read_report(report, "fragments.csv")
+    ions_by_key = defaultdict(list)
+    for row in frag_rows:
+        if row.get("quantitative", "是") != "是":
+            continue
+        ion, charge = _ion_key(row)
+        ions_by_key[(row["replicate"], row["target_id"], row["route"])].append(dict(
+            ion=ion,
+            charge=charge,
+            rank=int(row["selection_rank"]) if row.get("selection_rank") not in (None, "") else None,
+            peak=dict(
+                area=_number(row.get("area")),
+                background=_number(row.get("background")),
+                start=_number(row.get("start_rt")),
+                end=_number(row.get("end_rt")),
+                mz=_number(row.get("product_mz")),
+                ppm=_number(row.get("mass_error_ppm")),
+                points=int(float(row["points_across"])) if row.get("points_across") not in (None, "") else None,
+            ),
+        ))
+
+    targets_meta = []
+    seen_targets = set()
+    samples_map = {}
+    sample_order = []
+    for row in quant_rows:
+        tid = row["target_id"]
+        if tid not in seen_targets:
+            seen_targets.add(tid)
+            targets_meta.append(dict(
+                target_id=tid,
+                protein_name=row.get("protein_name", tid),
+                sequence=row["sequence"],
+                charge=int(row["charge"]),
+                precursor_mz=_number(row.get("precursor_mz")),
+                expected_rt=_number(row.get("expected_rt")),
+                mod_note=row.get("mod_note", ""),
+            ))
+        rep = row["replicate"]
+        if rep not in samples_map:
+            sample_order.append(rep)
+            samples_map[rep] = dict(sample=row["sample"], replicate=rep, targets=[])
+        routes = []
+        for route, prefix in (("ms1", "ms1"), ("ms2_auto", "ms2")):
+            ions = ions_by_key[(rep, tid, route)]
+            routes.append(dict(
+                route=route,
+                area=_number(row.get(f"{prefix}_area")),
+                background=_number(row.get(f"{prefix}_background")),
+                rt=_number(row.get(f"{prefix}_rt")),
+                start=_number(row.get(f"{prefix}_start")),
+                end=_number(row.get(f"{prefix}_end")),
+                ppm=_number(row.get(f"{prefix}_ppm")),
+                status=row.get(f"{prefix}_integration_status", ""),
+                ions=ions,
+            ))
+        samples_map[rep]["targets"].append(dict(
+            target_id=tid,
+            sequence=row["sequence"],
+            charge=int(row["charge"]),
+            mod_note=row.get("mod_note", ""),
+            qc=row.get("qc", ""),
+            routes=routes,
+        ))
+    samples = [samples_map[rep] for rep in sample_order]
+    return dict(workflow="label_free", run_id=run["id"], revision=revision,
+                targets=targets_meta, samples=samples)
+
+
 def read_review(folder, revision=None):
     run = read_json(folder / "run.json")
-    if run.get("workflow") != "oxt" or run.get("status") != "complete":
-        raise ValueError("请选择已完成定量的 OXT 任务")
+    workflow = run.get("workflow")
+    if workflow == "label_free" and run.get("status") == "complete":
+        return _read_label_free_review(run, folder, revision)
+    if workflow != "oxt" or run.get("status") != "complete":
+        raise ValueError("请选择已完成定量的双路定量任务")
     report = revision_folder(folder, revision) if revision else folder
     quantification = ordered_samples(read_report(report, "quantification.csv"))
     quant_rows = {row["replicate"]: row for row in quantification}
@@ -131,4 +206,4 @@ def read_review(folder, revision=None):
             )}
             routes.append(dict(route=route, ions=ions, **summary))
         samples.append(dict(sample=row["sample"], replicate=row["replicate"], routes=routes))
-    return dict(run_id=run["id"], revision=revision, samples=samples)
+    return dict(workflow="oxt", run_id=run["id"], revision=revision, samples=samples)

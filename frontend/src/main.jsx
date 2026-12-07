@@ -27,6 +27,12 @@ const labels = {
   ms1_selected_ions: 'MS1 入选同位素', ms2_selected_ions: 'MS2 入选碎片', selection_rank: '重标面积排名', description: '说明',
   rt_window: '采集 RT 窗口 (min)', rt_source: 'RT 来源', rt_start: '搜峰起点 (min)', rt_end: '搜峰终点 (min)',
   acquisition_im_range: '采集淌度范围 (1/K0)', precursor_use: '用途',
+  target_id: '靶标编号', mod_note: '修饰说明',
+  ms1_area: 'MS1 (M) 峰面积', ms1_background: 'MS1 背景面积', ms1_rt: 'MS1 峰顶 (min)',
+  ms1_start: 'MS1 起点 (min)', ms1_end: 'MS1 终点 (min)', ms1_ppm: 'MS1 误差 (ppm)',
+  ms2_background: 'MS2 背景面积', ms2_rt: 'MS2 峰顶 (min)', ms2_start: 'MS2 起点 (min)',
+  ms2_end: 'MS2 终点 (min)', ms2_ppm: 'MS2 误差 (ppm)',
+  ms2_detected_fragments: 'MS2 检出数', ms2_total_fragments: 'MS2 碎片数',
 };
 const routes = {ms1: 'MS1 自动', ms2_auto: 'MS2 自动'};
 for (const [route, title] of Object.entries(routes)) {
@@ -57,8 +63,15 @@ const oxtColumns = {
   fragments: ['sample', 'route', 'label', 'charge', 'fragment', 'product_charge', 'product_mz',
     'quantitative', 'selection_rank', 'area', 'observed_rt', 'start_rt', 'end_rt'],
 };
+const labelFreeColumns = {
+  quant: ['target_id', 'protein_name', 'sample', 'sequence', 'charge', 'ms1_area', 'ms1_integration_status',
+    'ms2_area', 'ms2_selected_ions', 'ms2_detected_fragments', 'ms2_integration_status', 'mod_note', 'qc'],
+  fragments: ['target_id', 'protein_name', 'sample', 'route', 'sequence', 'charge', 'fragment', 'product_charge',
+    'product_mz', 'selection_rank', 'area', 'background', 'observed_rt', 'start_rt', 'end_rt',
+    'mass_error_ppm', 'points_across'],
+};
 for (const key of Object.keys(labels)) {
-  if ((/^(ms1_|ms2_auto_)/.test(key) && !/(?:_status|_selected_ions)$/.test(key))
+  if ((/^(ms1_|ms2_auto_|ms2_)/.test(key) && !/(?:_status|_selected_ions)$/.test(key))
       || key === 'ms2_screened_ratio' || key === 'selection_rank') numericColumns.add(key);
 }
 const templateFields = [
@@ -68,7 +81,12 @@ const templateFields = [
 ];
 
 const ionLevels = [['ms1', '同位素峰'], ['ms2', '碎片']];
-function ionSelectionLabel(level, quantitation) {
+function ionSelectionLabel(level, quantitation, workflow = 'oxt') {
+  if (workflow === 'label_free') {
+    if (level === 'ms1') return '固定 M（单同位素峰）';
+    const top = quantitation?.ms2_top || 6;
+    return `批次一致前 ${top} 个碎片`;
+  }
   const top = quantitation?.[`${level}_top`];
   if (top) return `重标面积前 ${top} 对`;
   if (level === 'ms2') return 'y3⁺、b6⁺';
@@ -93,7 +111,7 @@ function isIntegerValue(value, min = 0) {
 }
 function templateDefaults(template) {
   if (!template) return null;
-  if (template.workflow === 'oxt') {
+  if (template.workflow === 'oxt' || template.workflow === 'label_free') {
     return {
       ms1: {mass_analyzer: template.ms1_analyzer || 'centroided', res: template.ms1_resolution ?? 10},
       ms2: {mass_analyzer: template.analyzer || 'centroided', res: template.resolution ?? 10},
@@ -117,6 +135,16 @@ function qcDefaults(template) {
       min_idotp: String(template.review_idotp ?? 0.9),
       min_rdotp: String(template.review_rdotp ?? 0.9),
       min_fragments: String(template.min_fragments ?? 2),
+      rt_tolerance_min: String(template.review_rt_radius ?? 0.5),
+      max_ppm: '',
+      min_points: '',
+    };
+  }
+  if (template.workflow === 'label_free') {
+    return {
+      min_idotp: '',
+      min_rdotp: '',
+      min_fragments: String(template.min_fragments ?? 3),
       rt_tolerance_min: String(template.review_rt_radius ?? 0.5),
       max_ppm: '',
       min_points: '',
@@ -161,6 +189,7 @@ function integrateAllLabel(value) {
 function rtFilterLabel(spec, {template, hasSchedule} = {}) {
   if (!spec || spec === 'template' || spec.mode === 'template') {
     if (template?.workflow === 'oxt') return hasSchedule ? '按采集预设窗' : '全梯度扫描（模板）';
+    if (template?.workflow === 'label_free') return hasSchedule ? '全梯度提取 + 按 CSV RT 搜峰' : '全梯度扫描（模板）';
     if (template?.rt_width != null) return `按模板 ±${template.rt_width / 2} min（全宽 ${template.rt_width} min）`;
     return '按模板 / 采集预设';
   }
@@ -191,12 +220,15 @@ function buildQcPayload(form, isOxt) {
   };
 }
 const AUTO_INTEGRATION = {ms1: 'skyline', ms2: 'skyline'};
+const DEFAULT_OXT_INTEGRATION = {ms1: 'custom2_smooth_ms1', ms2: 'custom2_smooth_ms2'};
 
 function quantitationForm(template, settings = template?.quantitation_defaults || {}) {
   const isOxt = template?.workflow === 'oxt';
+  const isLabelFree = template?.workflow === 'label_free';
+  const isDual = isOxt || isLabelFree;
   const defaults = templateDefaults(template);
   const rawMs1 = settings.ms1_extraction;
-  const ms1Ext = !isOxt ? {mode: 'centroided', res: ''}
+  const ms1Ext = !isDual ? {mode: 'centroided', res: ''}
     : rawMs1 === 'tof30000' ? {mode: 'tof', res: '30000'}
     : rawMs1?.mode && rawMs1.mode !== 'template' ? {mode: rawMs1.mode, res: String(rawMs1.res ?? '')}
     : {mode: defaults.ms1.mass_analyzer, res: String(defaults.ms1.res)};
@@ -221,10 +253,20 @@ function quantitationForm(template, settings = template?.quantitation_defaults |
   const ionRanks = isOxt ? {
     ms1_fixed: Boolean(savedRanks.ms1_fixed),
     ms1_top: savedRanks.ms1_fixed ? 0 : Number(savedRanks.ms1_top ?? defaultIonRanks.ms1_top),
-    ms2_top: Number(savedRanks.ms2_top ?? defaultIonRanks.ms2_top),
+    ms2_top: Number(savedRanks.ms2_top) || defaultIonRanks.ms2_top,
+  } : isLabelFree ? {
+    ms1_fixed: true,
+    ms1_top: 0,
+    ms2_top: Number(savedRanks.ms2_top) || template?.default_ms2_top || 6,
   } : {};
+  const algorithmIds = isDual
+    ? Object.fromEntries(Object.entries(DEFAULT_OXT_INTEGRATION).map(([level, fallback]) => {
+      const saved = settings.algorithms?.[level];
+      return [level, !saved || saved === 'skyline' ? fallback : saved];
+    }))
+    : AUTO_INTEGRATION;
   return {
-    algorithmIds: settings.algorithms || AUTO_INTEGRATION, ms1Ext, ms2Ext, imFilter, ionRanks, qcForm,
+    algorithmIds, ms1Ext, ms2Ext, imFilter, ionRanks, qcForm,
     integrateAll: settings.integrate_all ?? defaults?.integrate_all ?? true,
     rtFilter: {
       mode: settings.rt_filter?.mode || 'template',
@@ -236,9 +278,10 @@ function quantitationForm(template, settings = template?.quantitation_defaults |
 function quantitationErrors(template, form) {
   if (!template) return {};
   const {ms1Ext, ms2Ext, imFilter, qcForm, rtFilter} = form;
+  const isDual = template.workflow === 'oxt' || template.workflow === 'label_free';
   const validDotp = value => value === '' || (isPositiveNumber(value) && Number(value) <= 1);
   return {
-    ms1: template.workflow === 'oxt' && ms1Ext.mode !== 'template' && !isPositiveNumber(ms1Ext.res),
+    ms1: isDual && ms1Ext.mode !== 'template' && !isPositiveNumber(ms1Ext.res),
     ms2: ms2Ext.mode !== 'template' && !isPositiveNumber(ms2Ext.res),
     im: (imFilter.mode === 'fixed_width' && !isPositiveNumber(imFilter.width)) ||
       (imFilter.mode === 'resolving_power' && !isPositiveNumber(imFilter.resolving_power)) ||
@@ -255,12 +298,14 @@ function quantitationErrors(template, form) {
 
 function quantitationPayload(template, form) {
   const isOxt = template.workflow === 'oxt';
+  const isLabelFree = template.workflow === 'label_free';
+  const isDual = isOxt || isLabelFree;
   const ms2Spec = buildExtractionPayload(form.ms2Ext);
   return {
     format: 'PrmWorkbench.quantitation.v1', template_id: template.id,
-    algorithms: isOxt ? form.algorithmIds : AUTO_INTEGRATION,
-    ion_ranks: isOxt ? form.ionRanks : {},
-    ms1_extraction: isOxt ? buildExtractionPayload(form.ms1Ext) : {mode: 'template'},
+    algorithms: isDual ? form.algorithmIds : AUTO_INTEGRATION,
+    ion_ranks: isOxt ? form.ionRanks : isLabelFree ? {ms1_fixed: true, ms1_top: 0, ms2_top: Number(form.ionRanks.ms2_top) || 6} : {},
+    ms1_extraction: isDual ? buildExtractionPayload(form.ms1Ext) : {mode: 'template'},
     ms2_extraction: ms2Spec,
     ion_mobility: buildImPayload(form.imFilter),
     integrate_all: form.integrateAll,
@@ -276,7 +321,7 @@ function IntegrationMethods({run}) {
     const previous = run?.integration_algorithm;
     return previous ? <div><dt>积分算法</dt><dd>{previous.name}</dd></div> : null;
   }
-  const levels = run.workflow === 'oxt' ? ['ms1', 'ms2'] : ['ms2'];
+  const levels = (run.workflow === 'oxt' || run.workflow === 'label_free') ? ['ms1', 'ms2'] : ['ms2'];
   return levels.map(level => <div key={level}>
     <dt>{level.toUpperCase()} 积分算法</dt><dd>{methods[level].name}</dd>
   </div>);
@@ -286,7 +331,7 @@ function qcSummaryText(qc, {isOxt, algorithmId} = {}) {
   if (!qc) return '默认规则';
   const items = [];
   if (isOxt && qc.min_idotp != null) {
-    items.push(`MS1 idotp ≥ ${qc.min_idotp}${algorithmId && algorithmId !== 'skyline' ? '（仅自动/手调）' : ''}`);
+    items.push(`MS1 idotp ≥ ${qc.min_idotp}${algorithmId && algorithmId !== 'skyline' ? '（仅手调）' : ''}`);
   }
   if (isOxt && qc.min_rdotp != null) items.push(`rdotp ≥ ${qc.min_rdotp}`);
   if (qc.min_fragments != null && qc.min_fragments > 0) items.push(`MS2 碎片 ≥ ${qc.min_fragments}`);
@@ -420,6 +465,7 @@ function RtFilterControl({spec, template, hasSchedule, disabled, invalid, onChan
   const mode = active ? (spec.mode || 'template') : '';
   const defaultHint = !active ? ''
     : template.workflow === 'oxt' ? (hasSchedule ? '按采集预设' : '全梯度')
+    : template.workflow === 'label_free' ? (hasSchedule ? '全梯度 + CSV RT' : '全梯度')
     : template.rt_width != null ? (hasSchedule ? `CSV / ±${template.rt_width / 2} min` : `±${template.rt_width / 2} min`)
     : '按模板';
   return <div className="task-option-field task-option-wide">
@@ -450,24 +496,26 @@ function QuantitationFields({template: manualTemplate, form, change, integration
   disabled: controlsDisabled, hasSchedule = false}) {
   const {algorithmIds, ms1Ext, ms2Ext, ionRanks, imFilter, integrateAll, rtFilter, qcForm} = form;
   const oxtOptions = manualTemplate?.workflow === 'oxt';
+  const labelFreeOptions = manualTemplate?.workflow === 'label_free';
+  const dualOptions = oxtOptions || labelFreeOptions;
   const tplDefaults = templateDefaults(manualTemplate);
-  const activeAlgorithmIds = oxtOptions ? algorithmIds : AUTO_INTEGRATION;
   const errors = quantitationErrors(manualTemplate, form);
   const field = (key, value) => change(current => ({...current, [key]: value}));
+  const lfMs2Max = ionRankLimits.label_free_ms2_top || 10;
   return <>
     <div className="task-option-grid">
-      {(oxtOptions ? ['ms1', 'ms2'] : ['ms2']).map(level => <label key={level}>
+      {dualOptions && ['ms1', 'ms2'].map(level => <label key={level}>
         <span>{level.toUpperCase()} 积分边界算法</span>
-        <select value={activeAlgorithmIds[level]} disabled={controlsDisabled || !manualTemplate}
+        <select value={algorithmIds[level]} disabled={controlsDisabled}
           onChange={e => field('algorithmIds', {...algorithmIds, [level]: e.target.value})}>
-          {integrationAlgorithms.filter(item => !item.level || (oxtOptions && item.level === level))
+          {integrationAlgorithms.filter(item => item.level === level)
             .map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
         </select>
       </label>)}
       <ExtractionControl label="MS1 色谱提取" spec={ms1Ext}
-        templateSpec={oxtOptions ? tplDefaults?.ms1 : null}
+        templateSpec={dualOptions ? tplDefaults?.ms1 : null}
         unsupportedLabel={manualTemplate ? '不适用（仅 MS2 模板）' : '请先选择模板'}
-        disabled={controlsDisabled || !oxtOptions} invalid={errors.ms1}
+        disabled={controlsDisabled || !dualOptions} invalid={errors.ms1}
         onChange={value => field('ms1Ext', value)} />
       <ExtractionControl label="MS2 色谱提取" spec={ms2Ext}
         templateSpec={tplDefaults?.ms2}
@@ -492,6 +540,22 @@ function QuantitationFields({template: manualTemplate, form, change, integration
         onChange={value => field('imFilter', value)} />
       {ionLevels.map(([level, type]) => {
         const key = `${level}_top`;
+        if (labelFreeOptions) {
+          if (level === 'ms1') {
+            return <label key={key}><span>MS1 定量同位素峰</span>
+              <select value="M" disabled>
+                <option value="M">固定 M（仅单同位素峰）</option>
+              </select>
+            </label>;
+          }
+          return <label key={key}><span>MS2 定量碎片</span>
+            <select value={ionRanks.ms2_top || 6} disabled={controlsDisabled}
+              onChange={e => field('ionRanks', {...ionRanks, ms1_fixed: true, ms1_top: 0, ms2_top: Number(e.target.value)})}>
+              {Array.from({length: lfMs2Max}, (_, i) => i + 1).map(count =>
+                <option key={count} value={count}>批次一致前 {count} 个碎片</option>)}
+            </select>
+          </label>;
+        }
         const selectedValue = !oxtOptions ? ''
           : level === 'ms1' && ionRanks.ms1_fixed ? 'M'
           : ionRanks[key];
@@ -506,7 +570,7 @@ function QuantitationFields({template: manualTemplate, form, change, integration
               }}>
             {!oxtOptions && <option value="">{level === 'ms1' ? '不适用' : '按靶标和采集方法选取'}</option>}
             {level === 'ms1' && <option value="M">固定 M</option>}
-            {oxtOptions && <option value={0}>{level === 'ms1' ? '固定 M、M+1' : '固定 y3⁺、b6⁺'}</option>}
+            {oxtOptions && level === 'ms1' && <option value={0}>固定 M、M+1</option>}
             {Array.from({length: ionRankLimits[key] || 0}, (_, i) => i + 1).map(count =>
               <option key={count} value={count}>重标面积前 {count} 对</option>)}
           </select>
@@ -516,7 +580,7 @@ function QuantitationFields({template: manualTemplate, form, change, integration
     <fieldset className="task-qc-fieldset">
       <legend>质控阈值</legend>
       <div className="task-qc-grid">
-        <label><span>MS1 最低 idotp{oxtOptions && activeAlgorithmIds.ms1 !== 'skyline' ? '（仅自动/手调）' : ''}</span>
+        <label><span>MS1 最低 idotp{oxtOptions ? '（仅手调）' : ''}</span>
           <input type="number" step="any" min="0" max="1"
             value={oxtOptions ? qcForm.min_idotp : ''}
             placeholder={oxtOptions ? '不限' : '不适用'}
@@ -571,20 +635,65 @@ function QuantitationFields({template: manualTemplate, form, change, integration
 
 function OxtTemplateParameters({template, algorithms}) {
   const {algorithmIds, ms1Ext, ms2Ext, ionRanks, imFilter, integrateAll, rtFilter} = quantitationForm(template);
-  const algorithmName = level => algorithms.find(item => item.id === algorithmIds[level])?.name || 'Skyline 自动积分';
+  const algorithmName = level => algorithms.find(item => item.id === algorithmIds[level])?.name || '—';
+  const workflow = template.workflow;
   return <>
+    <div><dt>分析模式</dt><dd>{workflow === 'label_free' ? '无重标（输出净峰面积）' : '重标（输出 L/H 比值）'}</dd></div>
     <div><dt>MS1 色谱提取</dt><dd>{extractionSpecLabel(ms1Ext)}</dd></div>
     <div><dt>MS2 色谱提取</dt><dd>{extractionSpecLabel(ms2Ext)}</dd></div>
     <div><dt>MS1 积分边界</dt><dd>{algorithmName('ms1')}</dd></div>
     <div><dt>MS2 积分边界</dt><dd>{algorithmName('ms2')}</dd></div>
     <div><dt>离子淌度过滤</dt><dd>{imFilterLabel(imFilter)}</dd></div>
-    <div><dt>模板淌度中心 (1/K0)</dt><dd>{Object.entries(template.im_centers || {})
-      .map(([charge, center]) => `${charge}+ ${center}`).join(' / ') || '—'}</dd></div>
+    {workflow === 'oxt' && <div><dt>模板淌度中心 (1/K0)</dt><dd>{Object.entries(template.im_centers || {})
+      .map(([charge, center]) => `${charge}+ ${center}`).join(' / ') || '—'}</dd></div>}
     <div><dt>提取 RT 范围</dt><dd>{rtFilterLabel(rtFilter, {template})}</dd></div>
     <div><dt>共同积分</dt><dd>{integrateAllLabel(integrateAll)}</dd></div>
-    <div><dt>MS1 定量</dt><dd>{ionSelectionLabel('ms1', ionRanks)}</dd></div>
-    <div><dt>MS2 定量</dt><dd>{ionSelectionLabel('ms2', ionRanks)}</dd></div>
+    <div><dt>MS1 定量</dt><dd>{ionSelectionLabel('ms1', ionRanks, workflow)}</dd></div>
+    <div><dt>MS2 定量</dt><dd>{ionSelectionLabel('ms2', ionRanks, workflow)}</dd></div>
   </>;
+}
+
+function LabelFreeRunSettings({settings, template, targets, algorithms, ms1Ext, ms2Ext, imFilter, integrateAll, rtFilter, qcPayload, ionRanks}) {
+  const {extraction, rt_search_half_width_s: searchHw, smooth_ms1_window: ms1Smoothing,
+    smooth_ms2_window: ms2Smoothing, custom_ms1_window: ms1Rules, custom_window: windowRules,
+    custom_review: review} = settings;
+  const defaults = templateDefaults(template);
+  const smoothMs1 = algorithms.ms1 === 'custom2_smooth_ms1';
+  const smoothMs2 = algorithms.ms2 === 'custom2_smooth_ms2';
+  const ms1Label = extractionSpecLabel(ms1Ext, defaults?.ms1 || extraction.ms1);
+  const ms2Label = extractionSpecLabel(ms2Ext, defaults?.ms2 || extraction.ms2);
+  const imLabel = imFilterLabel(imFilter, defaults?.im);
+  const modCount = targets.filter(t => t.mod_note).length;
+  const pepCount = new Set(targets.map(t => t.sequence)).size;
+  return <Pane title="本次无重标定量核对">
+    <div className="pane-body">
+      <dl className="properties">
+        <div><dt>输出模式</dt><dd>无重标 · 直接输出扣背景净峰面积（不计算 L/H）</dd></div>
+        <div><dt>目标前体</dt><dd>{targets.length
+          ? `${pepCount} 条肽段 / ${targets.length} 个前体${modCount ? `（含 ${modCount} 个自动识别修饰）` : ''}`
+          : '载入采集预设 CSV 后显示'}</dd></div>
+        <div><dt>搜峰窗口</dt><dd>各前体 CSV 预期 RT ± {searchHw} s</dd></div>
+        <div><dt>色谱提取</dt><dd>{`MS1 ${ms1Label}\nMS2 ${ms2Label}`}</dd></div>
+        <div><dt>定量离子</dt><dd>{`MS1 固定 M（单同位素峰）\nMS2 批次一致前 ${ionRanks.ms2_top || 6} 个碎片`}</dd></div>
+      </dl>
+      <p className="task-note muted">全批样品共用同一组 Top-N 碎片，确保样本间面积可直接横向比较。</p>
+      <section className="task-settings-details" aria-label="无重标积分与复核规则">
+        <dl className="properties">
+          <div><dt>共同积分</dt><dd>{integrateAllLabel(integrateAll)}</dd></div>
+          <div><dt>离子淌度过滤</dt><dd>{imLabel}</dd></div>
+          <div><dt>提取 RT 范围</dt><dd>{rtFilterLabel(rtFilter, {template, hasSchedule: targets.length > 0})}</dd></div>
+          <div><dt>质控阈值</dt><dd>{qcSummaryText(qcPayload, {isOxt: false})}</dd></div>
+          <div><dt>MS1 边界规则</dt><dd>{smoothMs1 && ms1Smoothing
+            ? `对 M 峰做 ${ms1Smoothing.points} 点 Savitzky–Golay 平滑，降至净峰高 ${ms1Smoothing.baseline_return_fraction * 100}% 以内定界，并启用 ≤${Math.round((ms1Smoothing.max_snap_fraction || 0.03) * 100)}% 峰脚贴靠防过冲；未回基线时取低谷并标待复核。`
+            : '按原始色谱寻找峰脚，单点回升用后续低信号确认。'}至少 {ms1Rules.minimum_scans} 个采样点。</dd></div>
+          <div><dt>MS2 边界规则</dt><dd>{smoothMs2 && ms2Smoothing
+            ? `筛选共洗脱且非近同质 (≥0.025 Da) 的前 ${ionRanks.ms2_top || 6} 碎片合成色谱，${ms2Smoothing.points} 点 SG 平滑 + ≤${Math.round((ms2Smoothing.max_snap_fraction || 0.03) * 100)}% 峰脚贴靠定界。`
+            : '合并入选碎片色谱按原始峰脚规则定界。'}至少 {windowRules.minimum_scans} 个采样点。</dd></div>
+          <div><dt>复核提示</dt><dd>边界净信号超过阈值（MS1 {ms1Rules.preferred_max_edge_fraction * 100}%，MS2 {windowRules.preferred_max_edge_fraction * 100}%），或边界移动 {review.boundary_perturbation_scans} 点后面积变化超过 {review.maximum_neighbor_ratio_change * 100}%。</dd></div>
+        </dl>
+      </section>
+    </div>
+  </Pane>;
 }
 
 function MethodExtraction({template, ms2Ext, imFilter, integrateAll, rtFilter, qcPayload, scheduledWidths}) {
@@ -603,62 +712,71 @@ function MethodExtraction({template, ms2Ext, imFilter, integrateAll, rtFilter, q
 }
 
 function OxtRunSettings({settings, template, targets, algorithms, ms1Ext, ms2Ext, imFilter, integrateAll, rtFilter, qcPayload, ionRanks, rtError}) {
-  const {extraction, skyline_rt_window: skylineWindow, custom_apex_window: apexWindow,
-    custom_ms1_window: ms1Rules, custom_window: windowRules, custom_review: review} = settings;
+  const {extraction, rt_search_window: scheduledWindow, custom_apex_window: apexWindow,
+    custom_ms1_window: ms1Rules, smooth_ms1_window: ms1Smoothing, smooth_ms2_window: ms2Smoothing,
+    custom_window: windowRules, custom_review: review} = settings;
   const defaults = templateDefaults(template);
   const customMs1 = algorithms.ms1 !== 'skyline';
+  const smoothMs1 = algorithms.ms1 === 'custom2_smooth_ms1';
   const customMs2 = algorithms.ms2 !== 'skyline';
+  const smoothMs2 = algorithms.ms2 === 'custom2_smooth_ms2';
   const custom = customMs1 || customMs2;
   const onePlus = targets.filter(target => target.charge === 1);
   const light = onePlus.find(target => target.label === 'light');
   const heavy = onePlus.find(target => target.label === 'heavy');
-  const usesRanking = ionRanks.ms1_top || ionRanks.ms2_top;
   const ms1Label = extractionSpecLabel(ms1Ext, defaults?.ms1 || extraction.ms1);
   const ms2Label = extractionSpecLabel(ms2Ext, defaults?.ms2 || extraction.ms2);
   const imLabel = imFilterLabel(imFilter, defaults?.im);
-  const imCenters = onePlus.length
-    ? `1+ ${light?.im ?? 1.5} / 2+ ${targets.find(t => t.charge === 2)?.im ?? 0.85} 1/K0`
-    : '1+ 1.5 / 2+ 0.85 1/K0';
+  const imCenters = [1, 2].flatMap(charge => {
+    const centers = [...new Set(targets.filter(t => t.charge === charge && t.im != null).map(t => t.im))];
+    return centers.length ? [`${charge}+ ${centers.join(' / ')}`] : [];
+  }).join(' · ');
   const rtMode = rtFilter?.mode || 'template';
   const customRtWindow = rtMode === 'scheduling_windows' && isPositiveNumber(rtFilter?.half_width) && heavy?.rt != null
     ? [Math.max(0, heavy.rt - Number(rtFilter.half_width)), heavy.rt + Number(rtFilter.half_width)] : null;
-  const effectiveWindow = rtMode === 'none' ? null : rtMode === 'scheduling_windows' ? customRtWindow : skylineWindow;
+  const effectiveWindow = rtMode === 'none' ? null : rtMode === 'scheduling_windows' ? customRtWindow : scheduledWindow;
   const effectiveApex = rtMode === 'template' ? apexWindow
     : heavy?.rt == null ? apexWindow
     : effectiveWindow ? [Math.max(effectiveWindow[0], heavy.rt - 0.3), Math.min(effectiveWindow[1], heavy.rt + 0.3)]
     : [Math.max(0, heavy.rt - 0.3), heavy.rt + 0.3];
-  const skylineWindowText = rtError ? '—'
-    : rtMode === 'none' ? '全部扫描（不限 RT 窗口）'
+  const searchWindowText = rtError ? '—'
+    : rtMode === 'none' ? '按预期 RT 搜峰'
     : rtMode === 'scheduling_windows'
       ? (effectiveWindow ? `${rtInterval(...effectiveWindow)} min（预期 RT ± ${rtFilter.half_width} min）` : '请填写正数')
-    : skylineWindow ? `${rtInterval(...skylineWindow)} min（轻、重标 RT 窗交集）`
-    : '随 Skyline 模板提取的色谱范围';
+    : scheduledWindow ? `${rtInterval(...scheduledWindow)} min（轻、重标 RT 窗交集）`
+    : '载入采集预设 CSV 后显示';
   return <Pane title="本次定量核对">
     <div className="pane-body">
       <dl className="properties">
-        <div><dt>预期 RT</dt><dd>{rtError ? '请核对采集预设' :
-          `轻标 ${light.rt} / 重标 ${heavy.rt} min（${heavy.rt_source || '模板'}）`}</dd></div>
-        <div><dt>提取 RT / 搜峰</dt><dd>{skylineWindowText}</dd></div>
+        <div><dt>预期 RT</dt><dd>{rtError ? '请核对采集预设' : light && heavy
+          ? `轻标 ${light.rt} / 重标 ${heavy.rt} min（${heavy.rt_source}）` : '载入采集预设 CSV 后显示'}</dd></div>
+        <div><dt>搜峰 RT 范围</dt><dd>{searchWindowText}</dd></div>
         <div><dt>自定义找峰顶</dt><dd>{!custom || rtError ? '—' : effectiveApex[0] < effectiveApex[1]
           ? `${rtInterval(...effectiveApex)} min` : '与提取 RT 窗口无有效重叠'}</dd></div>
         <div><dt>色谱提取</dt><dd>{`MS1 ${ms1Label}\nMS2 ${ms2Label}`}</dd></div>
-        <div><dt>定量前体</dt><dd>1+ 轻、重标 · 2+ 供诊断</dd></div>
+        <div><dt>定量前体</dt><dd>{light && heavy
+          ? `1+ 轻、重标${targets.some(t => t.charge === 2) ? ' · 2+ 供诊断' : ''}` : '—'}</dd></div>
         <div><dt>定量离子</dt><dd>{ionLevels.map(([level]) =>
           `${level.toUpperCase()} ${ionRanks[`${level}_top`] ? '' : '固定 '}${ionSelectionLabel(level, ionRanks)}`).join('\n')}</dd></div>
       </dl>
-      {usesRanking && <p className="task-note muted">每针按该路线的重标净面积排名，轻标使用对应离子。</p>}
+      <p className="task-note muted">按排名定量时，每针以重标净面积选离子，轻标使用对应离子。</p>
       <section className="task-settings-details" aria-label="面积、比值与复核规则">
         <dl className="properties">
           <div><dt>共同积分</dt><dd>{integrateAllLabel(integrateAll)}</dd></div>
-          <div><dt>离子淌度过滤</dt><dd>{`${imLabel}\n中心值：${imCenters}`}</dd></div>
+          <div><dt>离子淌度过滤</dt><dd>{imCenters ? `${imLabel}\n中心值：${imCenters} 1/K0` : imLabel}</dd></div>
           <div><dt>质控阈值</dt><dd>{qcSummaryText(qcPayload, {isOxt: true, algorithmId: algorithms.ms1})}</dd></div>
           <div><dt>面积与 L/H</dt><dd>使用 Skyline 扣背景后的净面积。L/H = 轻标面积和 ÷ 重标面积和。</dd></div>
-          <div><dt>缺峰</dt><dd>{ionRanks.ms1_top && ionRanks.ms2_top
+          <div><dt>缺峰</dt><dd>{ionRanks.ms1_top
             ? '缺峰会列入质控。按重标面积排名定量时，配对数不足或任一入选面积缺失、非正，L/H 留空。'
-            : `缺峰会列入质控。固定离子按可用面积求和，两侧面积和均为正时给出比值。${usesRanking ? ' 按排名定量时，配对数不足或任一入选面积缺失、非正，L/H 留空。' : ''}`}</dd></div>
+            : '缺峰会列入质控。MS1 固定离子按可用面积求和。MS2 配对数不足或任一入选面积缺失、非正，L/H 留空。'}</dd></div>
           {customMs1 && ms1Rules && <div><dt>MS1 候选边界</dt><dd>在重标峰顶前后 {ms1Rules.light_search_radius_s} s 寻找轻标峰。
-            轻、重标分别找峰脚，遇到单点回升时用后续低信号确认，各至少 {ms1Rules.minimum_scans} 个采样点。</dd></div>}
-          {customMs2 && <div><dt>MS2 候选边界</dt><dd>分别按轻标、重标的碎片合成色谱找峰脚。
+            {smoothMs1 && ms1Smoothing
+              ? `对轻、重标 M 色谱做 ${ms1Smoothing.points} 点 Savitzky–Golay 平滑。分别从峰顶向两边找，取净信号首次降至净峰高 ${ms1Smoothing.baseline_return_fraction * 100}% 以内的点；未回到基线时可用低谷定界并标为待复核。`
+              : '轻、重标分别找峰脚，遇到单点回升时用后续低信号确认。'}
+            各至少 {ms1Rules.minimum_scans} 个采样点。</dd></div>}
+          {customMs2 && <div><dt>MS2 候选边界</dt><dd>{smoothMs2 && ms2Smoothing
+            ? `按临时窗口内的重标净面积选碎片。轻、重标分别合并入选碎片并做 ${ms2Smoothing.points} 点 Savitzky–Golay 平滑，在净信号首次降至净峰高 ${ms2Smoothing.baseline_return_fraction * 100}% 以内处定界。未回到基线时可用低谷定界并标为待复核。最终积分后沿用同一组碎片。`
+            : '分别按轻标、重标的碎片合成色谱找峰脚。'}
               同一标记的碎片使用该标记的起止线，至少 {windowRules.minimum_scans} 个采样点。</dd></div>}
           {custom && <div><dt>自定义复核</dt><dd>边界净信号超过峰高阈值
               （{[customMs1 && ms1Rules && `MS1 ${ms1Rules.preferred_max_edge_fraction * 100}%`,
@@ -672,7 +790,7 @@ function OxtRunSettings({settings, template, targets, algorithms, ms1Ext, ms2Ext
 
 const PLOT_PAD = 16;
 const PLOT_MIN_SCALE = 0.5;
-const PLOT_MAX_SCALE = 6;
+const PLOT_MAX_SCALE = 14;
 
 let reviewSync = Promise.resolve();
 function syncRatioReview(id, revision, open = false) {
@@ -681,7 +799,9 @@ function syncRatioReview(id, revision, open = false) {
   return request;
 }
 
-function RatioPlot({id, status, updated, revision, action}) {
+function RatioPlot({id, status, updated, revision, action, isLabelFree = false,
+  kind = 'plot', peakLevel = 'ms1', onChangePeakLevel,
+  targets = [], targetId = '', onChangeTarget, onExportPlot, waitingTargets = false}) {
   const [source, setSource] = useState('');
   const [error, setError] = useState('');
   const [imgSize, setImgSize] = useState({w: 0, h: 0});
@@ -693,16 +813,20 @@ function RatioPlot({id, status, updated, revision, action}) {
   const dragRef = useRef(null);
   const initializedRef = useRef(false);
   const metricsRef = useRef({imgSize: {w: 0, h: 0}, viewSize: {w: 0, h: 0}, fitScale: 1});
+  const isPeaks = kind === 'peaks';
 
   useEffect(() => {
-    if (status !== 'complete') return;
+    if (status !== 'complete' || waitingTargets) return;
     let active = true;
     initializedRef.current = false;
     setSource('');
     setError('');
     setImgSize({w: 0, h: 0});
     setView({scale: 1, x: 0, y: 0});
-    call('ratio_plot', id, updated, revision).then(data => {
+    const req = isPeaks
+      ? call('peak_grid', id, peakLevel, updated, revision, targetId || null)
+      : call('ratio_plot', id, updated, revision, targetId || null);
+    req.then(data => {
       if (active) {
         setSource(data);
         syncRatioReview(id, revision).catch(() => {});
@@ -710,7 +834,7 @@ function RatioPlot({id, status, updated, revision, action}) {
     })
       .catch(e => { if (active) setError(e.message || String(e)); });
     return () => { active = false; };
-  }, [id, status, updated, revision]);
+  }, [id, status, updated, revision, isPeaks, peakLevel, targetId, waitingTargets]);
 
   useEffect(() => {
     const node = viewportRef.current;
@@ -761,14 +885,14 @@ function RatioPlot({id, status, updated, revision, action}) {
     };
   };
 
-  const centerAt = (scale, {alignLeft = false} = {}) => {
+  const centerAt = (scale, {alignLeft = false, alignTop = false} = {}) => {
     const {imgSize: img, viewSize: vp, fitScale: base} = metricsRef.current;
     if (!img.w || !vp.w) return;
     const clampedScale = Math.min(PLOT_MAX_SCALE, Math.max(PLOT_MIN_SCALE, scale));
     const rw = img.w * base * clampedScale;
     const rh = img.h * base * clampedScale;
     const rawX = alignLeft && rw > vp.w - PLOT_PAD * 2 ? PLOT_PAD : (vp.w - rw) / 2;
-    const rawY = (vp.h - rh) / 2;
+    const rawY = alignTop && rh > vp.h - PLOT_PAD * 2 ? PLOT_PAD : (vp.h - rh) / 2;
     setView({scale: clampedScale, ...clampPos(rawX, rawY, clampedScale)});
   };
 
@@ -782,19 +906,30 @@ function RatioPlot({id, status, updated, revision, action}) {
     });
   };
 
+  const fitWidthScale = ready
+    ? Math.min(PLOT_MAX_SCALE, Math.max(1, Math.max(1, viewSize.w - PLOT_PAD * 2) / (imgSize.w * fitScale)))
+    : 1;
+
   useEffect(() => {
     if (!ready) return;
     const rw = imgSize.w * fitScale;
     const rh = imgSize.h * fitScale;
     if (!initializedRef.current) {
       initializedRef.current = true;
-      setView({scale: 1, x: (viewSize.w - rw) / 2, y: (viewSize.h - rh) / 2});
+      if (fitWidthScale > 1.35 && imgSize.h > imgSize.w * 1.15) {
+        const s = fitWidthScale;
+        const sw = imgSize.w * fitScale * s;
+        const rawX = (viewSize.w - sw) / 2;
+        setView({scale: s, ...clampPos(rawX, PLOT_PAD, s)});
+      } else {
+        setView({scale: 1, x: (viewSize.w - rw) / 2, y: (viewSize.h - rh) / 2});
+      }
       return;
     }
     setView(prev => (Math.abs(prev.scale - 1) < 0.001
       ? {scale: 1, x: (viewSize.w - rw) / 2, y: (viewSize.h - rh) / 2}
       : {scale: prev.scale, ...clampPos(prev.x, prev.y, prev.scale)}));
-  }, [ready, imgSize.w, imgSize.h, viewSize.w, viewSize.h, fitScale]);
+  }, [ready, imgSize.w, imgSize.h, viewSize.w, viewSize.h, fitScale, fitWidthScale]);
 
   useEffect(() => {
     const node = viewportRef.current;
@@ -899,40 +1034,82 @@ function RatioPlot({id, status, updated, revision, action}) {
     }
   };
 
+  const plotName = isPeaks ? `${peakLevel.toUpperCase()} 积分峰形图` : isLabelFree ? '面积图' : '比值图';
   if (status !== 'complete') return <p className="empty">
-    {status === 'running' ? '任务完成后显示比值图。' : '此运行暂无比值图。'}
+    {status === 'running' ? `任务完成后显示${plotName}。` : `此运行暂无${plotName}。`}
   </p>;
-  if (error) return <p className="pane-alert error" role="alert">{error}</p>;
-  if (!source) return <p className="empty" role="status">正在读取比值图…</p>;
+  const levelSwitcher = isPeaks && <span className="peak-level-toggle" role="group" aria-label="峰形图级别">
+    {[['ms1', 'MS1 峰形'], ['ms2', 'MS2 峰形']].map(([lvl, text]) =>
+      <button key={lvl} type="button" aria-pressed={peakLevel === lvl}
+        onClick={() => onChangePeakLevel?.(lvl)}>{text}</button>)}
+  </span>;
+  const targetOptions = ['', ...targets.map(t => t.target_id)];
+  const currentTargetIdx = Math.max(0, targetOptions.indexOf(targetId || ''));
+  const stepTarget = delta => {
+    const nextIdx = (currentTargetIdx + delta + targetOptions.length) % targetOptions.length;
+    onChangeTarget?.(targetOptions[nextIdx]);
+  };
+  const targetSwitcher = isLabelFree && targets.length > 1 && (
+    <span className="plot-target-switcher" role="group" aria-label="目标前体切换">
+      <button type="button" title="上一个前体" aria-label="上一个前体" onClick={() => stepTarget(-1)}>◀</button>
+      <select aria-label="选择目标前体" value={targetId || ''} onChange={e => onChangeTarget?.(e.target.value)}>
+        <option value="">全部前体总览 ({targets.length})</option>
+        {targets.map((t, idx) => {
+          const seq = t.sequence.length > 16 ? t.sequence.slice(0, 15) + '…' : t.sequence;
+          const pname = (t.protein_name || '').trim();
+          const showName = pname && pname !== t.target_id && !/^\d+$/.test(pname);
+          return <option key={t.target_id} value={t.target_id}>
+            {`${t.target_id}${showName ? ' · ' + pname : ''} · ${seq} (${t.charge}+) [${idx + 1}/${targets.length}]`}
+          </option>;
+        })}
+      </select>
+      <button type="button" title="下一个前体" aria-label="下一个前体" onClick={() => stepTarget(1)}>▶</button>
+    </span>
+  );
+  if (error) return <div className="result-plot-viewer">
+    {(levelSwitcher || targetSwitcher) && <div className="command-bar plot-toolbar">{levelSwitcher}{targetSwitcher}</div>}
+    <p className="pane-alert error" role="alert">{error}</p>
+  </div>;
+  if (waitingTargets || !source) return <div className="result-plot-viewer">
+    {(levelSwitcher || targetSwitcher) && <div className="command-bar plot-toolbar">{levelSwitcher}{targetSwitcher}</div>}
+    <p className="empty" role="status">{waitingTargets ? '正在载入靶标列表…' : `正在生成/读取${plotName}…`}</p>
+  </div>;
   const renderedWidth = ready ? imgSize.w * fitScale * view.scale : undefined;
   const renderedHeight = ready ? imgSize.h * fitScale * view.scale : undefined;
   return <div className="result-plot-viewer">
-    <div className="command-bar plot-toolbar" role="toolbar" aria-label="比值图视图控制">
+    <div className="command-bar plot-toolbar" role="toolbar" aria-label={`${plotName}视图控制`}>
+      {levelSwitcher}
+      {targetSwitcher}
       <button type="button" onClick={() => action(() => syncRatioReview(id, revision, true))}>复核数据…</button>
+      {onExportPlot && <button type="button" disabled={!ready} onClick={onExportPlot}>
+        {targetId ? '导出当前前体图…' : isPeaks ? '导出峰形图…' : '导出面积图…'}
+      </button>}
       <button type="button" disabled={!ready || view.scale <= PLOT_MIN_SCALE + 0.01}
         aria-label="缩小" onClick={() => zoomAt(view.scale / 1.25, viewSize.w / 2, viewSize.h / 2)}>−</button>
       <span className="plot-zoom-value" aria-live="polite">{Math.round(view.scale * 100)}%</span>
       <button type="button" disabled={!ready || view.scale >= PLOT_MAX_SCALE - 0.01}
         aria-label="放大" onClick={() => zoomAt(view.scale * 1.25, viewSize.w / 2, viewSize.h / 2)}>+</button>
       <button type="button" disabled={!ready} onClick={() => centerAt(1)}>适应窗口</button>
+      {fitWidthScale > 1.05 && <button type="button" disabled={!ready}
+        onClick={() => centerAt(fitWidthScale, {alignTop: true})}>铺满宽度</button>}
       {fitHeightScale > 1.05 && <button type="button" disabled={!ready}
         onClick={() => centerAt(fitHeightScale, {alignLeft: true})}>铺满高度</button>}
       <button type="button" disabled={!ready} onClick={() => centerAt(2, {alignLeft: true})}>200%</button>
       <span className="plot-hint muted">左键拖动阅览 · 滚轮缩放 · 双击放大/复位</span>
     </div>
     <div ref={viewportRef} className={'result-plot' + (dragging ? ' dragging' : '')}
-      tabIndex={0} role="region" aria-label="可拖动缩放的比值图画布"
+      tabIndex={0} role="region" aria-label={`可拖动缩放的${plotName}画布`}
       onPointerDown={onPointerDown} onPointerMove={onPointerMove}
       onPointerUp={endDrag} onPointerCancel={endDrag}
       onDoubleClick={onDoubleClick} onKeyDown={onKeyDown}>
-      <img ref={imgRef} src={source} alt="各样本的 MS1 和 MS2 轻标／重标峰面积比" draggable={false}
+      <img ref={imgRef} src={source} alt={isPeaks ? `${peakLevel.toUpperCase()} 各靶标积分峰形与边界总览` : isLabelFree ? '各目标前体的 MS1 (M) 和 MS2 碎片净峰面积' : '各样本的 MS1 和 MS2 轻标／重标峰面积比'} draggable={false}
         style={ready ? {
           width: `${renderedWidth}px`,
           height: `${renderedHeight}px`,
           transform: `translate3d(${view.x}px, ${view.y}px, 0)`,
         } : {visibility: 'hidden'}}
         onLoad={e => setImgSize({w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight})}
-        onError={() => setError('无法显示此任务的比值图。')} />
+        onError={() => setError(`无法显示此任务的${plotName}。`)} />
     </div>
   </div>;
 }
@@ -941,6 +1118,11 @@ const comparisonColumns = {
   sample: '样品', level: '级别', before: '原 L/H', after: '更新后 L/H', delta: 'L/H 变化',
   oldBounds: '原积分区间 (min)', newBounds: '更新后积分区间 (min)', light: '轻标面积（原 → 更新）',
   heavy: '重标面积（原 → 更新）', ions: '入选离子（原 → 更新）',
+};
+const lfComparisonColumns = {
+  target_id: '靶标', sample: '样品', level: '级别', before: '原净面积', after: '更新后净面积',
+  delta: '面积变化', pct: '变化 (%)', oldBounds: '原积分区间 (min)', newBounds: '更新后积分区间 (min)',
+  ions: '入选离子',
 };
 const shownNumber = (value, digits = 8) => value == null || value === '' ? '—' : String(+Number(value).toPrecision(digits));
 
@@ -953,33 +1135,53 @@ function bounds(row, phase) {
   return light === heavy ? light : `轻 ${light} / 重 ${heavy}`;
 }
 
-function IntegrationComparison({update, showPlot}) {
-  const rows = (update?.rows || []).map(row => ({
-    sample: row.sample,
-    level: row.level,
-    before: shownNumber(row.before_ratio),
-    after: shownNumber(row.after_ratio),
-    delta: (Number(row.ratio_change) > 0 ? '+' : '') + shownNumber(row.ratio_change),
-    oldBounds: bounds(row, 'before'),
-    newBounds: bounds(row, 'after'),
-    light: `${shownNumber(row.before_light_area)} → ${shownNumber(row.after_light_area)}`,
-    heavy: `${shownNumber(row.before_heavy_area)} → ${shownNumber(row.after_heavy_area)}`,
-    ions: row.before_ions === row.after_ions ? row.after_ions || '—'
-      : `${row.before_ions || '—'} → ${row.after_ions || '—'}`,
-  }));
+function singleBounds(row, phase) {
+  const start = row[`${phase}_start`], end = row[`${phase}_end`];
+  return start && end ? `${Number(start).toFixed(4)}–${Number(end).toFixed(4)}` : '—';
+}
+
+function IntegrationComparison({update, showPlot, isLabelFree = false}) {
+  const rows = isLabelFree
+    ? (update?.rows || []).map(row => ({
+      target_id: row.target_id,
+      sample: row.sample,
+      level: row.level,
+      before: shownNumber(row.before_area),
+      after: shownNumber(row.after_area),
+      delta: (Number(row.area_change) > 0 ? '+' : '') + shownNumber(row.area_change),
+      pct: row.area_change_pct != null && row.area_change_pct !== ''
+        ? `${Number(row.area_change_pct) > 0 ? '+' : ''}${Number(row.area_change_pct).toFixed(2)}%` : '—',
+      oldBounds: singleBounds(row, 'before'),
+      newBounds: singleBounds(row, 'after'),
+      ions: row.after_ions || row.before_ions || '—',
+    }))
+    : (update?.rows || []).map(row => ({
+      sample: row.sample,
+      level: row.level,
+      before: shownNumber(row.before_ratio),
+      after: shownNumber(row.after_ratio),
+      delta: (Number(row.ratio_change) > 0 ? '+' : '') + shownNumber(row.ratio_change),
+      oldBounds: bounds(row, 'before'),
+      newBounds: bounds(row, 'after'),
+      light: `${shownNumber(row.before_light_area)} → ${shownNumber(row.after_light_area)}`,
+      heavy: `${shownNumber(row.before_heavy_area)} → ${shownNumber(row.after_heavy_area)}`,
+      ions: row.before_ions === row.after_ions ? row.after_ions || '—'
+        : `${row.before_ions || '—'} → ${row.after_ions || '—'}`,
+    }));
+  const cols = isLabelFree ? lfComparisonColumns : comparisonColumns;
   const detail = update && `${rows.length} 项有变化 · ${new Date(update.saved_at).toLocaleString('zh-CN')}`;
   return <Pane title="积分改动对比" detail={detail} className={`integration-comparison ${update ? 'has-update' : ''}`}>
     {update ? <>
-      <Table rows={rows} columns={Object.keys(comparisonColumns)} columnLabels={comparisonColumns}
+      <Table rows={rows} columns={Object.keys(cols)} columnLabels={cols}
         empty="更新后的积分与初次积分一致。" />
       <div className="command-bar comparison-actions">
-        <button type="button" onClick={showPlot}>查看更新后的比值图</button>
+        <button type="button" onClick={showPlot}>查看更新后的{isLabelFree ? '面积图' : '比值图'}</button>
       </div>
     </> : <p className="empty">在 Skyline 保存积分边界后，点击右侧对应工程的「更新积分」。</p>}
   </Pane>;
 }
 
-function SkylineProject({id, project, showSelected, openGeneric, revision, action, sync, updating}) {
+function SkylineProject({id, project, showSelected, openGeneric, revision, action, sync, updating, isLabelFree = false}) {
   const [groups, setGroups] = useState(null);
   const [loadError, setLoadError] = useState('');
   const [replicate, setReplicate] = useState('');
@@ -987,7 +1189,7 @@ function SkylineProject({id, project, showSelected, openGeneric, revision, actio
   const path = project.path;
   const chosen = groups?.find(group => group.replicate === replicate) || groups?.[0];
   const describe = group => {
-    const suffix = path.replaceAll('\\', '/').startsWith('ms2/') ? '⁺' : '';
+    const suffix = !isLabelFree && path.replaceAll('\\', '/').startsWith('ms2/') ? '⁺' : '';
     return `${group.ions.map(ion => ion + suffix).join('、')} · ${group.samples.length} 针`;
   };
   useEffect(() => {
@@ -1128,6 +1330,11 @@ function App() {
   const [templateToDelete, setTemplateToDelete] = useState(null);
   const [deleting, setDeleting] = useState(false);
   const [requestedResultMode, setResultMode] = useState('quant');
+  const [peakGridLevel, setPeakGridLevel] = useState('ms1');
+  const [runTargets, setRunTargets] = useState([]);
+  const [targetsLoadedFor, setTargetsLoadedFor] = useState('');
+  const [plotTarget, setPlotTarget] = useState('');
+  const [peakTarget, setPeakTarget] = useState('');
   const [result, setResult] = useState({rows: [], columns: [], more: false});
   const [offset, setOffset] = useState(0);
   const [savedUpdates, setSavedUpdates] = useState({});
@@ -1147,8 +1354,10 @@ function App() {
     : skylineInfo.error ? 'Skyline 版本读取失败' : '未找到 SkylineCmd';
   const current = history.find(item => item.id === selected);
   const canDelete = current?.output_folder && ['complete', 'failed', 'cancelled'].includes(current.status);
-  const hasRatioPlot = current?.workflow === 'oxt';
-  const resultMode = requestedResultMode === 'plot' && !hasRatioPlot ? 'quant' : requestedResultMode;
+  const isOxtResult = current?.workflow === 'oxt';
+  const isLabelFreeResult = current?.workflow === 'label_free';
+  const hasRatioPlot = isOxtResult || isLabelFreeResult;
+  const resultMode = (requestedResultMode === 'plot' || requestedResultMode === 'peaks') && !hasRatioPlot ? 'quant' : requestedResultMode;
   const integrationUpdate = current?.status === 'complete' && hasRatioPlot ? savedUpdates[selected] : null;
   const useUpdated = !!integrationUpdate && !originalView && resultMode !== 'quant';
   const activeLog = page === '结果' && current?.id !== job?.id ? historyLog : logs;
@@ -1159,10 +1368,12 @@ function App() {
   const {algorithmIds, ionRanks, ms1Ext, ms2Ext, imFilter, integrateAll, rtFilter, qcForm} = taskForm;
   const manualTemplate = templates.find(template => template.id === manualTemplateId && template.enabled !== false);
   const editingTemplate = templates.find(template => template.id === editingTemplateId);
-  const editingOxt = editingTemplate?.workflow === 'oxt';
-  const invalidTemplate = editingOxt && Object.values(quantitationErrors(editingTemplate, templateForm)).some(Boolean);
+  const editingDual = editingTemplate?.workflow === 'oxt' || editingTemplate?.workflow === 'label_free';
+  const invalidTemplate = editingDual && Object.values(quantitationErrors(editingTemplate, templateForm)).some(Boolean);
   const oxtOptions = manualTemplate?.workflow === 'oxt';
-  const activeAlgorithmIds = oxtOptions ? algorithmIds : AUTO_INTEGRATION;
+  const labelFreeOptions = manualTemplate?.workflow === 'label_free';
+  const dualOptions = oxtOptions || labelFreeOptions;
+  const activeAlgorithmIds = dualOptions ? algorithmIds : AUTO_INTEGRATION;
   const invalidSettings = Object.values(quantitationErrors(manualTemplate, taskForm)).some(Boolean);
   const qcPayload = manualTemplate ? buildQcPayload(qcForm, oxtOptions) : null;
   const controlsDisabled = !ready || running || starting;
@@ -1173,26 +1384,30 @@ function App() {
   const customMs1 = resultMs1 && resultMs1.id !== 'skyline';
   const customMs2 = resultMs2 && resultMs2.id !== 'skyline';
   const routeLabels = {...routes,
-    ...(customMs1 ? {ms1: resultMs1.name} : {}),
-    ...(customMs2 ? {ms2_auto: resultMs2.name} : {}),
+    ...(isLabelFreeResult ? {ms1: 'MS1 (M)', ms2_auto: 'MS2 (Top-N)'} : {}),
+    ...(!isLabelFreeResult && customMs1 ? {ms1: resultMs1.name} : {}),
+    ...(!isLabelFreeResult && customMs2 ? {ms2_auto: resultMs2.name} : {}),
   };
-  const customColumns = {
+  const customColumns = isLabelFreeResult ? {protein_name: '名称', selection_rank: '碎片排名'} : {
     ...(customMs1 ? {ms1_ratio: 'MS1 试算 L/H'} : {}),
     ...(customMs2 ? {ms2_auto_ratio: 'MS2 试算 L/H'} : {}),
   };
   const showOxtTargets = oxtOptions;
-  const targetRows = showOxtTargets ? preview.oxt_targets : preview.targets;
-  const rtError = preview.rt_error || (showOxtTargets ? preview.oxt_rt_error : preview.target_rt_error);
-  const showScheduleOnly = !targetRows.length && !!preview.schedule.length;
+  const hasCsvPreview = !!rtPath && !checking;
+  const targetRows = !hasCsvPreview ? [] : showOxtTargets ? preview.oxt_targets : preview.targets;
+  const rtError = hasCsvPreview && (preview.rt_error || (showOxtTargets && preview.oxt_rt_error));
+  const showScheduleOnly = hasCsvPreview && !targetRows.length && !!preview.schedule.length;
   const targetColumns = showScheduleOnly
     ? ['external_id', 'description', 'peptide', 'mz', 'charge', 'rt', 'rt_window', 'acquisition_im_range']
-    : ['protein_name', 'sequence', 'label', 'charge', 'mz', 'rt', 'im',
-      ...(preview.schedule.length ? ['rt_window', 'acquisition_im_range'] : []),
-      ...(showOxtTargets ? ['rt_source', 'precursor_use'] : ['calculated_mz', 'ionStatus'])];
+    : labelFreeOptions
+      ? ['target_id', 'protein_name', 'sequence', 'charge', 'mz', 'rt', 'im', 'rt_window', 'acquisition_im_range', 'mod_note']
+      : ['protein_name', 'sequence', 'label', 'charge', 'mz', 'rt', 'im',
+        ...(preview.schedule.length ? ['rt_window', 'acquisition_im_range'] : []),
+        ...(showOxtTargets ? ['rt_source', 'precursor_use'] : ['calculated_mz', 'ionStatus'])];
   const canStart = ready && !running && !checking && !starting && preview.samples.length &&
     manualTemplate && preview.groups[0]?.choice === manualTemplate.id &&
     targetRows.length && !invalid && !rtError && (oxtOptions || !preview.target_error) && !invalidSettings;
-  const preferredColumns = (hasRatioPlot ? oxtColumns : resultColumns)[resultMode] || [];
+  const preferredColumns = (isLabelFreeResult ? labelFreeColumns : isOxtResult ? oxtColumns : resultColumns)[resultMode] || [];
   const resultOrder = preferredColumns.filter(key => result.columns.includes(key));
   const orderedColumns = resultOrder.length ? [...resultOrder, ...result.columns.filter(key => !resultOrder.includes(key))]
     : preferredColumns;
@@ -1210,7 +1425,9 @@ function App() {
       setSavedUpdates(previous => ({...previous, [selected]: response.update}));
       if (response.changed) {
         setOriginalView(false);
-        setMessage(`已同步 ${response.update.level} 的 ${response.changed} 针积分并生成新比值图。`);
+        const unit = isLabelFreeResult ? '项' : '针';
+        const plotTitle = isLabelFreeResult ? '面积图' : '比值图';
+        setMessage(`已同步 ${response.update.level} 的 ${response.changed} ${unit}积分并生成新${plotTitle}。`);
       } else {
         setMessage('已保存的 .sky 中没有新的积分改动。');
       }
@@ -1312,6 +1529,32 @@ function App() {
     setOriginalView(false);
   }, [selected]);
   useEffect(() => {
+    if (!ready || page !== '结果' || !selected || !isLabelFreeResult || current?.status !== 'complete') {
+      setRunTargets([]);
+      setTargetsLoadedFor('');
+      setPlotTarget('');
+      setPeakTarget('');
+      return;
+    }
+    let active = true;
+    setTargetsLoadedFor('');
+    call('run_targets', selected).then(list => {
+      if (!active) return;
+      const items = Array.isArray(list) ? list : [];
+      setRunTargets(items);
+      setPlotTarget('');
+      setPeakTarget(items.length > 1 && (current.quant_rows || 0) > 48 ? items[0].target_id : '');
+      setTargetsLoadedFor(selected);
+    }).catch(e => {
+      if (active) {
+        setRunTargets([]);
+        setTargetsLoadedFor(selected);
+        setError(e.message || String(e));
+      }
+    });
+    return () => { active = false; };
+  }, [ready, page, selected, isLabelFreeResult, current?.status, current?.quant_rows]);
+  useEffect(() => {
     if (!ready || page !== '结果' || !hasRatioPlot || current?.status !== 'complete') return;
     let active = true;
     call('integration_update', selected)
@@ -1331,7 +1574,7 @@ function App() {
   }, [ready, page, selected, current?.status]);
   useEffect(() => {
     let live = true;
-    if (!current || current.status !== 'complete' || resultMode === 'plot') return;
+    if (!current || current.status !== 'complete' || resultMode === 'plot' || resultMode === 'peaks') return;
     setResult({rows: [], columns: [], more: false});
     call('table', selected, resultMode, offset, useUpdated).then(data => { if (live) setResult(data); })
       .catch(e => { if (live) setError(e.message || String(e)); });
@@ -1356,7 +1599,7 @@ function App() {
   };
   const editTemplate = template => {
     setEditingTemplateId(template.id);
-    setTemplateForm(template.workflow === 'oxt' ? quantitationForm(template) : null);
+    setTemplateForm(template.workflow === 'oxt' || template.workflow === 'label_free' ? quantitationForm(template) : null);
     setForm({...template, sky: template.template_sky, library: template.verified_csv});
     setMessage(''); setError('');
   };
@@ -1366,7 +1609,7 @@ function App() {
       setSaving(true);
       try {
         if (editingTemplate) {
-          const fields = editingOxt ? quantitationPayload(editingTemplate, templateForm) : form;
+          const fields = editingDual ? quantitationPayload(editingTemplate, templateForm) : form;
           const saved = await call('update_template', editingTemplate.id, fields);
           setTemplates(previous => previous.map(item => item.id === saved.id ? saved : item));
           setTaskPreset(previous => {
@@ -1461,6 +1704,24 @@ function App() {
         <div className="data-panes">
           <Pane title="输入文件" className="input-pane">
             <div className="pane-body">
+              <div className="mode-row">
+                <span>分析模式</span>
+                <div className="mode-switcher" role="group" aria-label="定量分析模式">
+                  <button type="button" disabled={controlsDisabled}
+                    aria-pressed={Boolean(manualTemplate && manualTemplate.workflow !== 'label_free')}
+                    onClick={() => {
+                      const oxtTpl = templates.find(t => t.workflow === 'oxt' && t.enabled !== false)
+                        || templates.find(t => t.workflow !== 'label_free' && t.enabled !== false);
+                      if (oxtTpl) loadPreset(oxtTpl.id);
+                    }}>重标模式（输出轻/重比值）</button>
+                  <button type="button" disabled={controlsDisabled}
+                    aria-pressed={Boolean(labelFreeOptions)}
+                    onClick={() => {
+                      const lfTpl = templates.find(t => t.workflow === 'label_free' && t.enabled !== false);
+                      if (lfTpl) loadPreset(lfTpl.id);
+                    }}>无重标模式（直接输出面积）</button>
+                </div>
+              </div>
               <div className="preset-row">
                 <label htmlFor="task-preset">载入预设</label>
                 <select id="task-preset" value={manualTemplate && presetFile ? 'file:' + manualTemplate.id : manualTemplate?.id || ''}
@@ -1478,10 +1739,13 @@ function App() {
                 pick={() => pick('samples', setPaths)} multi disabled={!ready || running || starting} />
               <PathField name="采集预设 CSV" value={rtSchedule} change={setRtSchedule}
                 pick={() => pick('targets', setRtSchedule)}
-                placeholder={oxtOptions ? '可选，例如 prmPasefTargets.csv' : '选择含 Peptide 列的 prmPasefTargets.csv'}
+                placeholder={labelFreeOptions
+                  ? '选择 Bruker prmPasefTargets.csv（支持 Description 或 Peptide 列）'
+                  : '选择含 Peptide 列的 prmPasefTargets.csv'}
                 disabled={!ready || running || starting} />
               {rtError && <p className="pane-alert error" role="alert">{rtError}</p>}
-              {showOxtTargets && <p className="muted">此预设定量 OXT 轻、重标。搜索其他肽段请选择通用 MS2 模板。</p>}
+              {showOxtTargets && <p className="muted">此预设要求 CSV 包含 OXT 一价轻、重标前体。其他无重标肽段请切换「无重标模式」。</p>}
+              {labelFreeOptions && <p className="muted">无重标模式：直接输出 MS1（固定 M 峰）与 MS2（批次一致 Top-N 碎片）扣背景净峰面积，不计算比值；自动识别单 M 氧化 (+15.9949 Da)。</p>}
               <PathField name="结果输出文件夹" value={outputDirectory} change={setOutputDirectory}
                 placeholder={defaultOutput} pick={() => pick('output', setOutputDirectory)}
                 disabled={!ready || running || starting} />
@@ -1519,7 +1783,7 @@ function App() {
             detail={showScheduleOnly ? `${preview.schedule.length} 个前体`
               : (showOxtTargets && targetRows.length ? 1 : new Set(targetRows.map(t => t.sequence)).size) + ' 条肽段 / ' + targetRows.length + ' 个前体'}
             className="fill-pane">
-            {!showOxtTargets && preview.target_error && <div role="alert" className="pane-alert error">{preview.target_error}</div>}
+            {!showOxtTargets && hasCsvPreview && preview.target_error && <div role="alert" className="pane-alert error">{preview.target_error}</div>}
             <Table rows={(showScheduleOnly ? preview.schedule : targetRows).map(t => ({
               ...t, rt_window: rtPreview(t),
               mz: t.acquisition_mz ?? t.mz,
@@ -1537,9 +1801,13 @@ function App() {
           <RunPanel job={job} analysisPercent={analysisPercent} cancel={() => action(() => call('cancel'))}
             results={() => navigate('结果', job.id)} />
           {oxtOptions && preview.oxt_settings && <OxtRunSettings settings={preview.oxt_settings} template={manualTemplate}
-            targets={preview.oxt_targets} algorithms={activeAlgorithmIds} ms1Ext={ms1Ext} ms2Ext={ms2Ext}
+            targets={targetRows} algorithms={activeAlgorithmIds} ms1Ext={ms1Ext} ms2Ext={ms2Ext}
             imFilter={imFilter} integrateAll={integrateAll} rtFilter={rtFilter} qcPayload={qcPayload}
             ionRanks={ionRanks} rtError={rtError} />}
+          {labelFreeOptions && preview.label_free_settings && <LabelFreeRunSettings settings={preview.label_free_settings}
+            template={manualTemplate} targets={targetRows} algorithms={activeAlgorithmIds} ms1Ext={ms1Ext}
+            ms2Ext={ms2Ext} imFilter={imFilter} integrateAll={integrateAll} rtFilter={rtFilter}
+            qcPayload={qcPayload} ionRanks={ionRanks} />}
           {manualTemplate && !manualTemplate.workflow && <Pane title="本次定量核对">
             <div className="pane-body">
               <MethodExtraction template={manualTemplate} ms2Ext={ms2Ext} imFilter={imFilter}
@@ -1577,10 +1845,11 @@ function App() {
               </summary>
               <div className="pane-body">
                 <dl className="properties">
-                  {templateFields.slice(0, t.workflow === 'oxt' ? 2 : 3).flatMap(([, keys]) => keys)
+                  {templateFields.slice(0, (t.workflow === 'oxt' || t.workflow === 'label_free') ? 2 : 3).flatMap(([, keys]) => keys)
                     .filter(key => key !== 'name' && key !== 'version')
                     .map(key => <div key={key}><dt>{labels[key]}</dt><dd>{t[key] || '—'}</dd></div>)}
-                  {t.workflow === 'oxt' ? <OxtTemplateParameters template={t} algorithms={integrationAlgorithms} /> : <>
+                  {(t.workflow === 'oxt' || t.workflow === 'label_free')
+                    ? <OxtTemplateParameters template={t} algorithms={integrationAlgorithms} /> : <>
                     <div><dt>共同积分</dt><dd>{integrateAllLabel(t.integrate_all ?? true)}</dd></div>
                     <div><dt>已验证离子对</dt><dd>{t.has_library ? '已附加' : '—'}</dd></div>
                     <div><dt>来源项目</dt><dd>{t.source_sky}</dd></div>
@@ -1604,7 +1873,7 @@ function App() {
             detail={editingTemplate && `${editingTemplate.name} v${editingTemplate.version}`}>
             <form onSubmit={saveTemplate}>
               <div className="pane-body form-body">
-                {editingOxt ? <>
+                {editingDual ? <>
                   <QuantitationFields template={editingTemplate} form={templateForm} change={setTemplateForm}
                     integrationAlgorithms={integrationAlgorithms} ionRankLimits={ionRankLimits} disabled={saving} />
                   {invalidTemplate && <p className="error" role="alert">请检查标出的定量参数。</p>}
@@ -1636,7 +1905,7 @@ function App() {
               </div>
               <div className="command-bar">
                 <button className="primary" type="submit"
-                  disabled={!ready || saving || (editingOxt ? invalidTemplate : !form.sky)}>
+                  disabled={!ready || saving || (editingDual ? invalidTemplate : !form.sky)}>
                   {saving ? '正在保存…' : editingTemplate ? '保存模板' : '保存新版本'}
                 </button>
                 {editingTemplate && <button type="button" disabled={saving} onClick={cancelTemplateEdit}>取消编辑</button>}
@@ -1664,20 +1933,28 @@ function App() {
               <button type="button" disabled={current?.status !== 'complete' || deleting} onClick={() => action(async () => {
                 const path = await call('export', selected); if (path) setMessage('报告已导出至 ' + path);
               })}>导出报告…</button>
-              {current?.workflow === 'oxt' && <button type="button" disabled={current.status !== 'complete' || deleting}
+              {hasRatioPlot && <button type="button" disabled={current.status !== 'complete' || deleting}
                 onClick={() => action(async () => {
-                  const path = await call('export_ratio_plot', selected, !!integrationUpdate && (resultMode !== 'plot' || useUpdated));
-                  if (path) setMessage('比值图已导出至 ' + path);
-                })}>导出比值图…</button>}
+                  const targetArg = isLabelFreeResult && resultMode === 'plot' ? (plotTarget || null) : null;
+                  const path = await call('export_ratio_plot', selected, !!integrationUpdate && (resultMode !== 'plot' || useUpdated), targetArg);
+                  if (path) setMessage(`${isLabelFreeResult ? '面积图' : '比值图'}已导出至 ` + path);
+                })}>导出{isLabelFreeResult ? '面积图' : '比值图'}…</button>}
+              {hasRatioPlot && <button type="button" disabled={current.status !== 'complete' || deleting}
+                onClick={() => action(async () => {
+                  const targetArg = isLabelFreeResult && resultMode === 'peaks' ? (peakTarget || null) : null;
+                  const path = await call('export_peak_grid', selected, peakGridLevel, !!integrationUpdate && (resultMode !== 'peaks' || useUpdated), targetArg);
+                  if (path) setMessage(`${peakGridLevel.toUpperCase()} 积分峰形图已导出至 ` + path);
+                })}>导出峰形图…</button>}
             </div>
             {current?.error && <div className="pane-alert error" role="alert">{current.error}</div>}
             {current?.ratio_plot_error && <div className="pane-alert warning" role="status">
-              比值图生成失败。{current.ratio_plot_error}
+              {isLabelFreeResult ? '面积图' : '比值图'}生成失败。{current.ratio_plot_error}
             </div>}
           </Pane>
           <section className="pane fill-pane results-pane" aria-label="定量结果">
             <div className="grid-tabs" role="tablist" aria-label="结果视图">
-              {(hasRatioPlot ? [['quant', '轻/重比值'], ['fragments', '离子峰面积'], ['plot', '比值图']]
+              {(isLabelFreeResult ? [['quant', '峰面积汇总'], ['fragments', '离子峰面积'], ['plot', '面积图'], ['peaks', '积分峰形图']]
+                : isOxtResult ? [['quant', '轻/重比值'], ['fragments', '离子峰面积'], ['plot', '比值图'], ['peaks', '积分峰形图']]
                 : [['quant', '前体定量'], ['fragments', '碎片峰面积']]).map(([key, label]) =>
                 <button key={key} id={'result-tab-' + key} role="tab" aria-selected={resultMode === key}
                   aria-controls="result-grid" onClick={() => setResultMode(key)}>{label}</button>)}
@@ -1688,8 +1965,23 @@ function App() {
                 <button type="button" aria-pressed={originalView} onClick={() => setOriginalView(true)}>初次积分</button>
                 <button type="button" aria-pressed={!originalView} onClick={() => setOriginalView(false)}>更新后</button>
               </div>}
-              {resultMode === 'plot' ? <RatioPlot key={`${selected}-${useUpdated ? integrationUpdate.revision : 'initial'}`}
-                id={selected} status={current.status} updated={useUpdated}
+              {resultMode === 'plot' || resultMode === 'peaks' ? <RatioPlot
+                key={`${selected}-${resultMode}-${useUpdated ? integrationUpdate.revision : 'initial'}`}
+                id={selected} status={current.status} updated={useUpdated} isLabelFree={isLabelFreeResult}
+                kind={resultMode} peakLevel={peakGridLevel} onChangePeakLevel={setPeakGridLevel}
+                targets={runTargets}
+                targetId={resultMode === 'peaks' ? peakTarget : plotTarget}
+                onChangeTarget={resultMode === 'peaks' ? setPeakTarget : setPlotTarget}
+                waitingTargets={isLabelFreeResult && current.status === 'complete' && resultMode === 'peaks' && (current.quant_rows || 0) > 48 && targetsLoadedFor !== selected}
+                onExportPlot={() => action(async () => {
+                  if (resultMode === 'peaks') {
+                    const path = await call('export_peak_grid', selected, peakGridLevel, useUpdated, peakTarget || null);
+                    if (path) setMessage(`${peakGridLevel.toUpperCase()} 积分峰形图已导出至 ` + path);
+                  } else {
+                    const path = await call('export_ratio_plot', selected, useUpdated, isLabelFreeResult ? (plotTarget || null) : null);
+                    if (path) setMessage(`${isLabelFreeResult ? '面积图' : '比值图'}已导出至 ` + path);
+                  }
+                })}
                 revision={useUpdated ? integrationUpdate.revision : null} action={action} /> : <>
                 <Table rows={current?.status === 'complete' ? result.rows : []} columns={orderedColumns}
                   columnLabels={customColumns} routeLabels={routeLabels}
@@ -1702,7 +1994,7 @@ function App() {
                 </div>}
               </>}
               {hasRatioPlot && current?.status === 'complete' && resultMode === 'quant' &&
-                <IntegrationComparison update={integrationUpdate} showPlot={() => {
+                <IntegrationComparison update={integrationUpdate} isLabelFree={isLabelFreeResult} showPlot={() => {
                   setOriginalView(false);
                   setResultMode('plot');
                 }} />}
@@ -1714,13 +2006,15 @@ function App() {
             {current ? <div className="pane-body">
               <dl className="properties">
                 <div><dt>运行编号</dt><dd>{current.id}</dd></div>
+                <div><dt>分析模式</dt><dd>{isLabelFreeResult ? '无重标（直接输出面积）' : isOxtResult ? '重标（轻/重比值）' : '通用 MS2'}</dd></div>
                 <div><dt>状态</dt><dd>{statuses[current.status]}</dd></div>
                 {current.status !== 'unavailable' &&
                   <div><dt>已导入</dt><dd>{current.completed} / {current.total} 针</dd></div>}
+                {current.target_count != null && <div><dt>目标前体</dt><dd>{current.target_count} 个</dd></div>}
                 <div><dt>阶段</dt><dd>{current.stage}</dd></div>
                 <IntegrationMethods run={current} />
                 {hasRatioPlot && resultQuantitation && ionLevels.map(([level, type]) => <div key={level}>
-                  <dt>{level.toUpperCase()} 定量{type}</dt><dd>{ionSelectionLabel(level, resultQuantitation)}</dd>
+                  <dt>{level.toUpperCase()} 定量{type}</dt><dd>{ionSelectionLabel(level, resultQuantitation, current.workflow)}</dd>
                 </div>)}
                 {hasRatioPlot && current.quantitation && <div><dt>MS1 色谱提取</dt>
                   <dd>{extractionSpecLabel(current.quantitation.ms1_extraction, templateDefaults(current.projects?.[0]?.template)?.ms1 || {mass_analyzer: 'centroided', res: 10})}</dd></div>}
@@ -1738,7 +2032,7 @@ function App() {
                 {current.quantitation?.ion_mobility && <div><dt>离子淌度过滤</dt>
                   <dd>{imFilterLabel(current.quantitation.ion_mobility, templateDefaults(current.projects?.[0]?.template)?.im)}</dd></div>}
                 {current.quantitation?.qc && <div><dt>质控阈值</dt>
-                  <dd>{qcSummaryText(current.quantitation.qc, {isOxt: hasRatioPlot, algorithmId: resultMs1?.id})}</dd></div>}
+                  <dd>{qcSummaryText(current.quantitation.qc, {isOxt: isOxtResult, algorithmId: resultMs1?.id})}</dd></div>}
                 {current.rt_file && <div><dt>采集预设</dt><dd>{current.rt_file}</dd></div>}
                 {current.rt_search_window && <div><dt>RT 搜峰范围</dt>
                   <dd>{rtInterval(...current.rt_search_window)} min</dd></div>}
@@ -1751,6 +2045,7 @@ function App() {
             {!current?.projects.length && <p className="empty">暂无工程。</p>}
             {current?.projects.map(project => <SkylineProject key={`${selected}/${project.path}`} id={selected}
               project={project} showSelected={hasRatioPlot && current.status === 'complete'} openGeneric={!hasRatioPlot}
+              isLabelFree={isLabelFreeResult}
               revision={integrationUpdate?.revision} action={action} sync={syncIntegrations} updating={updatingProject} />)}
           </Pane>
           {running && <RunPanel job={job} analysisPercent={analysisPercent} cancel={() => action(() => call('cancel'))}
@@ -1769,7 +2064,7 @@ function App() {
         <span>{job ? statuses[job.status] + ' · ' + job.completed + '/' + job.total + ' 针' : '空闲'}</span>
         {running && page === '参数模板' &&
           <button type="button" onClick={() => action(() => call('cancel'))}>取消运行</button>}
-        <span className="app-version">工作台 v{version}</span>
+        <span className="app-version">PRM-PASS v{version}</span>
       </div>
     </footer>
     <progress className="task-progress" max={100} value={analysisPercent} aria-label="整体任务进度"

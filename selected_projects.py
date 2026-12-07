@@ -10,7 +10,9 @@ from uuid import uuid4
 
 from engine import HIDE, decode, verify_replicates
 from integration_updates import OXT_PROJECTS, project_source
+import label_free
 import oxt
+from skyline_view import ensure_tiled_view
 from templates import read_json, write_json, write_xml
 
 
@@ -19,15 +21,28 @@ VIEW_FORMAT = 2
 
 def selections(folder, project_path):
     run = read_json(folder / "run.json")
+    workflow = run.get("workflow")
     route = next((key for key, path in OXT_PROJECTS.items() if path == Path(project_path).as_posix()), None)
     project = next((p for p in run["projects"] if Path(p["path"]).as_posix() == OXT_PROJECTS.get(route)), None)
-    if project is None or run.get("workflow") != "oxt" or run["status"] != "complete":
-        raise ValueError("请先选择已完成的 OXT Skyline 工程")
+    if project is None or workflow not in ("oxt", "label_free") or run["status"] != "complete":
+        raise ValueError("请先选择已完成的双路 Skyline 工程")
     source = project_source(folder, route)
     samples = {Path(sample["path"]).stem: sample for sample in run["samples"]}
     replicates = [(name, samples[name]) for name in project["replicates"]]
     verify_replicates(source, replicates)
     document = source.read_bytes()
+    if workflow == "label_free":
+        ms2_top = (run.get("quantitation") or {}).get("ms2_top", 6)
+        ions = ("M",) if route == "ms1" else (f"Top-{ms2_top} 碎片",)
+        group = {
+            "workflow": "label_free",
+            "replicate": replicates[0][0],
+            "ions": ions,
+            "samples": [label_free.sample_name(sample) for _, sample in replicates],
+            "members": replicates,
+            "selected": {},
+        }
+        return route, source, document, [group]
     results, _ = oxt.read_run_integrations(BytesIO(document), replicates, route, oxt.run_quantitation(run))
     groups = {}
     for name, sample in replicates:
@@ -35,7 +50,7 @@ def selections(folder, project_path):
         ions = tuple(sorted(selected))
         if not ions:
             continue
-        group = groups.setdefault(ions, {"replicate": name, "ions": ions, "samples": [],
+        group = groups.setdefault(ions, {"workflow": "oxt", "replicate": name, "ions": ions, "samples": [],
                                          "members": [], "selected": {}})
         group["samples"].append(oxt.sample_name(sample))
         group["members"].append((name, sample))
@@ -47,6 +62,8 @@ def select_group(folder, project_path, replicate=None):
     route, source, document, groups = selections(folder, project_path)
     if not groups:
         raise ValueError("此工程暂无入选离子")
+    if groups[0].get("workflow") == "label_free":
+        return route, source, document, groups[0]
     group = groups[0] if replicate is None else next((g for g in groups if replicate in g["selected"]), None)
     if group is None:
         raise ValueError("所选样品暂无入选离子")
@@ -92,12 +109,15 @@ def _verify_view(path, members, ions, *, allow_extra=False):
         raise ValueError("入选离子工程的目标与所选离子不一致")
 
 
-def _existing_view(parent, key, filename, members, ions):
+def _existing_view(parent, key, filename, members, ions, *, is_label_free=False):
     candidates = [d / filename for d in (parent / key, *parent.glob(f"{key}-*"))]
     candidates = sorted((p for p in candidates if p.is_file()), key=lambda p: p.stat().st_mtime_ns, reverse=True)
     for path in candidates:
         try:
-            _verify_view(path, members, ions, allow_extra=True)
+            if is_label_free:
+                verify_replicates(path, members, require_cache=False)
+            else:
+                _verify_view(path, members, ions, allow_extra=True)
         except (OSError, ET.ParseError, ValueError):
             continue
         return path
@@ -114,6 +134,7 @@ def bind_view(destination_root, route, group, path):
 
 def group_view(destination_root, executable, selection, *, create=False):
     route, source, document, group = selection
+    is_label_free = group.get("workflow") == "label_free"
     ions, members = group["ions"], group["members"]
     names = {name for name, _ in members}
     cache = source.with_suffix(".skyd")
@@ -129,10 +150,16 @@ def group_view(destination_root, executable, selection, *, create=False):
         path = Path(bound)
         if path.is_file():
             if create:
-                _verify_view(path, members, ions, allow_extra=True)
+                if is_label_free:
+                    verify_replicates(path, members, require_cache=False)
+                else:
+                    _verify_view(path, members, ions, allow_extra=True)
+                ensure_tiled_view(path)
             return path
-    existing = _existing_view(parent, key, filename, members, ions)
+    existing = _existing_view(parent, key, filename, members, ions, is_label_free=is_label_free)
     if existing is not None:
+        if create:
+            ensure_tiled_view(existing)
         return existing
     if not create:
         raise ValueError("请先点「查看入选离子」打开这组样品的工程，保存后再更新")
@@ -140,6 +167,26 @@ def group_view(destination_root, executable, selection, *, create=False):
     if destination.exists():
         destination = parent / f"{key}-{uuid4().hex[:8]}"
     final = destination / filename
+    if is_label_free:
+        parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(prefix="skyline-view-", dir=parent) as temporary:
+            output = Path(temporary).resolve() / "view"
+            output.mkdir()
+            copied = output / filename
+            copied.write_bytes(document)
+            shutil.copyfile(cache, copied.with_suffix(".skyd"))
+            current = cache.stat()
+            if (current.st_size, current.st_mtime_ns) != (stamp.st_size, stamp.st_mtime_ns) or source.read_bytes() != document:
+                raise ValueError("Skyline 工程正在保存，请保存完成后再查看入选离子")
+            verify_replicates(copied, members)
+            ensure_tiled_view(copied)
+            if output.resolve().parent.parent != parent or destination.resolve().parent != parent:
+                raise ValueError("入选离子工程路径超出结果目录")
+            try:
+                output.rename(destination)
+            except FileExistsError:
+                verify_replicates(final, members)
+        return final
     if not executable or not executable.is_file():
         raise ValueError("找不到 SkylineCmd，请在参数模板中设置路径")
     parent.mkdir(parents=True, exist_ok=True)
@@ -165,6 +212,7 @@ def group_view(destination_root, executable, selection, *, create=False):
             detail = decode(result.stdout + result.stderr).strip().splitlines()
             raise ValueError(f"Skyline 无法生成入选离子工程。{detail[-1] if detail else ''}")
         _verify_view(output / filename, members, ions)
+        ensure_tiled_view(output / filename)
         if output.resolve().parent.parent != parent or destination.resolve().parent != parent:
             raise ValueError("入选离子工程路径超出结果目录")
         try:

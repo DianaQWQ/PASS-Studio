@@ -13,15 +13,18 @@ from io import StringIO
 from itertools import islice
 from pathlib import Path
 
-from engine import PRM_SCHEDULE_CSV, Workbench
+from engine import PRM_SCHEDULE_CSV, Workbench, plot_algorithms
 from integration_algorithms import ALGORITHMS, algorithm_ids
 from integration_preview import read_preview
 import integration_updates
-from integration_updates import OXT_PROJECTS, skyline_report
+from integration_updates import OXT_PROJECTS, report_files, skyline_report
 import oxt
-from ratio_plot import RATIO_PLOT
+from peak_grid import PEAK_GRIDS, render_peak_grid_for_run
+from quantitation_settings import LABEL_FREE_MS2_TOP_MAX
+from ratio_plot import AREA_PLOT, RATIO_PLOT, render_area_plot
 import ratio_review
 import selected_projects
+from skyline_view import ensure_tiled_view
 from templates import DEFAULTS, ROOT, read_json
 
 sys.path.insert(0, str(ROOT / "runtime"))
@@ -39,10 +42,9 @@ class DesktopApi:
     def state(self):
         templates = [self._template_details(t) for t in self._backend.templates.list()]
         return dict(templates=templates, defaults=DEFAULTS, job=self._backend.status(),
-                    integration_algorithms=[dict(id=key, name=algorithm.name, level=algorithm.level,
-                                                 requires_oxt=bool(algorithm.plan))
-                                            for key, algorithm in ALGORITHMS.items()],
-                    ion_rank_limits=oxt.ion_rank_limits(),
+                    integration_algorithms=[dict(id=key, name=algorithm.name, level=algorithm.level)
+                                            for key, algorithm in ALGORITHMS.items() if algorithm.level],
+                    ion_rank_limits=oxt.ion_rank_limits() | {"label_free_ms2_top": LABEL_FREE_MS2_TOP_MAX},
                     default_output_dir=str(self._backend.runs))
 
     def _template_details(self, template):
@@ -69,8 +71,12 @@ class DesktopApi:
                              if t["id"] == preset.get("template_id") and t.get("enabled", True)), None)
         if template is None:
             raise ValueError("预设引用的模板在本机不存在或已停用，请先在「参数模板」中检查")
-        fixed_oxt = template.get("workflow") == "oxt"
-        choices = algorithm_ids(preset.get("algorithms", preset.get("algorithm")), paired_template=fixed_oxt)
+        workflow = template.get("workflow")
+        fixed_oxt = workflow == "oxt"
+        is_label_free = workflow == "label_free"
+        is_dual = fixed_oxt or is_label_free
+        choices = algorithm_ids(preset.get("algorithms", preset.get("algorithm")),
+                                paired_template=fixed_oxt, dual_route=is_dual)
         ranks = preset.get("ion_ranks", {})
         extraction = preset.get("ms1_extraction", "template")
         ms2_extraction = preset.get("ms2_extraction")
@@ -86,6 +92,10 @@ class DesktopApi:
             ms2_extraction=ms2_extraction, ion_mobility=ion_mobility, qc=qc, template=template,
             integrate_all=integrate_all, rt_filter=rt_filter,
         )
+        if fixed_oxt:
+            ranks = (ranks or {}) | {"ms2_top": configured["ms2_top"]}
+        elif is_label_free:
+            ranks = {"ms1_fixed": True, "ms1_top": 0, "ms2_top": configured["ms2_top"]}
         legacy = {"algorithm": preset["algorithm"]} if "algorithms" not in preset else {}
         return dict(format=preset["format"], template_id=template["id"], algorithms=choices, **legacy,
                     ion_ranks=ranks,
@@ -136,7 +146,7 @@ class DesktopApi:
             template = next((t for t in store.list() if t["id"] == template_id), None)
             if template is None:
                 raise ValueError("模板不存在")
-            if template.get("workflow") == "oxt":
+            if template.get("workflow") in ("oxt", "label_free"):
                 validated = self._validate_preset(values | {"template_id": template_id}, template=template)
                 values = {key: value for key, value in validated.items()
                           if key not in ("format", "template_id", "algorithm", "ms2_ppm")}
@@ -178,7 +188,7 @@ class DesktopApi:
     def history(self):
         entries = self._backend.history()
         for entry in entries:
-            if entry.get("workflow") == "oxt":
+            if entry.get("workflow") in ("oxt", "label_free"):
                 entry["projects"] = [p for p in entry["projects"]
                                      if Path(p["path"]).as_posix() in OXT_PROJECTS.values()]
         return entries
@@ -204,7 +214,7 @@ class DesktopApi:
         with (folder / name).open(encoding="utf-8-sig", newline="") as stream:
             reader = csv.DictReader(stream)
             columns, rows = skyline_report(reader) if legacy else (reader.fieldnames, reader)
-            selected_only = table == "fragments" and run.get("workflow") == "oxt" and "quantitative" in columns
+            selected_only = table == "fragments" and run.get("workflow") in ("oxt", "label_free") and "quantitative" in columns
             if selected_only:
                 rows = [row for row in rows if row["quantitative"] == "是"]
             if legacy or selected_only:
@@ -235,7 +245,7 @@ class DesktopApi:
                 path = selected_projects.group_view(view_root, self._backend.skyline(), selection)
             if path.resolve() == source.resolve():
                 raise ValueError("请选择从「查看入选离子」打开或另存的工程")
-            result = integration_updates.refresh(folder, route, path, group)
+            result = integration_updates.refresh(folder, route, path, group, executable=self._backend.skyline())
             selected_projects.bind_view(view_root, route, group, path)
             return result
 
@@ -248,9 +258,86 @@ class DesktopApi:
             raise ValueError("此任务暂无更新后的积分结果")
         return folder
 
-    def _ratio_plot_path(self, run_id, updated, revision=None):
-        return (self._updated_folder(run_id, revision) / RATIO_PLOT
-                if updated else self._backend.ensure_ratio_plot(run_id))
+    def run_targets(self, run_id):
+        folder = self._backend.run_folder(run_id)
+        run = read_json(folder / "run.json")
+        if run.get("workflow") != "label_free":
+            return []
+        targets_file = folder / "targets.json"
+        if targets_file.is_file():
+            items = read_json(targets_file)
+            return [
+                dict(
+                    target_id=t["target_id"],
+                    protein_name=t.get("protein_name", ""),
+                    sequence=t.get("sequence", ""),
+                    charge=t.get("charge", ""),
+                    mod_note=t.get("mod_note", ""),
+                )
+                for t in items if t.get("target_id")
+            ]
+        quant_file = folder / "quantification.csv"
+        if not quant_file.is_file():
+            return []
+        seen = {}
+        with quant_file.open(encoding="utf-8-sig", newline="") as stream:
+            for row in csv.DictReader(stream):
+                tid = row.get("target_id")
+                if tid and tid not in seen:
+                    seen[tid] = dict(
+                        target_id=tid,
+                        protein_name=row.get("protein_name", ""),
+                        sequence=row.get("sequence", ""),
+                        charge=row.get("charge", ""),
+                        mod_note=row.get("mod_note", ""),
+                    )
+        return list(seen.values())
+
+    def _ratio_plot_path(self, run_id, updated, revision=None, target_id=None):
+        if updated:
+            folder = self._backend.run_folder(run_id)
+            run = read_json(folder / "run.json")
+            rev_dir = self._updated_folder(run_id, revision)
+            if target_id and run.get("workflow") == "label_free":
+                tag = self._backend._safe_target_tag(target_id)
+                cache_dir = rev_dir / "plot-cache"
+                target = cache_dir / f"area-{tag}.png"
+                if not target.is_file():
+                    with self._backend.results_lock:
+                        if not target.is_file():
+                            cache_dir.mkdir(exist_ok=True)
+                            with (rev_dir / "quantification.csv").open(encoding="utf-8-sig", newline="") as stream:
+                                render_area_plot(target, csv.DictReader(stream), plot_algorithms(run),
+                                                 updated=True, target_id=target_id)
+                return target
+            filename = AREA_PLOT if run.get("workflow") == "label_free" else RATIO_PLOT
+            return rev_dir / filename
+        return self._backend.ensure_ratio_plot(run_id, target_id=target_id)
+
+    def _peak_grid_path(self, run_id, level, updated, revision=None, target_id=None):
+        if level not in PEAK_GRIDS:
+            raise ValueError(f"无法识别峰形图级别：{level}")
+        if updated:
+            folder = self._backend.run_folder(run_id)
+            rev_dir = self._updated_folder(run_id, revision)
+            run = read_json(folder / "run.json")
+            if target_id and run.get("workflow") == "label_free":
+                tag = self._backend._safe_target_tag(target_id)
+                cache_dir = rev_dir / "plot-cache"
+                target = cache_dir / f"peak-{level}-{tag}.png"
+            else:
+                target = rev_dir / PEAK_GRIDS[level]
+                target_id = None
+            if not target.is_file():
+                with self._backend.results_lock:
+                    if not target.is_file():
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        with (rev_dir / "quantification.csv").open(encoding="utf-8-sig", newline="") as stream:
+                            rows = list(csv.DictReader(stream))
+                        render_peak_grid_for_run(run, folder, level, target, quant_rows=rows,
+                                                 updated=True, target_id=target_id)
+            return target
+        return self._backend.ensure_peak_grid(run_id, level, target_id=target_id)
 
     def _create_review_window(self):
         html = (ROOT / "frontend/dist/index.html").read_text(encoding="utf-8")
@@ -268,7 +355,15 @@ class DesktopApi:
             x = max(area.Left, min(main.x + main.width + 8, area.Right - width * scale - 12))
             y = max(area.Top, min(main.y + 20, area.Bottom - height * scale - 12))
             position = {"x": round(x / scale), "y": round(y / scale)}
-        window = webview.create_window("比值复核", html=html, js_api=self, width=width, height=height,
+        title = "比值复核"
+        if self._review_context:
+            try:
+                run = read_json(self._backend.run_folder(self._review_context[0]) / "run.json")
+                if run.get("workflow") == "label_free":
+                    title = "面积复核"
+            except (OSError, ValueError):
+                pass
+        window = webview.create_window(title, html=html, js_api=self, width=width, height=height,
                                        min_size=(535, 350), on_top=True, text_select=True,
                                        background_color="#e9edf1", **position)
         window.events.closed += self._clear_review_window
@@ -311,11 +406,11 @@ class DesktopApi:
         with self._backend.results_lock:
             return ratio_review.read_review(self._backend.run_folder(run_id), revision)
 
-    def ratio_integration_preview(self, run_id, revision, replicate, route, ion, charge):
+    def ratio_integration_preview(self, run_id, revision, replicate, route, ion, charge, target_id=None):
         with self._backend.results_lock:
             folder = self._backend.run_folder(run_id)
             return read_preview(folder, revision, replicate, route, ion, charge,
-                                self._backend.skyline(), self._backend.data)
+                                self._backend.skyline(), self._backend.data, target_id=target_id)
 
     def set_review_on_top(self, on_top):
         window = self._review_window
@@ -354,18 +449,23 @@ class DesktopApi:
             entry = next((item for item in self.history() if item["id"] == run_id), None)
             if not entry or project not in [p["path"] for p in entry["projects"]]:
                 raise ValueError("工程不存在")
-            if entry.get("workflow") == "oxt":
-                raise ValueError("请通过「查看入选离子」打开 OXT 工程")
+            if entry.get("workflow") in ("oxt", "label_free"):
+                raise ValueError("请通过「查看入选离子」打开双路定量工程")
+            target = folder / project
+            ensure_tiled_view(target)
             try:
-                os.startfile(str(folder / project), "open")
+                os.startfile(str(target), "open")
             except OSError as error:
-                raise ValueError(f"Windows 无法打开 .sky，请检查 Skyline 文件关联：{folder / project}") from error
+                raise ValueError(f"Windows 无法打开 .sky，请检查 Skyline 文件关联：{target}") from error
         return True
 
-    def export_ratio_plot(self, run_id, updated=False):
-        source = self._ratio_plot_path(run_id, updated)
+    def export_ratio_plot(self, run_id, updated=False, target_id=None):
+        source = self._ratio_plot_path(run_id, updated, target_id=target_id)
+        run = read_json(self._backend.run_folder(run_id) / "run.json")
+        tag = "areas" if run.get("workflow") == "label_free" else "LH"
+        target_part = f"-{self._backend._safe_target_tag(target_id)}" if target_id and run.get("workflow") == "label_free" else ""
         appendix = "-updated" if updated else ""
-        choice = self._window.create_file_dialog(webview.FileDialog.SAVE, save_filename=f"PRM-{run_id}-LH{appendix}.png",
+        choice = self._window.create_file_dialog(webview.FileDialog.SAVE, save_filename=f"PRM-{run_id}-{tag}{target_part}{appendix}.png",
                                                 file_types=("PNG (*.png)",))
         if not choice:
             return ""
@@ -377,9 +477,33 @@ class DesktopApi:
                 shutil.copyfileobj(original, target)
         return str(dest)
 
-    def ratio_plot(self, run_id, updated=False, revision=None):
-        plot = self._ratio_plot_path(run_id, updated, revision)
+    def ratio_plot(self, run_id, updated=False, revision=None, target_id=None):
+        plot = self._ratio_plot_path(run_id, updated, revision, target_id=target_id)
         return "data:image/png;base64," + b64encode(plot.read_bytes()).decode("ascii")
+
+    def peak_grid(self, run_id, level="ms1", updated=False, revision=None, target_id=None):
+        plot = self._peak_grid_path(run_id, level, updated, revision, target_id=target_id)
+        return "data:image/png;base64," + b64encode(plot.read_bytes()).decode("ascii")
+
+    def export_peak_grid(self, run_id, level="ms1", updated=False, target_id=None):
+        source = self._peak_grid_path(run_id, level, updated, target_id=target_id)
+        run = read_json(self._backend.run_folder(run_id) / "run.json")
+        target_part = f"-{self._backend._safe_target_tag(target_id)}" if target_id and run.get("workflow") == "label_free" else ""
+        appendix = "-updated" if updated else ""
+        choice = self._window.create_file_dialog(
+            webview.FileDialog.SAVE,
+            save_filename=f"PRM-{run_id}-{level}-peaks{target_part}{appendix}.png",
+            file_types=("PNG (*.png)",),
+        )
+        if not choice:
+            return ""
+        dest = Path(choice if isinstance(choice, str) else choice[0])
+        if dest.suffix.casefold() != ".png":
+            dest = dest.with_suffix(".png")
+        if dest.resolve() != source:
+            with source.open("rb") as original, dest.open("xb") as target:
+                shutil.copyfileobj(original, target)
+        return str(dest)
 
     def export(self, run_id):
         folder = self._backend.run_folder(run_id)
@@ -397,7 +521,7 @@ class DesktopApi:
         legacy = "deepmrm" in run
         plot = None
         revision = None
-        if run.get("workflow") == "oxt":
+        if run.get("workflow") in ("oxt", "label_free"):
             revision, _ = integration_updates.latest(folder)
             try:
                 plot = self._backend.ensure_ratio_plot(run_id)
@@ -405,6 +529,26 @@ class DesktopApi:
                 if not run.get("ratio_plot_error"):
                     raise
         with zipfile.ZipFile(dest, "x", compression=zipfile.ZIP_DEFLATED) as archive:
+            written = set()
+
+            def add_file(path, arcname):
+                arc = Path(arcname).as_posix()
+                if arc in written or not path.is_file():
+                    return
+                written.add(arc)
+                ctype = zipfile.ZIP_STORED if path.suffix.casefold() == ".skyd" else zipfile.ZIP_DEFLATED
+                archive.write(path, arc, compress_type=ctype)
+
+            def add_skyline_bundle(sky_path, arc_dir=""):
+                for candidate in (
+                    sky_path,
+                    sky_path.with_suffix(".skyd"),
+                    sky_path.with_name(sky_path.name + ".view"),
+                ):
+                    if candidate.is_file():
+                        arc = f"{arc_dir}/{candidate.name}" if arc_dir else candidate.name
+                        add_file(candidate, arc)
+
             for path in files:
                 if legacy:
                     with path.open(encoding="utf-8-sig", newline="") as stream:
@@ -414,22 +558,53 @@ class DesktopApi:
                     writer.writeheader()
                     writer.writerows(rows)
                     archive.writestr(path.name, report.getvalue().encode("utf-8-sig"))
+                    written.add(path.name)
                 else:
-                    archive.write(path, path.name)
-            for name in ("run.json", "template.json", "sample-targets.json", PRM_SCHEDULE_CSV):
-                if (folder / name).is_file():
-                    archive.write(folder / name, name)
+                    add_file(path, path.name)
+            for name in ("run.json", "template.json", "targets.json", "sample-targets.json", PRM_SCHEDULE_CSV):
+                add_file(folder / name, name)
             for level in ("ms1", "ms2"):
                 for name in ("integration-preset.json", "integration-boundaries.tsv", "integration-review.json",
-                             "integration-boundaries-light.tsv", "integration-boundaries-heavy.tsv"):
+                             "integration-boundaries-light.tsv", "integration-boundaries-heavy.tsv",
+                             "selected-fragments.json"):
                     trace = folder / level / name
-                    if trace.is_file():
-                        archive.write(trace, trace.relative_to(folder))
+                    add_file(trace, trace.relative_to(folder))
+            workflow = run.get("workflow")
+            if workflow in ("oxt", "label_free"):
+                project_relpaths = list(OXT_PROJECTS.values())
+            else:
+                project_relpaths = [p["path"] for p in run.get("projects", []) if p.get("path")]
+            for rel in project_relpaths:
+                sky_path = folder / rel
+                arc_dir = Path(rel).parent.as_posix()
+                add_skyline_bundle(sky_path, "" if arc_dir == "." else arc_dir)
             if plot is not None:
-                archive.write(plot, plot.name)
+                add_file(plot, plot.name)
+            if workflow in ("oxt", "label_free"):
+                for lvl, grid_name in PEAK_GRIDS.items():
+                    grid_file = folder / grid_name
+                    if not grid_file.is_file() and (folder / lvl / "chromatograms.tsv").is_file():
+                        try:
+                            grid_file = self._backend.ensure_peak_grid(run_id, lvl)
+                        except (OSError, RuntimeError, ValueError):
+                            grid_file = None
+                    if grid_file is not None:
+                        add_file(grid_file, grid_file.name)
             if revision is not None:
-                for name in (*integration_updates.REPORTS, "revision.json"):
-                    archive.write(revision / name, f"updated/{name}")
+                for name in (*report_files(workflow), *PEAK_GRIDS.values(), "revision.json"):
+                    add_file(revision / name, f"updated/{name}")
+                rev_meta_file = revision / "revision.json"
+                if rev_meta_file.is_file():
+                    rev_meta = read_json(rev_meta_file)
+                    sources = dict(rev_meta.get("sources") or {})
+                    if not sources and rev_meta.get("source"):
+                        route_key = "ms1" if rev_meta.get("level") == "MS1" else "ms2_auto"
+                        sources[route_key] = rev_meta["source"]
+                    for route_key, src in sources.items():
+                        if not src:
+                            continue
+                        lvl = "ms1" if route_key == "ms1" else "ms2"
+                        add_skyline_bundle(Path(src), f"updated/{lvl}")
             review = folder / "review.json"
             if review.is_file():
                 records = [record for record in read_json(review) if record["route"] in OXT_PROJECTS]
@@ -461,8 +636,10 @@ def main():
     if args.test_port:
         webview.settings["REMOTE_DEBUGGING_PORT"] = args.test_port
     webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True
+    app_version = read_json(ROOT / "frontend/package.json").get("version", "")
+    title = f"PRM-PASS v{app_version}" if app_version else "PRM-PASS"
     api._window = webview.create_window(
-        "prm-PASEF 定量工作台", html=html,
+        title, html=html,
         js_api=api,
         width=1440, height=900, min_size=(1000, 680), text_select=True,
         background_color="#e9edf1",
@@ -476,6 +653,18 @@ def main():
             backend.cancel()
             backend.worker.join(timeout=8)
         return True
+
+    icon_path = ROOT / "assets/prm-pass.ico"
+    if icon_path.is_file():
+        def apply_icon():
+            try:
+                from System.Drawing import Icon
+                from System import Action
+                ico = Icon(str(icon_path))
+                api._window.native.Invoke(Action(lambda: setattr(api._window.native, "Icon", ico)))
+            except Exception:
+                pass
+        api._window.events.shown += apply_icon
 
     api._window.events.closing += closing
     api._window.events.closed += api._close_review_window
@@ -492,5 +681,5 @@ if __name__ == "__main__":
         import ctypes
         failure = ROOT / "startup-error.txt"
         failure.write_text(traceback.format_exc(), encoding="utf-8")
-        ctypes.windll.user32.MessageBoxW(None, f"{error}\n\n{failure}", "工作台启动失败", 0x10)
+        ctypes.windll.user32.MessageBoxW(None, f"{error}\n\n{failure}", "PRM-PASS 启动失败", 0x10)
         raise
