@@ -1,0 +1,442 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light" data-preset="codex" data-font-smoothing="true">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PASS Studio</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="theme.js" defer></script>
+  <script src="studio.js" defer></script>
+</head>
+<body>
+  <div class="app" id="app">
+    <div class="workbench-shell" id="workbench-shell">
+      <!-- Cage Resizable Left Sidebar -->
+      <div class="workspace-sidebar-stack">
+        <aside class="workspace-sidebar" aria-label="工具箱导航">
+          <div class="sidebar-top">
+            <button type="button" class="sidebar-brand" id="brand-home" title="回到全部工具">
+              <img class="brand-logo" src="logo.png" alt="PASS Studio">
+              <span>PASS Studio</span>
+            </button>
+            <button type="button" class="icon-button" id="sidebar-collapse" title="折叠侧边栏 (Ctrl+B)" aria-label="折叠侧边栏">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="11" rx="2"/><line x1="6" y1="2.5" x2="6" y2="13.5"/></svg>
+            </button>
+          </div>
+
+          <div class="sidebar-scroll">
+            <nav class="sidebar-navigation" aria-label="工具分类">
+              <div class="sidebar-section-label">工具箱</div>
+              <button type="button" class="sidebar-link selected" data-filter="all">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="2" y="2" width="5" height="5" rx="1.2"/><rect x="9" y="2" width="5" height="5" rx="1.2"/><rect x="2" y="9" width="5" height="5" rx="1.2"/><rect x="9" y="9" width="5" height="5" rx="1.2"/></svg>
+                <span>全部工具</span>
+                <span class="sidebar-badge" id="badge-all">0</span>
+              </button>
+              <button type="button" class="sidebar-link" data-filter="pass">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2l5.2 3v6L8 14l-5.2-3V5L8 2z"/><path d="M8 8l5.2-3M8 8v6M8 8L2.8 5"/></svg>
+                <span>PASS 自研套件</span>
+                <span class="sidebar-badge" id="badge-pass">0</span>
+              </button>
+              <button type="button" class="sidebar-link" data-filter="external">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="9" rx="1.5"/><path d="M5.5 14h5M8 11.5V14"/></svg>
+                <span>外部组学软件</span>
+                <span class="sidebar-badge" id="badge-external">0</span>
+              </button>
+              <button type="button" class="sidebar-link" data-filter="running">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.8"/><polygon points="6.7,5.5 11,8 6.7,10.5" fill="currentColor" stroke="none"/></svg>
+                <span>运行中窗口</span>
+                <span class="sidebar-badge" id="badge-running">0</span>
+              </button>
+
+              <div class="sidebar-nav-divider"></div>
+              <div class="sidebar-section-label">维护与配置</div>
+              <button type="button" class="sidebar-link" id="nav-updates" data-view="updates">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6"/><polyline points="13.5 2.5 13.5 5.8 10.2 5.8"/></svg>
+                <span>更新与版本中心</span>
+                <span class="sidebar-badge" id="badge-updates">GitHub</span>
+              </button>
+              <button type="button" class="sidebar-link" id="nav-engines">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="4" rx="1.2"/><rect x="2" y="9.5" width="12" height="4" rx="1.2"/><circle cx="4.5" cy="4.5" r=".7" fill="currentColor"/><circle cx="4.5" cy="11.5" r=".7" fill="currentColor"/></svg>
+                <span>共享引擎与库</span>
+                <span class="sidebar-badge" id="badge-engines">…</span>
+              </button>
+              <button type="button" class="sidebar-link" id="nav-appearance">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5v11"/><path d="M8 5l4.2 3-4.2 3"/></svg>
+                <span>外观与主题</span>
+              </button>
+            </nav>
+          </div>
+
+          <div class="sidebar-bottom">
+            <button type="button" class="sidebar-status" id="sidebar-engine-status" title="查看共享组学引擎与 FASTA 库">
+              <span class="status-dot" id="sidebar-engine-dot"></span>
+              <span id="sidebar-engine-text">正在检测共享引擎…</span>
+            </button>
+            <div class="sidebar-footer-actions">
+              <button type="button" class="sidebar-link" id="open-settings-btn" title="打开设置 (Ctrl+,)">
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="2.3"/><path d="M13.2 8a5.2 5.2 0 0 0-.08-.9l1.38-1.08-1.3-2.25-1.64.66a5.2 5.2 0 0 0-1.56-.9L9.75 1.8h-2.6l-.25 1.73a5.2 5.2 0 0 0-1.56.9L3.7 3.77 2.4 6.02l1.38 1.08a5.2 5.2 0 0 0 0 1.8L2.4 9.98l1.3 2.25 1.64-.66a5.2 5.2 0 0 0 1.56.9l.25 1.73h2.6l.25-1.73a5.2 5.2 0 0 0 1.56-.9l1.64.66 1.3-2.25-1.38-1.08c.05-.3.08-.6.08-.9z"/></svg>
+                <span>设置</span>
+              </button>
+              <button type="button" class="icon-button" id="quick-theme-toggle" title="切换浅色 / 深色模式" aria-label="切换浅色深色模式">
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.2 10.2A5.5 5.5 0 0 1 5.8 2.8a5.6 5.6 0 1 0 7.4 7.4z"/></svg>
+              </button>
+            </div>
+          </div>
+        </aside>
+        <div class="sidebar-resize-handle" id="sidebar-resize" role="separator" aria-orientation="vertical" aria-label="调整侧边栏宽度" tabindex="0"></div>
+      </div>
+
+      <!-- Main Stage -->
+      <main class="workbench-main">
+        <header class="content-heading">
+          <button type="button" class="icon-button sidebar-expand" id="sidebar-expand" title="展开侧边栏 (Ctrl+B)" aria-label="展开侧边栏">
+            <img class="brand-logo sidebar-expand-logo" src="logo.png" alt="PASS Studio">
+            <svg class="sidebar-expand-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="11" rx="2"/><line x1="6" y1="2.5" x2="6" y2="13.5"/></svg>
+          </button>
+
+          <div class="content-breadcrumb">
+            <span class="breadcrumb-root">PASS Studio</span>
+            <span class="breadcrumb-sep">/</span>
+            <span class="current-title" id="header-title">组学工具箱</span>
+            <span class="terminal-detail" id="header-detail">正在载入…</span>
+          </div>
+
+          <div class="heading-actions">
+            <button type="button" id="header-add-tool">+ 添加工具</button>
+            <button type="button" id="header-check-updates">检查更新</button>
+          </div>
+          <div class="progress-line" id="global-progress" hidden></div>
+        </header>
+
+        <div class="notification" id="notification" hidden role="alert">
+          <span id="notification-text"></span>
+          <button type="button" id="notification-close" aria-label="关闭通知">×</button>
+        </div>
+
+        <div class="view-stage">
+          <!-- VIEW 1: ICON-GRID TOOLBOX -->
+          <section class="scroll-view hero-bg" id="view-toolbox">
+            <div class="toolbox-header">
+              <div class="toolbox-header-copy">
+                <h1 id="toolbox-heading">组学工具箱</h1>
+                <p id="toolbox-subtitle">点击工具图标直接打开独立桌面窗口 · 右键或点右上角 ⚙ 可管理版本与本地路径</p>
+              </div>
+              <div class="search-box">
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="7" cy="7" r="4.8"/><line x1="10.7" y1="10.7" x2="14" y2="14"/></svg>
+                <input id="tool-search" type="text" placeholder="搜索工具名称、分类或用途…" autocomplete="off" spellcheck="false">
+                <span class="search-kbd" id="search-kbd">/</span>
+                <button type="button" class="search-clear-btn" id="search-clear" hidden aria-label="清除搜索">×</button>
+              </div>
+            </div>
+
+            <div id="toolbox-sections"></div>
+
+            <div class="section-bar" style="margin-top: 18px">
+              <h2>共享引擎与基础库 <span class="section-count" id="toolbox-engine-count">0/5</span></h2>
+              <span>启动工具时自动注入环境变量 · 点击任意卡片配置路径</span>
+            </div>
+            <div class="engine-grid" id="toolbox-engines"></div>
+          </section>
+
+          <!-- VIEW 2: UPDATES & VERSION CENTER -->
+          <section class="scroll-view" id="view-updates" hidden>
+            <div class="toolbox-header">
+              <div class="toolbox-header-copy">
+                <h1>更新与版本中心</h1>
+                <p>统一检查 4 个 PASS GitHub 仓库的 Release 更新（支持私有库认证、SHA-256 校验与一键版本回滚）</p>
+              </div>
+              <div class="heading-actions">
+                <button type="button" id="updates-auth-btn">GitHub 认证</button>
+                <button type="button" class="primary" id="updates-check-all">立即检查全部更新</button>
+              </div>
+            </div>
+            <div id="updates-list"></div>
+          </section>
+        </div>
+      </main>
+    </div>
+
+    <!-- 32px Cage Status Bar -->
+    <footer class="status-bar">
+      <button type="button" id="sb-running" title="查看正在运行的工具窗口">
+        <span class="status-dot" id="sb-running-dot"></span>
+        <span id="sb-running-text">0 个窗口运行中</span>
+      </button>
+      <span class="status-divider"></span>
+      <button type="button" id="sb-engines" title="查看共享引擎与 FASTA 库">
+        <span class="status-dot" id="sb-engine-dot"></span>
+        <span id="sb-engine-text">引擎检测中</span>
+      </button>
+      <span class="status-divider"></span>
+      <button type="button" id="sb-auth" title="查看 GitHub 认证状态">
+        <span class="status-dot" id="sb-auth-dot"></span>
+        <span id="sb-auth-text">GitHub</span>
+      </button>
+      <div class="status-spacer">
+        <span class="status-feedback" id="sb-feedback">就绪 · 点击图标启动独立窗口</span>
+        <span class="status-divider"></span>
+        <span id="sb-version">v0.2.0</span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- TOOL MANAGEMENT MODAL (opened via gear icon or right-click) -->
+  <div class="modal-scrim" id="tool-modal-scrim" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="tm-title">
+      <div class="modal-head">
+        <div class="modal-head-left">
+          <div class="tool-icon-frame tool-icon-sm" id="tm-icon"></div>
+          <div>
+            <h2 id="tm-title">工具管理</h2>
+            <div class="modal-head-sub" id="tm-sub">配置启动方式、版本切换与路径</div>
+          </div>
+        </div>
+        <button type="button" class="icon-button" id="tm-close" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body" id="tm-body"></div>
+      <div class="modal-footer" id="tm-footer"></div>
+    </div>
+  </div>
+
+  <!-- ADD CUSTOM TOOL MODAL -->
+  <div class="modal-scrim" id="add-tool-scrim" hidden>
+    <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="add-tool-title">
+      <div class="modal-head">
+        <div>
+          <h2 id="add-tool-title">添加自定义工具</h2>
+          <div class="modal-head-sub">把本机任意组学软件、脚本或快捷方式收入工具箱</div>
+        </div>
+        <button type="button" class="icon-button" id="add-tool-close" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body">
+        <label class="form-row">
+          <span>工具名称</span>
+          <input id="add-name" type="text" placeholder="例如：DIA-NN 1.9 / Cytoscape / Perseus">
+        </label>
+        <label class="form-row">
+          <span>分类标签</span>
+          <input id="add-category" type="text" placeholder="例如：搜库引擎 / 通路分析 / 自定义" value="自定义">
+        </label>
+        <label class="form-row">
+          <span>一句话用途</span>
+          <input id="add-tagline" type="text" placeholder="简短说明该软件用途（可选）">
+        </label>
+        <div class="path-field">
+          <label>
+            <span>启动程序</span>
+            <input id="add-exe" type="text" placeholder="选择 .exe / .lnk / .bat / .cmd 文件">
+          </label>
+          <button type="button" id="add-exe-browse">浏览…</button>
+        </div>
+        <div class="start-error" id="add-error" hidden></div>
+      </div>
+      <div class="modal-footer">
+        <div class="modal-footer-right">
+          <button type="button" id="add-cancel">取消</button>
+          <button type="button" class="primary" id="add-submit">添加到工具箱</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- FULL-SCREEN CAGE SETTINGS OVERLAY -->
+  <div class="settings-page" id="settings" hidden role="dialog" aria-modal="true" aria-label="PASS Studio 设置">
+    <aside class="settings-sidebar">
+      <button type="button" class="back-to-workspace" id="settings-back">
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="10 3.5 5.5 8 10 12.5"/></svg>
+        <span>返回工具箱</span>
+      </button>
+      <h2>设置</h2>
+      <nav aria-label="设置分类">
+        <button type="button" class="selected" data-stab="engines">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="4" rx="1.2"/><rect x="2" y="9.5" width="12" height="4" rx="1.2"/></svg>
+          <span>共享引擎与库</span>
+        </button>
+        <button type="button" data-stab="github">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M5.5 11.5c1 .5 4 .5 5 0"/><circle cx="6" cy="7" r=".7" fill="currentColor"/><circle cx="10" cy="7" r=".7" fill="currentColor"/></svg>
+          <span>GitHub 更新认证</span>
+        </button>
+        <div class="settings-nav-divider"></div>
+        <button type="button" data-stab="appearance">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5v11"/></svg>
+          <span>外观与主题</span>
+        </button>
+        <button type="button" data-stab="shortcuts">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="1.8" y="4" width="12.4" height="8" rx="1.6"/><line x1="4.5" y1="7" x2="5.5" y2="7"/><line x1="7.5" y1="7" x2="8.5" y2="7"/><line x1="10.5" y1="7" x2="11.5" y2="7"/><line x1="5" y1="9.6" x2="11" y2="9.6"/></svg>
+          <span>快捷键</span>
+        </button>
+        <button type="button" data-stab="about">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><line x1="8" y1="7.2" x2="8" y2="11"/><circle cx="8" cy="5" r=".6" fill="currentColor"/></svg>
+          <span>关于 PASS Studio</span>
+        </button>
+      </nav>
+    </aside>
+
+    <div class="settings-main">
+      <div class="settings-content">
+        <!-- Tab 1: Shared Engines -->
+        <section class="settings-section" data-spanel="engines">
+          <div class="section-title">
+            <h3>共享组学引擎与基础库</h3>
+            <p>配置一次即可共享给所有从工具箱启动的独立窗口（启动时自动注入 <code>PASS_FRAGPIPE_DIR</code>、<code>PASS_MAXQUANT_DIR</code>、<code>PASS_SKYLINE_EXE</code>、<code>PASS_FASTA_DIR</code>、<code>PASS_R_EXE</code>）。</p>
+          </div>
+          <div class="safety-summary" id="engines-summary">
+            <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2.5L16.5 5v4.8c0 4-2.7 6.7-6.5 7.7-3.8-1-6.5-3.7-6.5-7.7V5L10 2.5z"/><polyline points="7.2 10.1 9.2 12.1 13.1 8.1"/></svg>
+            <div>
+              <strong id="engines-summary-title">正在检测共享引擎…</strong>
+              <p id="engines-summary-text"></p>
+            </div>
+          </div>
+          <div class="settings-card">
+            <div class="settings-card-body" id="engines-form"></div>
+          </div>
+        </section>
+
+        <!-- Tab 2: GitHub Auth -->
+        <section class="settings-section" data-spanel="github" hidden>
+          <div class="section-title">
+            <h3>GitHub 更新认证</h3>
+            <p>私有仓库（如 PrmWorkbench、ProMS-PASS、ParquetConverter）的 Release 检查与下载需要认证。优先自动复用本机 <code>gh auth</code> 登录态，也支持手动保存 Windows DPAPI 加密 PAT。</p>
+          </div>
+          <div class="safety-summary" id="gh-summary">
+            <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="7.5"/><polyline points="7 10.2 9.1 12.3 13.3 8.1"/></svg>
+            <div>
+              <strong id="gh-summary-title">检测中…</strong>
+              <p id="gh-summary-text"></p>
+            </div>
+          </div>
+          <div class="settings-card">
+            <div class="settings-card-body">
+              <div class="path-field">
+                <label><span>GitHub PAT</span><input id="gh-pat-input" type="password" placeholder="留空则使用 gh CLI；填入 ghp_… 或 github_pat_… 可独立认证" autocomplete="off"></label>
+                <button type="button" class="primary" id="gh-pat-save">加密保存</button>
+              </div>
+              <div class="form-hint indented">Token 通过 Windows DPAPI（当前用户凭据）加密保存在本地目录，不会明文存储。</div>
+              <div style="display:flex;gap:8px;margin-left:118px">
+                <button type="button" id="gh-pat-clear">清除已保存 PAT</button>
+                <button type="button" id="gh-refresh">重新检测登录态</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab 3: Appearance -->
+        <section class="settings-section" data-spanel="appearance" hidden>
+          <div class="section-title">
+            <h3>外观与主题</h3>
+            <p>完整复刻 Cage 视觉体系：14 套 WCAG 对比度校验预设，浅色与深色可分别挑选，并同步适配 Windows 11 标题栏与子工具环境变量 <code>PASS_THEME</code>。</p>
+          </div>
+          <div class="settings-card">
+            <div class="settings-row">
+              <div class="settings-row-copy">
+                <strong>颜色模式</strong>
+                <small>跟随系统浅/深色切换，或固定使用浅色 / 深色界面。</small>
+              </div>
+              <div class="appearance-mode" id="mode-switch">
+                <button type="button" data-mode="system">跟随系统</button>
+                <button type="button" data-mode="light">浅色</button>
+                <button type="button" data-mode="dark">深色</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="theme-card-grid">
+            <div class="appearance-theme-card" id="card-light">
+              <div class="theme-miniature" id="mini-light"></div>
+              <div class="theme-card-body">
+                <div class="theme-card-heading">
+                  <strong>浅色主题</strong>
+                  <span class="theme-card-badge" id="badge-light-active" hidden>当前生效</span>
+                </div>
+                <select id="preset-light"></select>
+                <p class="theme-preset-desc" id="desc-light"></p>
+                <div class="theme-tweak-row">
+                  <label class="accent-picker-wrap"><span>强调色</span><input type="color" id="accent-light"></label>
+                  <label class="contrast-wrap"><span>对比度</span><input type="range" id="contrast-light" min="20" max="85"></label>
+                </div>
+              </div>
+            </div>
+
+            <div class="appearance-theme-card" id="card-dark">
+              <div class="theme-miniature" id="mini-dark"></div>
+              <div class="theme-card-body">
+                <div class="theme-card-heading">
+                  <strong>深色主题</strong>
+                  <span class="theme-card-badge" id="badge-dark-active" hidden>当前生效</span>
+                </div>
+                <select id="preset-dark"></select>
+                <p class="theme-preset-desc" id="desc-dark"></p>
+                <div class="theme-tweak-row">
+                  <label class="accent-picker-wrap"><span>强调色</span><input type="color" id="accent-dark"></label>
+                  <label class="contrast-wrap"><span>对比度</span><input type="range" id="contrast-dark" min="25" max="90"></label>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="settings-card">
+            <div class="settings-row">
+              <div class="settings-row-copy"><strong>界面字号</strong><small>调整工具箱与弹窗文字缩放（12px – 18px）。</small></div>
+              <div class="font-size-control">
+                <button type="button" id="ui-font-minus">−</button>
+                <span class="font-size-value" id="ui-font-val">14px</span>
+                <button type="button" id="ui-font-plus">+</button>
+              </div>
+            </div>
+            <div class="settings-row">
+              <div class="settings-row-copy"><strong>进程日志字号</strong><small>调整等宽日志与路径字号（11px – 16px）。</small></div>
+              <div class="font-size-control">
+                <button type="button" id="code-font-minus">−</button>
+                <span class="font-size-value" id="code-font-val">13px</span>
+                <button type="button" id="code-font-plus">+</button>
+              </div>
+            </div>
+            <div class="settings-row">
+              <div class="settings-row-copy"><strong>按钮显示手型光标</strong><small>关闭时更贴近原生桌面软件风格。</small></div>
+              <input type="checkbox" class="cage-switch" id="pointer-cursors">
+            </div>
+            <div class="settings-row">
+              <div class="settings-row-copy"><strong>减少动态效果</strong><small>关闭卡片浮起与面板过渡动画。</small></div>
+              <input type="checkbox" class="cage-switch" id="reduced-motion">
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab 4: Shortcuts -->
+        <section class="settings-section" data-spanel="shortcuts" hidden>
+          <div class="section-title">
+            <h3>键盘快捷键</h3>
+            <p>像启动器一样高频使用工具箱。</p>
+          </div>
+          <div class="settings-card shortcut-list">
+            <div><span>聚焦搜索框筛选工具</span><kbd>/</kbd></div>
+            <div><span>折叠 / 展开左侧边栏</span><kbd>Ctrl + B</kbd></div>
+            <div><span>打开或关闭设置</span><kbd>Ctrl + ,</kbd></div>
+            <div><span>关闭弹窗、设置或清空搜索</span><kbd>Esc</kbd></div>
+          </div>
+        </section>
+
+        <!-- Tab 5: About -->
+        <section class="settings-section" data-spanel="about" hidden>
+          <div class="section-title">
+            <h3>关于 PASS Studio</h3>
+            <p>蛋白质组学桌面工具箱 —— 集中收纳自研与常用组学桌面软件，点击图标即开独立窗口，统一管理版本更新与共享引擎。</p>
+          </div>
+          <div class="settings-card">
+            <div class="settings-row"><div class="settings-row-copy"><strong>当前版本</strong><small id="about-version">PASS Studio v0.2.0</small></div></div>
+            <div class="settings-row"><div class="settings-row-copy"><strong>配置与托管目录</strong><small id="about-home" class="mono-val"></small></div><button type="button" id="about-open-home">打开目录</button></div>
+            <div class="settings-row"><div class="settings-row-copy"><strong>数据安全原则</strong><small>PASS Studio 仅负责统一启动、版本管理与环境变量注入，不会移动或修改各工具原有数据目录与分析结果。</small></div></div>
+            <div class="settings-row"><div class="settings-row-copy"><strong>前端视觉致谢</strong><small>界面令牌、WCAG 14 主题引擎与原生标题栏同步体系参考自 Claude Cage（MIT License）。</small></div></div>
+          </div>
+        </section>
+      </div>
+
+      <div class="settings-footer" id="settings-footer">
+        <span class="save-note" id="settings-save-note">所有配置均即时生效并自动保存。</span>
+        <button type="button" id="engines-rescan">重新自动扫描本机引擎与软件</button>
+        <button type="button" class="primary" id="settings-done">完成</button>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

@@ -1,0 +1,604 @@
+from __future__ import annotations
+
+import argparse
+import base64
+import ctypes
+import json
+import os
+import re
+import sys
+import threading
+import time
+from pathlib import Path
+
+from core.catalog import (
+    BUILTIN_TOOLS,
+    SPEC_BY_ID,
+    detect_dev_installation,
+    scan_local_installation,
+    scan_managed_versions,
+)
+from core.engines import auto_detect_engines, inspect_all_engines
+from core.github_updater import (
+    fetch_module_releases,
+    get_auth_status,
+    install_module_release,
+    save_pat,
+    switch_local_version,
+    switch_managed_version,
+)
+from core.launcher import ToolboxLauncher
+
+
+APP_NAME = 'PASS Studio'
+VERSION = '0.2.0'
+ROOT = Path(__file__).resolve().parent
+FRONTEND = ROOT / 'frontend'
+ICONS_DIR = FRONTEND / 'icons'
+
+
+def default_studio_home() -> Path:
+    return Path(os.environ.get('LOCALAPPDATA', Path.home())) / APP_NAME
+
+
+def write_json(path: Path, content: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix('.tmp')
+    tmp.write_text(json.dumps(content, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    tmp.replace(path)
+
+
+def _hex_to_colorref(value: str | None) -> int | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip().lstrip('#')
+    if len(text) == 3:
+        text = ''.join(ch * 2 for ch in text)
+    if len(text) != 6:
+        return None
+    try:
+        r, g, b = int(text[0:2], 16), int(text[2:4], 16), int(text[4:6], 16)
+    except ValueError:
+        return None
+    return (b << 16) | (g << 8) | r
+
+
+def _apply_dwm_chrome(window, payload: dict) -> None:
+    if sys.platform != 'win32' or window is None:
+        return
+    try:
+        native = getattr(window, 'native', None)
+        handle = getattr(native, 'Handle', None) if native is not None else None
+        if handle is None:
+            return
+        hwnd = handle.ToInt64() if hasattr(handle, 'ToInt64') else int(handle)
+        if not hwnd:
+            return
+        dwmapi = ctypes.windll.dwmapi
+        dark = 1 if payload.get('variant') == 'dark' else 0
+        dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 20, ctypes.byref(ctypes.c_int(dark)), 4)
+        dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 33, ctypes.byref(ctypes.c_int(2)), 4)
+        caption = _hex_to_colorref(payload.get('background'))
+        if caption is not None:
+            dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 35, ctypes.byref(ctypes.c_uint32(caption)), 4)
+        text_c = _hex_to_colorref(payload.get('foreground'))
+        if text_c is not None:
+            dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 36, ctypes.byref(ctypes.c_uint32(text_c)), 4)
+        border = _hex_to_colorref(payload.get('border'))
+        if border is not None:
+            dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 34, ctypes.byref(ctypes.c_uint32(border)), 4)
+    except Exception:
+        pass
+
+
+def _initial_background(home: Path) -> str:
+    try:
+        data = json.loads((home / 'appearance.json').read_text(encoding='utf-8'))
+        if isinstance(data, dict):
+            mode = data.get('mode', 'light')
+            if mode == 'dark':
+                s = (data.get('darkTheme') or {}).get('surface')
+                return s if isinstance(s, str) and s.startswith('#') else '#181818'
+            if mode == 'light':
+                s = (data.get('lightTheme') or {}).get('surface')
+                return s if isinstance(s, str) and s.startswith('#') else '#ffffff'
+    except (OSError, ValueError, TypeError):
+        pass
+    return '#ffffff'
+
+
+def _clean_spec(spec: dict) -> dict:
+    return {k: v for k, v in spec.items() if not callable(v)}
+
+
+class StudioApi:
+    def __init__(self, home: Path):
+        self._home = home
+        self._modules_root = home / 'modules'
+        self._window = None
+        self._last_chrome: dict = {}
+        self._theme_variant = 'light'
+        self._studio_cfg = self._load_studio_config()
+        self._launcher = ToolboxLauncher(self._home, self._modules_root)
+        self._release_cache: dict[str, dict] = {}
+        self._install_tasks: dict[str, dict] = {}
+
+    def _load_studio_config(self) -> dict:
+        detected = auto_detect_engines()
+        default_tools: dict[str, dict] = {}
+        for spec in BUILTIN_TOOLS:
+            tid = spec['id']
+            if spec['kind'] == 'external':
+                exe = spec['detectExe']() if callable(spec.get('detectExe')) else ''
+                default_tools[tid] = {'exePath': exe}
+            else:
+                local_info = scan_local_installation(spec, spec.get('defaultLocalDir', ''))
+                managed_info = scan_managed_versions(self._modules_root, spec)
+                source = 'managed' if managed_info['versions'] else ('local' if local_info['found'] else 'managed')
+                default_tools[tid] = {
+                    'source': source,
+                    'localDir': spec.get('defaultLocalDir', ''),
+                    'devDir': spec.get('defaultDevDir', ''),
+                }
+        cfg = {'engines': detected, 'tools': default_tools, 'customTools': []}
+        try:
+            saved = json.loads((self._home / 'toolbox.json').read_text(encoding='utf-8'))
+            if isinstance(saved, dict):
+                if isinstance(saved.get('engines'), dict):
+                    for k, v in saved['engines'].items():
+                        if k in cfg['engines'] and isinstance(v, str) and v.strip():
+                            cfg['engines'][k] = v.strip()
+                if isinstance(saved.get('tools'), dict):
+                    for tid, tdata in saved['tools'].items():
+                        if tid in cfg['tools'] and isinstance(tdata, dict):
+                            cfg['tools'][tid].update({k: v for k, v in tdata.items() if isinstance(v, str)})
+                if isinstance(saved.get('customTools'), list):
+                    cfg['customTools'] = [c for c in saved['customTools'] if isinstance(c, dict) and c.get('id')]
+        except (OSError, ValueError):
+            pass
+        return cfg
+
+    def _save_studio_config(self) -> None:
+        write_json(self._home / 'toolbox.json', self._studio_cfg)
+
+    def _load_appearance(self) -> dict:
+        try:
+            loaded = json.loads((self._home / 'appearance.json').read_text(encoding='utf-8'))
+            if isinstance(loaded, dict):
+                return loaded
+        except (OSError, ValueError):
+            pass
+        return {}
+
+    def _all_specs(self) -> list[dict]:
+        custom = [
+            {
+                'id': c['id'],
+                'name': c.get('name', '自定义工具'),
+                'group': 'custom',
+                'category': c.get('category') or '自定义',
+                'tagline': c.get('tagline') or '用户添加的独立桌面工具',
+                'icon': 'svg:custom',
+                'repo': '',
+                'private': False,
+                'kind': 'custom',
+            }
+            for c in self._studio_cfg.get('customTools', [])
+        ]
+        return [*BUILTIN_TOOLS, *custom]
+
+    def _find_spec(self, tool_id: str) -> dict | None:
+        if tool_id in SPEC_BY_ID:
+            return SPEC_BY_ID[tool_id]
+        for c in self._studio_cfg.get('customTools', []):
+            if c.get('id') == tool_id:
+                return {
+                    'id': c['id'],
+                    'name': c.get('name', '自定义工具'),
+                    'group': 'custom',
+                    'category': c.get('category') or '自定义',
+                    'tagline': c.get('tagline') or '用户添加的独立桌面工具',
+                    'icon': 'svg:custom',
+                    'repo': '',
+                    'private': False,
+                    'kind': 'custom',
+                }
+        return None
+
+    def _tool_cfg(self, tool_id: str) -> dict:
+        if tool_id in self._studio_cfg['tools']:
+            return self._studio_cfg['tools'][tool_id]
+        for c in self._studio_cfg.get('customTools', []):
+            if c.get('id') == tool_id:
+                return {'exePath': c.get('exePath', '')}
+        return {}
+
+    def _build_tool_state(self, spec: dict, proc_map: dict) -> dict:
+        tid = spec['id']
+        tcfg = self._tool_cfg(tid)
+        base = _clean_spec(spec)
+        proc = proc_map.get(tid)
+
+        if spec['kind'] in ('external', 'custom'):
+            exe_str = (tcfg.get('exePath') or '').strip()
+            exists = bool(exe_str and Path(exe_str).expanduser().exists())
+            ver_label = '外部软件' if spec['kind'] == 'external' else '自定义'
+            return {
+                **base,
+                'config': dict(tcfg),
+                'source': 'external',
+                'ready': exists,
+                'activeVersion': ver_label if exists else '未定位程序',
+                'managed': {'current': '', 'versions': []},
+                'local': {'found': exists, 'current': ver_label, 'entry': exe_str, 'versions': [], 'supportsSwitch': False},
+                'dev': {'found': False, 'python': '', 'entry': '', 'detail': ''},
+                'process': proc,
+                'remote': None,
+                'installTask': None,
+            }
+
+        managed = scan_managed_versions(self._modules_root, spec)
+        local = scan_local_installation(spec, tcfg.get('localDir', ''))
+        dev = detect_dev_installation(spec, tcfg.get('devDir', ''))
+        source = tcfg.get('source', 'local')
+
+        active_version = ''
+        ready = False
+        if source == 'managed':
+            active_version = managed['current'] or '未安装'
+            ready = bool(managed['current'])
+        elif source == 'local':
+            active_version = local['current'] or '未检测到'
+            ready = local['found']
+        elif source == 'dev':
+            active_version = '源码开发态'
+            ready = dev['found']
+
+        return {
+            **base,
+            'config': dict(tcfg),
+            'source': source,
+            'ready': ready,
+            'activeVersion': active_version,
+            'managed': managed,
+            'local': local,
+            'dev': dev,
+            'process': proc,
+            'remote': self._release_cache.get(tid),
+            'installTask': self._install_tasks.get(tid),
+        }
+
+    # --- Toolbox APIs ---
+    def studio_initialize(self) -> dict:
+        proc_map = self._launcher.status_all()
+        return {
+            'version': VERSION,
+            'home': str(self._home),
+            'appearance': self._load_appearance(),
+            'engines': inspect_all_engines(self._studio_cfg['engines']),
+            'tools': [self._build_tool_state(s, proc_map) for s in self._all_specs()],
+            'auth': get_auth_status(self._home),
+        }
+
+    def studio_state(self) -> dict:
+        proc_map = self._launcher.status_all()
+        return {
+            'engines': inspect_all_engines(self._studio_cfg['engines']),
+            'tools': [self._build_tool_state(s, proc_map) for s in self._all_specs()],
+        }
+
+    def launch_tool(self, tool_id: str, force_new: bool = False) -> dict:
+        spec = self._find_spec(tool_id)
+        if not spec:
+            return {'error': f'未知工具：{tool_id}'}
+        try:
+            res = self._launcher.launch(
+                spec,
+                self._tool_cfg(tool_id),
+                self._studio_cfg['engines'],
+                self._theme_variant,
+                force_new=bool(force_new),
+            )
+        except Exception as exc:
+            return {'error': str(exc)}
+        return {'launched': res, **self.studio_state()}
+
+    def stop_tool(self, tool_id: str) -> dict:
+        try:
+            self._launcher.stop(tool_id)
+        except Exception as exc:
+            return {'error': str(exc)}
+        return self.studio_state()
+
+    def set_tool_config(self, tool_id: str, patch: dict) -> dict:
+        if not isinstance(patch, dict):
+            return {'error': '无效参数'}
+        if tool_id in self._studio_cfg['tools']:
+            tcfg = self._studio_cfg['tools'][tool_id]
+            for k in ('source', 'localDir', 'devDir', 'exePath'):
+                if k in patch and isinstance(patch[k], str):
+                    tcfg[k] = patch[k].strip()
+        else:
+            found = False
+            for c in self._studio_cfg.get('customTools', []):
+                if c.get('id') == tool_id:
+                    for k in ('name', 'category', 'tagline', 'exePath'):
+                        if k in patch and isinstance(patch[k], str):
+                            c[k] = patch[k].strip()
+                    found = True
+                    break
+            if not found:
+                return {'error': f'未知工具：{tool_id}'}
+        try:
+            self._save_studio_config()
+        except OSError as exc:
+            return {'error': str(exc)}
+        return self.studio_state()
+
+    def add_custom_tool(self, payload: dict) -> dict:
+        if not isinstance(payload, dict):
+            return {'error': '无效工具信息'}
+        name = (payload.get('name') or '').strip()
+        exe_path = (payload.get('exePath') or '').strip()
+        if not name or not exe_path:
+            return {'error': '请填写工具名称并选择启动程序路径。'}
+        if not Path(exe_path).expanduser().exists():
+            return {'error': f'找不到指定程序：{exe_path}'}
+        slug = re.sub(r'[^a-z0-9]+', '-', name.lower()).strip('-') or 'tool'
+        tid = f'custom-{slug}-{int(time.time()) % 100000}'
+        self._studio_cfg.setdefault('customTools', []).append({
+            'id': tid,
+            'name': name,
+            'category': (payload.get('category') or '自定义').strip(),
+            'tagline': (payload.get('tagline') or Path(exe_path).name).strip(),
+            'exePath': exe_path,
+        })
+        try:
+            self._save_studio_config()
+        except OSError as exc:
+            return {'error': str(exc)}
+        return self.studio_state()
+
+    def remove_custom_tool(self, tool_id: str) -> dict:
+        self._launcher.stop(tool_id)
+        before = len(self._studio_cfg.get('customTools', []))
+        self._studio_cfg['customTools'] = [c for c in self._studio_cfg.get('customTools', []) if c.get('id') != tool_id]
+        if len(self._studio_cfg['customTools']) == before:
+            return {'error': '仅可删除自定义添加的工具。'}
+        try:
+            self._save_studio_config()
+        except OSError as exc:
+            return {'error': str(exc)}
+        return self.studio_state()
+
+    # --- Engines & GitHub Updater ---
+    def save_engine(self, engine_id: str, path_value: str) -> dict:
+        if engine_id not in self._studio_cfg['engines']:
+            return {'error': f'未知引擎：{engine_id}'}
+        self._studio_cfg['engines'][engine_id] = (path_value or '').strip()
+        try:
+            self._save_studio_config()
+        except OSError as exc:
+            return {'error': str(exc)}
+        return {'engines': inspect_all_engines(self._studio_cfg['engines'])}
+
+    def rescan_engines(self) -> dict:
+        detected = auto_detect_engines()
+        for k, v in detected.items():
+            if v:
+                self._studio_cfg['engines'][k] = v
+        for spec in BUILTIN_TOOLS:
+            if spec['kind'] == 'external' and callable(spec.get('detectExe')):
+                found = spec['detectExe']()
+                if found:
+                    self._studio_cfg['tools'][spec['id']]['exePath'] = found
+        try:
+            self._save_studio_config()
+        except OSError as exc:
+            return {'error': str(exc)}
+        return self.studio_state()
+
+    def github_auth_status(self) -> dict:
+        return get_auth_status(self._home)
+
+    def save_github_pat(self, token: str) -> dict:
+        try:
+            save_pat(self._home, token)
+        except OSError as exc:
+            return {'error': str(exc)}
+        return get_auth_status(self._home)
+
+    def check_updates(self, tool_id: str = '') -> dict:
+        repo_tools = [s for s in BUILTIN_TOOLS if s.get('repo')]
+        targets = [SPEC_BY_ID[tool_id]] if (tool_id in SPEC_BY_ID and SPEC_BY_ID[tool_id].get('repo')) else repo_tools
+        for spec in targets:
+            self._release_cache[spec['id']] = fetch_module_releases(self._home, spec)
+        return self.studio_state()
+
+    def install_release(self, tool_id: str, tag: str) -> dict:
+        spec = SPEC_BY_ID.get(tool_id)
+        if not spec or not spec.get('repo'):
+            return {'error': f'该工具未绑定 GitHub 仓库：{tool_id}'}
+        cached = self._release_cache.get(tool_id) or fetch_module_releases(self._home, spec)
+        self._release_cache[tool_id] = cached
+        if not cached.get('ok'):
+            return {'error': cached.get('error') or '无法获取 GitHub Release 列表'}
+        rel = next((r for r in cached['releases'] if r['tag'] == tag), None)
+        if not rel or not rel.get('asset'):
+            return {'error': f'{tag} 未附带可下载的 Windows 安装包。'}
+
+        existing = self._install_tasks.get(tool_id)
+        if existing and existing.get('state') in ('downloading', 'verifying', 'installing'):
+            return {'error': f'{spec["name"]} 正在安装中，请稍候。'}
+
+        self._install_tasks[tool_id] = {'state': 'downloading', 'percent': 0, 'message': '正在启动下载…', 'tag': tag, 'error': ''}
+
+        def _worker():
+            def _progress(state, pct, msg):
+                self._install_tasks[tool_id] = {'state': state, 'percent': pct, 'message': msg, 'tag': tag, 'error': ''}
+            try:
+                res = install_module_release(self._home, self._modules_root, spec, rel, on_progress=_progress)
+                self._studio_cfg['tools'][tool_id]['source'] = 'managed'
+                self._save_studio_config()
+                self._install_tasks[tool_id] = {
+                    'state': 'done',
+                    'percent': 100,
+                    'message': f'已安装并切换至 {res["version"]}（SHA-256: {res["sha256"][:10]}…）',
+                    'tag': tag,
+                    'error': '',
+                }
+            except Exception as exc:
+                self._install_tasks[tool_id] = {'state': 'error', 'percent': 0, 'message': '', 'tag': tag, 'error': str(exc)}
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return self.studio_state()
+
+    def switch_tool_version(self, tool_id: str, scope: str, version: str) -> dict:
+        spec = SPEC_BY_ID.get(tool_id)
+        if not spec:
+            return {'error': f'未知工具：{tool_id}'}
+        try:
+            if scope == 'managed':
+                switch_managed_version(self._modules_root, tool_id, version)
+            elif scope == 'local':
+                local_dir = self._tool_cfg(tool_id).get('localDir') or spec.get('defaultLocalDir', '')
+                switch_local_version(local_dir, version)
+            else:
+                return {'error': f'不支持的切换域：{scope}'}
+        except Exception as exc:
+            return {'error': str(exc)}
+        return self.studio_state()
+
+    # --- Appearance & OS Helpers ---
+    def save_appearance(self, appearance: dict) -> dict:
+        if not isinstance(appearance, dict):
+            return {'error': '无效外观配置'}
+        try:
+            write_json(self._home / 'appearance.json', appearance)
+        except OSError as exc:
+            return {'error': str(exc)}
+        return {}
+
+    def apply_appearance(self, payload: dict) -> dict:
+        if isinstance(payload, dict):
+            self._last_chrome = dict(payload)
+            self._theme_variant = payload.get('variant', 'light')
+            _apply_dwm_chrome(self._window, payload)
+        return {}
+
+    def _on_shown(self):
+        if self._last_chrome:
+            _apply_dwm_chrome(self._window, self._last_chrome)
+
+    def browse_studio_path(self, kind: str, initial: str = '', file_types=None) -> dict:
+        import webview
+
+        cand = Path(initial).expanduser() if initial else None
+        directory = (cand if cand.is_dir() else cand.parent) if cand else None
+        opts = {}
+        if directory and directory.is_dir():
+            opts['directory'] = str(directory)
+        if kind == 'file':
+            if file_types:
+                opts['file_types'] = (*tuple(file_types), '所有文件 (*.*)')
+            else:
+                opts['file_types'] = ('可执行程序 (*.exe;*.lnk;*.bat;*.cmd)', '所有文件 (*.*)')
+            chosen = self._window.create_file_dialog(webview.FileDialog.OPEN, **opts) or ()
+        else:
+            chosen = self._window.create_file_dialog(webview.FileDialog.FOLDER, **opts) or ()
+        if isinstance(chosen, str):
+            chosen = (chosen,)
+        return {'value': chosen[0] if chosen else ''}
+
+    def open_folder(self, path_str: str) -> dict:
+        try:
+            p = Path(path_str).expanduser()
+            target = p.parent if p.is_file() else p
+            if not target.exists():
+                return {'error': f'路径不存在：{target}'}
+            os.startfile(target)
+        except OSError as exc:
+            return {'error': str(exc)}
+        return {}
+
+    def open_url(self, url: str) -> dict:
+        if not isinstance(url, str) or not url.startswith(('https://', 'http://')):
+            return {'error': '仅允许打开 HTTP/HTTPS 链接'}
+        try:
+            os.startfile(url)
+        except OSError as exc:
+            return {'error': str(exc)}
+        return {}
+
+
+def _logo_data_uri() -> str:
+    for cand in (FRONTEND / 'logo.png', ROOT / 'assets' / 'pass-studio.png'):
+        if cand.is_file():
+            return 'data:image/png;base64,' + base64.b64encode(cand.read_bytes()).decode('ascii')
+    return ''
+
+
+def _icons_map_json() -> str:
+    icons: dict[str, str] = {}
+    if ICONS_DIR.is_dir():
+        for png in sorted(ICONS_DIR.glob('*.png')):
+            icons[png.stem] = 'data:image/png;base64,' + base64.b64encode(png.read_bytes()).decode('ascii')
+    return json.dumps(icons, ensure_ascii=False)
+
+
+def frontend_html() -> str:
+    page = (FRONTEND / 'index.html').read_text(encoding='utf-8')
+    style = (FRONTEND / 'style.css').read_text(encoding='utf-8')
+    theme_js = (FRONTEND / 'theme.js').read_text(encoding='utf-8')
+    studio_js = (FRONTEND / 'studio.js').read_text(encoding='utf-8')
+    logo = _logo_data_uri()
+    icons_script = f'<script>window.__TOOL_ICONS__ = {_icons_map_json()};</script>'
+    html = (
+        page.replace('<link rel="stylesheet" href="style.css">', f'<style>{style}</style>')
+        .replace('<script src="theme.js" defer></script>', f'{icons_script}\n<script>{theme_js}</script>')
+        .replace('<script src="studio.js" defer></script>', f'<script>{studio_js}</script>')
+    )
+    if logo:
+        html = html.replace('src="logo.png"', f'src="{logo}"')
+    return html
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description='PASS Studio omics desktop toolbox')
+    parser.add_argument('--data', type=Path)
+    parser.add_argument('--test-port', type=int, default=0)
+    args = parser.parse_args()
+    import webview
+
+    home = (args.data or default_studio_home()).resolve()
+    preview = bool(args.test_port)
+    if preview:
+        webview.settings['REMOTE_DEBUGGING_PORT'] = args.test_port
+    api = StudioApi(home)
+    api._window = webview.create_window(
+        f'{APP_NAME} v{VERSION}',
+        html=frontend_html(),
+        js_api=api,
+        width=1180,
+        height=780,
+        min_size=(820, 560),
+        text_select=True,
+        background_color=_initial_background(home),
+    )
+    api._window.events.shown += api._on_shown
+    webview.start(
+        gui='edgechromium',
+        private_mode=False,
+        storage_path=str(home / ('webview-test' if preview else 'webview2')),
+    )
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except Exception as exc:
+        if sys.stderr is not None:
+            raise
+        ctypes.windll.user32.MessageBoxW(None, str(exc), APP_NAME, 0x10)
+        sys.exit(1)

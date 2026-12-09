@@ -1,0 +1,19 @@
+# Build & temporary verification artifacts
+.work/
+dist/
+build/
+*.spec
+
+# Python caches
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+
+# Local runtime state / secrets
+toolbox.json
+appearance.json
+auth.dpapi
+modules/
+webview2/
+webview-test/
