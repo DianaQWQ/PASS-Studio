@@ -1740,8 +1740,8 @@ function App() {
               <PathField name="采集预设 CSV" value={rtSchedule} change={setRtSchedule}
                 pick={() => pick('targets', setRtSchedule)}
                 placeholder={labelFreeOptions
-                  ? '选择 Bruker prmPasefTargets.csv（支持 Description 或 Peptide 列）'
-                  : '选择含 Peptide 列的 prmPasefTargets.csv'}
+                  ? '选择靶标 CSV / TSV（自动识别 M/Z、Charge、RT、Gene/Protein、Peptide/Description 等常见列名）'
+                  : '选择含 Peptide / Sequence 列的采集预设 CSV / TSV'}
                 disabled={!ready || running || starting} />
               {rtError && <p className="pane-alert error" role="alert">{rtError}</p>}
               {showOxtTargets && <p className="muted">此预设要求 CSV 包含 OXT 一价轻、重标前体。其他无重标肽段请切换「无重标模式」。</p>}

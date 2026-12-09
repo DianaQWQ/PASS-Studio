@@ -530,6 +530,118 @@ class LabelFreeTests(unittest.TestCase):
             ):
                 self.assertIn(expected, names)
 
+    def test_flexible_csv_formats_headers_units_delimiters_and_mods(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            seq1 = "DVGSNKGAIIG"
+            mz1 = _peptide_mz(seq1, 2)
+            seq2 = "MDELYPQEADEEANGGEVLA"
+            mz2_ox = _peptide_mz(seq2, 2) + inputs.OXIDATION / 2
+            seq3 = "ACDEFGHIK"
+            mz3_cam = _peptide_mz(seq3, 2) + inputs.CAM / 2
+
+            # 1) M/Z + Gene + numeric External ID + trailing spaces + blank/trailing-comma rows
+            f1 = root / "mz_gene.csv"
+            f1.write_text(
+                "\n"
+                "M/Z,Charge,Isolation Width [m/z],RT [s],RT Range [s],Start IM [1/K0],End IM [1/K0],CE [eV],External ID,Gene,Description\n"
+                f"{mz1:.5f},2+,3,1150.4 ,300,0.7839 ,0.8839 ,,1,APP,{seq1},,\n"
+                " , , , , , , , , , , \n"
+                f"{mz2_ox:.5f},+2,3,1515.3 ,0,1.1687 ,1.2687 ,,2,PENK,{seq2}\n",
+                encoding="utf-8-sig",
+            )
+            t1 = inputs.targets_from_schedule(inputs.read_prm_schedule(f1, require_label=False), label_free=True)
+            self.assertEqual([t["protein_name"] for t in t1], ["APP", "PENK"])
+            self.assertAlmostEqual(t1[0]["rt"], 1150.4 / 60, places=4)
+            self.assertAlmostEqual(t1[0]["rt_width"], 5.0, places=4)
+            self.assertIsNone(t1[1].get("rt_width"))  # 0 treated as unscheduled/omitted
+            self.assertEqual(t1[1]["sequence"], "M[+15.994915]DELYPQEADEEANGGEVLA")
+
+            # 2) Full-width Chinese parentheses RT（min） + single IM[1/K0] + semicolons inside External ID
+            f2 = root / "fullwidth_single_im.csv"
+            f2.write_text(
+                "External ID,Description,Mass [m/z],Charge,RT（min）,RT Range [s],IM[1/K0]\n"
+                f"ProtA;ProtB,{seq3},{mz3_cam:.5f},2,18.937,240,1.16068\n",
+                encoding="utf-8",
+            )
+            t2 = inputs.targets_from_schedule(inputs.read_prm_schedule(f2, require_label=False), label_free=True)
+            self.assertEqual(t2[0]["protein_name"], "ProtA;ProtB")
+            self.assertAlmostEqual(t2[0]["rt"], 18.937, places=4)
+            self.assertAlmostEqual(t2[0]["rt_width"], 4.0, places=4)  # independent unit conversion
+            self.assertAlmostEqual(t2[0]["im"], 1.16068, places=5)
+            self.assertIsNone(t2[0]["acquisition_im_range"])
+            self.assertEqual(t2[0]["sequence"], "AC[+57.021464]DEFGHIK")
+
+            # 3) Minimal TSV without m/z column, unitless RT in seconds, flanking residues & named mods
+            f3 = root / "minimal_no_mz.tsv"
+            f3.write_text(
+                "Gene\tSequence\tz\tRT\tRT Range\n"
+                f"APP\t_{seq1.lower()}_\t2+\t1,150.4\tNA\n"
+                f"PENK\tK.M(ox)DELYPQEADEEANGGEVLA.R\tz=2\t1515.3\t300\n"
+                "ACET\t(Acetyl)AC(UniMod:4)DEF\t2\t900\t-\n",
+                encoding="utf-16",
+            )
+            t3 = inputs.targets_from_schedule(inputs.read_prm_schedule(f3, require_label=False), label_free=True)
+            self.assertEqual(len(t3), 3)
+            self.assertAlmostEqual(t3[0]["mz"], mz1, places=5)
+            self.assertIsNone(t3[0]["acquisition_mz"])
+            self.assertIn("自动计算 Q1 m/z", t3[0]["mod_note"])
+            self.assertAlmostEqual(t3[0]["rt"], 1150.4 / 60, places=4)
+            self.assertAlmostEqual(t3[1]["mz"], mz2_ox, places=5)
+            self.assertAlmostEqual(t3[1]["rt_width"], 5.0, places=4)
+            self.assertEqual(t3[2]["sequence"], "A[+42.010565]C[+57.021464]DEF")
+
+            # 4) Semicolon delimiter + sep=; + Start RT / End RT without center RT
+            f4 = root / "semicolon_start_end.csv"
+            f4.write_text(
+                "sep=;\n"
+                "Protein Name;Peptide;Charge;Start RT (min);End RT (min)\n"
+                f"APP;{seq1};2;16.5;21.5\n",
+                encoding="utf-8",
+            )
+            t4 = inputs.targets_from_schedule(inputs.read_prm_schedule(f4, require_label=False), label_free=True)
+            self.assertAlmostEqual(t4[0]["rt"], 19.0, places=4)
+            self.assertAlmostEqual(t4[0]["rt_width"], 5.0, places=4)
+
+            # 5) Skyline transition list with repeated precursor rows -> deduplicated cleanly
+            f5 = root / "skyline_transitions.csv"
+            f5.write_text(
+                "Protein Name,Peptide Modified Sequence,Precursor Charge,Precursor m/z,"
+                "Explicit Retention Time,Explicit Retention Time Window,Explicit Ion Mobility,Product m/z\n"
+                f"APP,{seq1},2,{mz1:.5f},19.17,5,0.834,558.36\n"
+                f"APP,{seq1},2,{mz1:.5f},19.17,5,0.834,729.35\n"
+                f"PENK,M[+15.994915]DELYPQEADEEANGGEVLA,2,{mz2_ox:.5f},25.25,5,1.219,800.40\n",
+                encoding="utf-8",
+            )
+            t5 = inputs.targets_from_schedule(inputs.read_prm_schedule(f5, require_label=False), label_free=True)
+            self.assertEqual([t["target_id"] for t in t5], ["T01_z2", "T02_z2"])
+            self.assertEqual([t["protein_name"] for t in t5], ["APP", "PENK"])
+
+            # Conflicting RTs for same precursor still raise an error
+            f5_bad = root / "conflict_rt.csv"
+            f5_bad.write_text(
+                "Peptide,Charge,RT [min]\n"
+                f"{seq1},2,19.17\n"
+                f"{seq1},2,24.50\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                inputs.targets_from_schedule(inputs.read_prm_schedule(f5_bad, require_label=False), label_free=True)
+
+            # 6) Heavy/OXT mode accepts M/Z, RT (min), single IM[1/K0], Label column (轻/重)
+            f6 = root / "oxt_relaxed.csv"
+            f6.write_text(
+                "Protein,Label,Sequence,M/Z,Charge,RT (min),IM[1/K0]\n"
+                "OXT,轻,CYIQNCPLG,1007.44,1+,22.4,1.50\n"
+                "OXT,重,CYIQNCPLG,1012.48,1+,22.5,1.50\n",
+                encoding="utf-8",
+            )
+            sched6 = inputs.read_prm_schedule(f6, require_label=True)
+            _, oxt_targets = oxt.configure_rt(templates.CSF_OXT, sched6)
+            self.assertEqual(len(oxt_targets), 2)
+            self.assertEqual({t["label"] for t in oxt_targets}, {"light", "heavy"})
+            self.assertAlmostEqual(oxt_targets[0]["im"], 1.50, places=4)
+
 
 if __name__ == "__main__":
     unittest.main()

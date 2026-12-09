@@ -1,15 +1,15 @@
-# PRM-PASS v1.6.5
+# PRM-PASS v1.6.6
 
-双击 **PRM-PASS-v1.6.5.exe** 启动（原生 Windows 可执行启动程序，无命令行黑窗闪现）。本机启动需要 64 位 Python 3.12、Microsoft Edge WebView2 和可运行的 SkylineCmd。React 界面已构建，pywebview 运行库已放在 `runtime`，日常使用可离线。模板和配置保存在 `data`。
+双击 **PRM-PASS-v1.6.6.exe** 启动（原生 Windows 可执行启动程序，无命令行黑窗闪现）。本机启动需要 64 位 Python 3.12、Microsoft Edge WebView2 和可运行的 SkylineCmd。React 界面已构建，pywebview 运行库已放在 `runtime`，日常使用可离线。模板和配置保存在 `data`。
 
-在命令行运行 `.\PRM-PASS-v1.6.5.exe --check` 可以检查当前界面、SkylineCmd 和绘图依赖。
+在命令行运行 `.\PRM-PASS-v1.6.6.exe --check` 可以检查当前界面、SkylineCmd 和绘图依赖。
 
 维护、复现和迁移说明见 [交接文档](HANDOFF.md)。
 
 ## 日常操作
 
 1. 打开 **新建任务**，在顶部 **分析模式** 一键切换 **重标模式（输出轻/重比值）** 或 **无重标模式（直接输出面积）**，也可在 **载入预设** 选择本机模板或点击 **从文件导入…** 载入已保存的定量预设 JSON。选择这一批的 Bruker `.d` 文件夹，整批使用所选预设。10 月 12 日的 CSF OXT 使用 **CSF OXT · 40 min**，无重标多肽/肽组学定量使用 **无重标 prm-PASEF · 双路定量**。工作台会检查原始数据是否完整。
-2. 在 **采集预设 CSV** 选择本批的 `prmPasefTargets.csv`。重标模式用 `External ID` 填蛋白名称、`Description` 填 `light` / `heavy`、`Peptide` 填肽段序列；无重标模式直接兼容 Bruker 原始 CSV（支持 `Peptide` 或 `Description` 序列列，无需轻/重标列），自动识别单 `M` 氧化（`+15.9949 Da`）并在靶标预览与结果表提示。`RT [s]` 换算成分钟，`RT Range [s]` 是总窗宽。
+2. 在 **采集预设 CSV** 选择本批的靶标表格（支持 `.csv` / `.tsv` / `.txt` 与逗号/制表符/分号分隔，自动兼容 `M/Z`、`Mass [m/z]`、`Precursor m/z`、`Charge`/`z`、`RT [s]`/`RT（min）`/`RT`、`Start RT`+`End RT`、`IM[1/K0]`、`Gene`/`Protein`/`External ID` 等常见列名，支持 `2+`/`+2` 电荷与 `M(ox)`/`C(UniMod:4)`/`K.SEQ.R` 等常见序列写法）。重标模式识别蛋白/轻重标/肽段序列；无重标模式无需轻/重标列、支持省略 `m/z` 按序列自动计算、自动去重相同前体（可直接导入 Skyline Transition List），并自动识别单 `M` 氧化（`+15.9949 Da`）在靶标预览与结果表提示。
 3. 在 **结果输出文件夹** 浏览选择目录，或粘贴完整路径。留空会使用 `data/runs`。点击 **开始批量定量** 后，工作台并行运行 MS1 和 MS2，各自保存 Skyline 工程。**当前运行** 显示两路进度。点击 **取消运行** 会停止整个任务。
 4. 重标模式在 **结果 → 轻/重比值 / 离子峰面积 / 比值图 / 积分峰形图** 查看 L/H 比值、`light-heavy-ratios.png` 及全批 MS1/MS2 峰形边界总览；无重标模式不计算比值，在 **结果 → 峰面积汇总 / 离子峰面积 / 面积图 / 积分峰形图** 直接输出 MS1（固定单同位素峰 `M`）与 MS2（批次一致 Top-N 共洗脱碎片和，默认 Top 6，支持 1–10）扣背景后的净峰面积、`peak-areas.png` 以及 `peak-grid-ms1.png` / `peak-grid-ms2.png` 积分峰形图（支持按样本数自适应分栏与省略公共前后缀防重叠，并在「面积图」和「积分峰形图」工具栏提供按靶标逐个切换 `[◀] / 下拉框 / [▶]`、大样本批次默认单靶标大图阅览、MS1/MS2 切换、铺满宽度、滚轮缩放与按当前视角单独导出 PNG）。两者均支持交互式缩放阅览、**复核数据…**（单/双通道平滑色谱与净面积+背景填充预览）、**导出比值图/面积图…**、**导出峰形图…**、**导出报告…**，以及 **查看入选离子 → Skyline 手调边界 → 更新积分 / 选择 .sky…** 完整闭环。
 5. 在 **结果 → 历史任务** 选中一个已结束的运行，可点击 **删除结果…**。确认显示的目录后，结果及工作台生成的 Skyline 查看副本会移入 Windows 回收站。
@@ -48,7 +48,7 @@ OXT 任务包含独立的 `ms1` 和 `ms2` 目录。`run.json` 记录模板版本
 
 ## 从 GitHub 源码启动
 
-在 Windows 安装 64 位 Python 3.12 和 Node.js 24，并在项目目录运行以下命令。构建完成后双击 **PRM-PASS-v1.6.5.exe**。
+在 Windows 安装 64 位 Python 3.12 和 Node.js 24，并在项目目录运行以下命令。构建完成后双击 **PRM-PASS-v1.6.6.exe**。
 
 ```powershell
 python -m pip install -r requirements.txt --target runtime

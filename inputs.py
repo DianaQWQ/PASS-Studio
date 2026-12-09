@@ -21,6 +21,95 @@ IDENTITY_PPM = 10
 CAM = 57.021463735
 OXIDATION = 15.99491461957
 RESIDUE = re.compile(r"([A-Z])(?:\[([+-]?\d+(?:\.\d+)?)\])?")
+BLANK_VALUES = {"", "-", "—", "–", "na", "n/a", "#n/a", "#na", "nan", "null", "none"}
+
+MZ_ALIASES = (
+    "massmz", "precursormz", "mz", "monoisotopicmz", "q1mz", "q1",
+    "targetmz", "parentmz", "peptidemz", "mzth", "precursormzth", "massmzth",
+    "mzda", "precursormzda", "mass", "质荷比", "母离子mz", "前体mz",
+)
+CHARGE_ALIASES = (
+    "charge", "precursorcharge", "chargestate", "z", "precursorz",
+    "q1charge", "q1z", "电荷", "电荷态", "前体电荷", "母离子电荷",
+)
+HEAVY_SEQ_ALIASES = (
+    "peptidemodifiedsequence", "modifiedsequence", "modifiedpeptide", "peptide",
+    "peptidesequence", "sequence", "strippedsequence", "plainsequence",
+    "targetsequence", "seq", "修饰肽序列", "修饰序列", "肽段序列", "肽段", "序列",
+)
+LABEL_FREE_SEQ_ALIASES = HEAVY_SEQ_ALIASES + ("description",)
+LABEL_ALIASES = ("isotopelabeltype", "isotopelabel", "label", "isotope", "轻重标", "标记", "description")
+EXT_ID_ALIASES = ("externalid", "targetid", "precursorid", "id", "编号", "靶标编号")
+NAME_ALIASES = (
+    "gene", "genename", "genesymbol", "genes",
+    "protein", "proteinname", "proteins", "proteinid", "proteinaccession", "accession",
+    "targetname", "peptidename", "compound", "compoundname", "name",
+    "基因", "基因名", "蛋白", "蛋白名称", "蛋白名", "名称", "靶标名称",
+)
+IM_START_ALIASES = (
+    "startim1k0", "startim", "imstart1k0", "imstart", "start1k0", "1k0start",
+    "minim1k0", "minim", "起始淌度", "起始im",
+)
+IM_END_ALIASES = (
+    "endim1k0", "endim", "imend1k0", "imend", "end1k0", "1k0end",
+    "maxim1k0", "maxim", "结束淌度", "结束im",
+)
+IM_SINGLE_ALIASES = (
+    "im1k0", "im", "1k0", "ionmobility1k0", "ionmobility", "mobility1k0", "mobility",
+    "oneoverk0", "explicitionmobility", "inversek0", "离子淌度", "淌度",
+)
+RT_BASES = (
+    "rt", "retentiontime", "explicitretentiontime", "explicitrt", "expectedrt",
+    "bestretentiontime", "targetrt", "peakrt", "averagert", "meanrt", "medianrt",
+    "predictedrt", "predrt", "保留时间", "预期rt", "time",
+)
+RT_WIDTH_BASES = (
+    "rtrange", "rtwindow", "rtwidth", "retentiontimerange", "retentiontimewindow",
+    "explicitretentiontimewindow", "explicitrtwindow", "rtwindowwidth",
+    "timewindow", "rt窗口", "rt范围", "保留时间窗口",
+)
+RT_START_BASES = ("startrt", "rtstart", "minrt", "startretentiontime", "起始rt")
+RT_END_BASES = ("endrt", "rtend", "maxrt", "endretentiontime", "结束rt")
+
+LABEL_MAP = {
+    "light": "light", "l": "light", "轻标": "light", "轻": "light",
+    "unlabeled": "light", "nat": "light", "native": "light", "endogenous": "light",
+    "heavy": "heavy", "h": "heavy", "重标": "heavy", "重": "heavy",
+    "labeled": "heavy", "is": "heavy", "internal standard": "heavy", "sis": "heavy",
+    "std": "heavy", "standard": "heavy",
+}
+
+NAMED_MODS = {
+    "ox": "+15.994915",
+    "oxi": "+15.994915",
+    "oxidation": "+15.994915",
+    "oxidation (m)": "+15.994915",
+    "oxidation(m)": "+15.994915",
+    "unimod:35": "+15.994915",
+    "cam": "+57.021464",
+    "carbamidomethyl": "+57.021464",
+    "carbamidomethyl (c)": "+57.021464",
+    "carbamidomethyl(c)": "+57.021464",
+    "unimod:4": "+57.021464",
+    "acetyl": "+42.010565",
+    "acetyl (protein n-term)": "+42.010565",
+    "acetyl (n-term)": "+42.010565",
+    "unimod:1": "+42.010565",
+    "deamidated": "+0.984016",
+    "deamidation": "+0.984016",
+    "unimod:7": "+0.984016",
+    "phospho": "+79.966331",
+    "unimod:21": "+79.966331",
+    "gln->pyro-glu": "-17.026549",
+    "pyro-glu": "-17.026549",
+    "unimod:28": "-17.026549",
+    "glu->pyro-glu": "-18.010565",
+    "unimod:27": "-18.010565",
+}
+
+_SEC_SUFFIX = re.compile(r"(?:[\[\(\s_/\-](?:in[\s_]+)?)(?:s|sec|secs|second|seconds|秒)[\]\)]?$")
+_MIN_SUFFIX = re.compile(r"(?:[\[\(\s_/\-](?:in[\s_]+)?)(?:min|mins|minute|minutes|分|分钟)[\]\)]?$")
+_MOD_TOKEN = re.compile(r"[\(\[]([^()\[\]]*(?:\([^()\[\]]*\)[^()\[\]]*)*)[\)\]]")
 
 
 def inspect_sample(value):
@@ -81,7 +170,11 @@ def canonical(sequence):
 
 def read_csv(path):
     raw = Path(path).read_bytes()
-    for encoding in ("utf-8-sig", "gb18030"):
+    encodings = ["utf-8-sig"]
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")) or b"\x00" in raw[:4096]:
+        encodings.append("utf-16")
+    encodings.append("gb18030")
+    for encoding in encodings:
         try:
             return raw.decode(encoding).splitlines(keepends=True)
         except UnicodeDecodeError:
@@ -89,88 +182,398 @@ def read_csv(path):
     raise ValueError("CSV 编码无法识别，请另存为 UTF-8")
 
 
+def _optional_text(value):
+    text = unicodedata.normalize("NFKC", value or "").strip()
+    return "" if text.casefold() in BLANK_VALUES else text
+
+
 def number(value, label):
-    n = float(value)
+    text = unicodedata.normalize("NFKC", str(value if value is not None else "")).strip()
+    if re.fullmatch(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?", text):
+        text = text.replace(",", "")
+    try:
+        n = float(text)
+    except ValueError as error:
+        raise ValueError(f"{label} 必须是正数") from error
     if not math.isfinite(n) or n <= 0:
         raise ValueError(f"{label} 必须是正数")
     return n
 
 
 def charge_value(value):
-    q = number(value, "电荷")
+    text = unicodedata.normalize("NFKC", str(value if value is not None else "")).strip()
+    m = re.fullmatch(r"(?:[zZ]\s*=?\s*)?(?:\+(\d+(?:\.0+)?)|(\d+(?:\.0+)?)\+?)", text)
+    if m:
+        text = m.group(1) or m.group(2)
+    q = number(text, "电荷")
     if q != int(q) or q > 20:
         raise ValueError("电荷必须为 1–20 的整数")
     return int(q)
 
 
 def csv_field_name(value):
-    return unicodedata.normalize("NFKC", value).strip().casefold()
+    return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", value or "")).strip().casefold()
+
+
+def _compact_key(value):
+    return re.sub(r"[\s_\-/.,;:()\[\]{}]+", "", csv_field_name(value))
+
+
+def _parse_time_header(norm):
+    unit = None
+    base_text = norm
+    m = _SEC_SUFFIX.search(norm)
+    if m:
+        unit = "s"
+        base_text = norm[:m.start()]
+    else:
+        m = _MIN_SUFFIX.search(norm)
+        if m:
+            unit = "min"
+            base_text = norm[:m.start()]
+    return _compact_key(base_text), unit
+
+
+def _parse_time_cell(text, default_unit, label, *, allow_zero=False):
+    cleaned = unicodedata.normalize("NFKC", text or "").strip()
+    unit = default_unit
+    m = re.fullmatch(r"(.+?)\s*(s|sec|secs|second|seconds|秒)", cleaned, re.IGNORECASE)
+    if m:
+        cleaned, unit = m.group(1).strip(), "s"
+    else:
+        m = re.fullmatch(r"(.+?)\s*(min|mins|minute|minutes|分|分钟)", cleaned, re.IGNORECASE)
+        if m:
+            cleaned, unit = m.group(1).strip(), "min"
+    if allow_zero:
+        num_text = cleaned.replace(",", "") if re.fullmatch(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?", cleaned) else cleaned
+        try:
+            if float(num_text) == 0:
+                return None, unit
+        except ValueError:
+            pass
+    return number(cleaned, label), unit
+
+
+def _open_csv_rows(path):
+    """Read CSV/TSV/semicolon table with delimiter auto-detection and exact line numbers."""
+    lines = read_csv(path)
+    idx = 0
+    delimiter = None
+    while idx < len(lines) and not lines[idx].strip():
+        idx += 1
+    if idx < len(lines):
+        sep_match = re.fullmatch(r"sep=([,;\t])\s*", lines[idx].strip(), re.IGNORECASE)
+        if sep_match:
+            delimiter = sep_match.group(1)
+            idx += 1
+            while idx < len(lines) and not lines[idx].strip():
+                idx += 1
+    if idx >= len(lines):
+        return [], []
+    if delimiter is None:
+        header_line = lines[idx]
+        best_delim, best_count = ",", 1
+        for cand in (",", "\t", ";"):
+            count = len(next(csv.reader([header_line], delimiter=cand), ()))
+            if count > best_count:
+                best_delim, best_count = cand, count
+        delimiter = best_delim
+    reader = csv.reader(lines[idx:], delimiter=delimiter)
+    raw_headers = next(reader, [])
+    norm_headers = [csv_field_name(h) for h in raw_headers]
+    rows = []
+    for raw_row in reader:
+        line_num = reader.line_num + idx
+        if not any((cell or "").strip() for cell in raw_row):
+            continue
+        if len(raw_row) > len(norm_headers):
+            if any((cell or "").strip() for cell in raw_row[len(norm_headers):]):
+                raise ValueError(f"第 {line_num} 行：列数超过表头")
+            raw_row = raw_row[:len(norm_headers)]
+        fields = {}
+        for col_idx, norm in enumerate(norm_headers):
+            if not norm:
+                continue
+            val = (raw_row[col_idx] if col_idx < len(raw_row) else "").strip()
+            if norm not in fields or (not fields[norm] and val):
+                fields[norm] = val
+        rows.append((line_num, fields))
+    return [h for h in norm_headers if h], rows
+
+
+def _find_column(headers, aliases, *, exclude=()):
+    excluded = set(exclude)
+    by_compact = defaultdict(list)
+    for norm in headers:
+        if norm not in excluded:
+            by_compact[_compact_key(norm)].append(norm)
+    for alias in aliases:
+        matches = by_compact.get(alias)
+        if matches:
+            return matches[0]
+    return None
+
+
+def _find_time_columns(headers, bases, *, exclude=()):
+    excluded = set(exclude)
+    parsed = []
+    for pos, norm in enumerate(headers):
+        if norm in excluded:
+            continue
+        base, unit = _parse_time_header(norm)
+        if base in bases:
+            parsed.append((bases.index(base), 0 if unit is not None else 1, pos, norm, unit))
+    parsed.sort()
+    return [(norm, unit) for _, _, _, norm, unit in parsed]
+
+
+def normalize_sequence(text):
+    """Normalize common proteomics sequence notations to Skyline bracketed mass shifts."""
+    seq = unicodedata.normalize("NFKC", text or "").strip()
+    if not seq:
+        return ""
+    if len(seq) >= 3 and seq[0] == "_" and seq[-1] == "_":
+        seq = seq[1:-1].strip()
+    flank = re.fullmatch(r"[A-Za-z\-]\.(.+)\.[A-Za-z\-]", seq)
+    if flank:
+        seq = flank.group(1).strip()
+
+    def replace_mod(match):
+        inner = re.sub(r"\s+", " ", match.group(1)).strip()
+        named = NAMED_MODS.get(inner.casefold())
+        if named is not None:
+            return f"[{named}]"
+        if re.fullmatch(r"[+-]?\d+(?:\.\d+)?", inner):
+            sign = "" if inner[0] in "+-" else "+"
+            return f"[{sign}{inner}]"
+        return match.group(0)
+
+    seq = _MOD_TOKEN.sub(replace_mod, seq)
+    # Move leading N-terminal modification (e.g. [+42.010565]PEPTIDE or n[+42.010565]PEPTIDE) onto first residue.
+    nterm = re.match(r"^(?:n)?\[([+-]?\d+(?:\.\d+)?)\]([A-Za-z])(?:\[([+-]?\d+(?:\.\d+)?)\])?", seq)
+    if nterm:
+        shift_str, first_aa, existing_str = nterm.groups()
+        if existing_str is not None:
+            combined = float(shift_str) + float(existing_str)
+            mod_str = f"{combined:+.6f}".rstrip("0").rstrip(".")
+        else:
+            mod_str = shift_str if shift_str[0] in "+-" else f"+{shift_str}"
+        seq = f"{first_aa.upper()}[{mod_str}]" + seq[nterm.end():]
+    return re.sub(r"[a-z]+", lambda m: m.group(0).upper(), seq)
+
+
+def acquisition_mobility(fields, *, start_col=None, end_col=None, single_col=None):
+    start_text = _optional_text(fields.get(start_col, "")) if start_col else ""
+    end_text = _optional_text(fields.get(end_col, "")) if end_col else ""
+    if start_text and end_text:
+        try:
+            start = number(start_text, "Start IM")
+            end = number(end_text, "End IM")
+        except ValueError:
+            pass
+        else:
+            if start < end:
+                return [start, end], round((start + end) / 2, 6)
+            if start > end:
+                return [end, start], round((start + end) / 2, 6)
+            return None, round(start, 6)
+    if single_col:
+        single_text = _optional_text(fields.get(single_col, ""))
+        if single_text:
+            try:
+                return None, round(number(single_text, "1/K0"), 6)
+            except ValueError:
+                pass
+    return None, None
 
 
 def acquisition_mobility_range(fields):
-    try:
-        start = number(fields.get("start im [1/k0]", ""), "Start IM")
-        end = number(fields.get("end im [1/k0]", ""), "End IM")
-    except ValueError:
-        return None
-    return [start, end] if start < end else None
+    im_range, _ = acquisition_mobility(fields, start_col="start im [1/k0]", end_col="end im [1/k0]")
+    return im_range
 
 
 def read_prm_schedule(path, *, require_label=True):
-    """Read target identities and their acquisition parameters from the batch CSV."""
-    reader = csv.DictReader(read_csv(path))
-    columns = set(map(csv_field_name, reader.fieldnames or ()))
+    """Read target identities and their acquisition parameters from the batch CSV/TSV."""
+    try:
+        headers, raw_rows = _open_csv_rows(path)
+    except ValueError as error:
+        raise ValueError(f"采集预设 CSV {error}") from error
+    if not headers:
+        raise ValueError("采集预设 CSV 为空或缺少表头。")
+
     if require_label:
-        required = {"external id": "External ID", "description": "Description", "peptide": "Peptide"}
-        missing = [name for key, name in required.items() if key not in columns]
+        seq_col = _find_column(headers, HEAVY_SEQ_ALIASES)
+        label_col = _find_column(headers, LABEL_ALIASES, exclude=(seq_col,) if seq_col else ())
+        ext_col = _find_column(headers, EXT_ID_ALIASES, exclude=tuple(c for c in (seq_col, label_col) if c))
+        name_col = _find_column(headers, NAME_ALIASES, exclude=tuple(c for c in (seq_col, label_col, ext_col) if c))
+        missing = []
+        if not ext_col and not name_col:
+            missing.append("External ID")
+        if not label_col:
+            missing.append("Description")
+        if not seq_col:
+            missing.append("Peptide")
         if missing:
             raise ValueError(f"采集预设 CSV 缺少必填列：{'、'.join(missing)}。")
-        seq_column = "peptide"
     else:
-        seq_candidates = ("peptide", "modified sequence", "peptide sequence", "description")
-        seq_column = next((key for key in seq_candidates if key in columns), None)
-        if seq_column is None:
-            raise ValueError("采集预设 CSV 缺少肽段序列列（Peptide 或 Description）。")
-    units = [unit for unit in ("s", "min") if f"rt [{unit}]" in columns]
-    if len(units) != 1 or not {"mass [m/z]", "charge"} <= columns:
-        raise ValueError("采集预设须包含 Mass [m/z]、Charge，以及 RT [s] 或 RT [min]。")
-    unit, = units
-    rt_column, width_column = f"rt [{unit}]", f"rt range [{unit}]"
-    if any(key.startswith("rt range [") and key != width_column for key in columns):
-        raise ValueError("采集预设的 RT 与 RT Range 须使用相同单位。")
-    scale = 60 if unit == "s" else 1
-    rows = []
-    for row in reader:
+        seq_col = _find_column(headers, LABEL_FREE_SEQ_ALIASES)
+        label_col = None
+        ext_col = _find_column(headers, EXT_ID_ALIASES, exclude=(seq_col,) if seq_col else ())
+        name_col = _find_column(headers, NAME_ALIASES, exclude=tuple(c for c in (seq_col, ext_col) if c))
+
+    used = tuple(c for c in (seq_col, label_col, ext_col, name_col) if c)
+    mz_col = _find_column(headers, MZ_ALIASES, exclude=used)
+    charge_col = _find_column(headers, CHARGE_ALIASES, exclude=used + ((mz_col,) if mz_col else ()))
+    rt_cols = _find_time_columns(headers, RT_BASES, exclude=used)
+    width_cols = _find_time_columns(headers, RT_WIDTH_BASES, exclude=used)
+    rt_start_cols = _find_time_columns(headers, RT_START_BASES, exclude=used)
+    rt_end_cols = _find_time_columns(headers, RT_END_BASES, exclude=used)
+    has_rt = bool(rt_cols) or (bool(rt_start_cols) and bool(rt_end_cols))
+
+    im_start_col = _find_column(headers, IM_START_ALIASES, exclude=used)
+    im_end_col = _find_column(headers, IM_END_ALIASES, exclude=used)
+    im_single_col = _find_column(headers, IM_SINGLE_ALIASES, exclude=used)
+
+    missing_cols = []
+    if not require_label and not seq_col:
+        missing_cols.append("肽段序列（Peptide / Sequence / Description）")
+    if require_label and not mz_col:
+        missing_cols.append("质荷比（Mass [m/z] / M/Z）")
+    if not charge_col:
+        missing_cols.append("电荷（Charge / z）")
+    if not has_rt:
+        missing_cols.append("保留时间（RT [s] / RT [min] / RT）")
+    if missing_cols:
+        raise ValueError(f"采集预设 CSV 缺少必填列：{'、'.join(missing_cols)}。")
+
+    parsed_rows = []
+    unitless_rts = []
+    unitless_widths = []
+    for line_num, fields in raw_rows:
         try:
-            if not any(row.values()):
-                continue
-            if None in row:
-                raise ValueError("列数超过表头")
-            fields = {csv_field_name(key): (value or "").strip() for key, value in row.items()}
-            width = fields.get(width_column)
-            protein = fields.get("external id", "")
-            description = fields.get("description", "")
-            sequence = fields.get(seq_column, "")
+            ext_val = _optional_text(fields.get(ext_col, "")) if ext_col else ""
+            name_val = _optional_text(fields.get(name_col, "")) if name_col else ""
+            description = fields.get(label_col or "description", "")
+            raw_sequence = fields.get(seq_col, "")
+            sequence = normalize_sequence(raw_sequence)
             if require_label:
+                protein = ext_val or name_val
                 if not protein or not sequence:
                     raise ValueError("External ID 须填写蛋白名称，Peptide 须填写目标肽段序列")
-                label = {"轻标": "light", "重标": "heavy"}.get(description, description.casefold())
+                raw_label = fields.get(label_col, "").strip()
+                label = LABEL_MAP.get(raw_label.casefold(), "")
                 if label not in ("light", "heavy"):
                     raise ValueError("Description 须填写 light 或 heavy")
             else:
+                protein = name_val or ext_val
                 if not sequence:
                     raise ValueError("目标肽段序列不能为空")
                 label = ""
-            rows.append(dict(mz=number(fields["mass [m/z]"], "m/z"), charge=charge_value(fields["charge"]),
-                             rt=number(fields[rt_column], "RT") / scale,
-                             rt_width=number(width, "RT Range") / scale if width else None,
-                             acquisition_im_range=acquisition_mobility_range(fields),
-                             external_id=protein, description=description, label=label, peptide=sequence,
-                             line=reader.line_num))
+
+            mz_text = _optional_text(fields.get(mz_col, "")) if mz_col else ""
+            if mz_text:
+                mz_val = number(mz_text, "m/z")
+            elif require_label:
+                raise ValueError("m/z 必须是正数")
+            else:
+                mz_val = None
+
+            charge_val = charge_value(fields.get(charge_col, ""))
+
+            rt_pair = None
+            for col_name, col_unit in rt_cols:
+                raw_rt = _optional_text(fields.get(col_name, ""))
+                if raw_rt:
+                    rt_pair = _parse_time_cell(raw_rt, col_unit, "RT")
+                    break
+            rt_start_pair = None
+            rt_end_pair = None
+            if rt_pair is None and rt_start_cols and rt_end_cols:
+                for col_name, col_unit in rt_start_cols:
+                    raw_s = _optional_text(fields.get(col_name, ""))
+                    if raw_s:
+                        rt_start_pair = _parse_time_cell(raw_s, col_unit, "Start RT")
+                        break
+                for col_name, col_unit in rt_end_cols:
+                    raw_e = _optional_text(fields.get(col_name, ""))
+                    if raw_e:
+                        rt_end_pair = _parse_time_cell(raw_e, col_unit, "End RT")
+                        break
+            if rt_pair is None and (rt_start_pair is None or rt_end_pair is None):
+                raise ValueError("RT 必须是正数")
+            if rt_pair is not None and rt_pair[1] is None:
+                unitless_rts.append(rt_pair[0])
+            if rt_start_pair is not None and rt_start_pair[1] is None:
+                unitless_rts.append(rt_start_pair[0])
+            if rt_end_pair is not None and rt_end_pair[1] is None:
+                unitless_rts.append(rt_end_pair[0])
+
+            width_pair = None
+            for col_name, col_unit in width_cols:
+                raw_w = _optional_text(fields.get(col_name, ""))
+                if raw_w:
+                    w_val, w_unit = _parse_time_cell(raw_w, col_unit, "RT Range", allow_zero=True)
+                    if w_val is not None:
+                        width_pair = (w_val, w_unit)
+                        if w_unit is None:
+                            unitless_widths.append(w_val)
+                    break
+
+            im_range, im_center = acquisition_mobility(
+                fields, start_col=im_start_col, end_col=im_end_col, single_col=im_single_col,
+            )
+            parsed_rows.append(dict(
+                line=line_num, mz=mz_val, charge=charge_val,
+                rt_pair=rt_pair, rt_start_pair=rt_start_pair, rt_end_pair=rt_end_pair,
+                width_pair=width_pair,
+                acquisition_im_range=im_range, im=im_center,
+                external_id=ext_val or name_val, protein_name=protein,
+                description=description, label=label, peptide=sequence,
+            ))
         except (ValueError, TypeError) as error:
-            raise ValueError(f"采集预设 CSV 第 {reader.line_num} 行：{error}") from error
-    if not rows:
+            raise ValueError(f"采集预设 CSV 第 {line_num} 行：{error}") from error
+
+    if not parsed_rows:
         raise ValueError("采集预设 CSV 没有前体数据。")
+
+    inferred_rt_unit = "s" if unitless_rts and max(unitless_rts) > 180 else "min"
+    inferred_width_unit = "s" if unitless_widths and max(unitless_widths) > 25 else "min"
+
+    rows = []
+    for item in parsed_rows:
+        try:
+            if item["rt_pair"] is not None:
+                val, unit = item["rt_pair"]
+                rt_min = val / 60 if (unit or inferred_rt_unit) == "s" else val
+                derived_width = None
+            else:
+                sv, su = item["rt_start_pair"]
+                ev, eu = item["rt_end_pair"]
+                s_min = sv / 60 if (su or inferred_rt_unit) == "s" else sv
+                e_min = ev / 60 if (eu or inferred_rt_unit) == "s" else ev
+                if s_min >= e_min:
+                    raise ValueError("Start RT 须小于 End RT")
+                rt_min = (s_min + e_min) / 2
+                derived_width = e_min - s_min
+            if item["width_pair"] is not None:
+                wv, wu = item["width_pair"]
+                rt_width = wv / 60 if (wu or inferred_width_unit) == "s" else wv
+            else:
+                rt_width = derived_width
+        except ValueError as error:
+            raise ValueError(f"采集预设 CSV 第 {item['line']} 行：{error}") from error
+        rows.append(dict(
+            mz=item["mz"], charge=item["charge"],
+            rt=rt_min, rt_width=rt_width,
+            acquisition_im_range=item["acquisition_im_range"],
+            im=item["im"],
+            external_id=item["external_id"],
+            protein_name=item["protein_name"],
+            description=item["description"],
+            label=item["label"],
+            peptide=item["peptide"],
+            line=item["line"],
+        ))
     return rows
 
 
@@ -183,7 +586,8 @@ def apply_prm_schedule(targets, schedule, *, optional_charges=()):
     scheduled = []
     by_charge = defaultdict(list)
     for index, row in enumerate(schedule):
-        by_charge[row["charge"]].append((index, row))
+        if row["mz"] is not None:
+            by_charge[row["charge"]].append((index, row))
     for target in targets:
         mz, charge = target["mz"], target["charge"]
         # Bruker exports may round Q1 to two decimal places.
@@ -225,70 +629,92 @@ def residue_masses(sequence):
     return parts, masses
 
 
+def _format_parts(parts):
+    return "".join(a + (f"[{m}]" if m else "") for a, m in parts)
+
+
 def peptide(sequence, charge, q1, *, minimum_tolerance=0, detect_oxidation=False):
+    sequence = normalize_sequence(sequence)
     parts, masses = residue_masses(sequence)
     # The supplied Bruker CSV records CAM in Q1 but leaves it out of Description.
     plain = "".join(a for a, _ in parts)
     mz = (sum(masses) + WATER) / charge + PROTON
+    if q1 is None:
+        return plain, sequence, masses, mz
     tolerance = max(minimum_tolerance, q1 * IDENTITY_PPM / 1e6)
-    unmodified = not any(m for _, m in parts)
-    if abs(mz - q1) > tolerance and unmodified and "C" in plain:
+    unmod_c = "C" in plain and not any(m for a, m in parts if a == "C")
+    unmod_single_m = plain.count("M") == 1 and not any(m for a, m in parts if a == "M")
+    if abs(mz - q1) > tolerance and unmod_c:
         cam_mz = mz + plain.count("C") * CAM / charge
         if abs(cam_mz - q1) <= tolerance:
-            sequence = plain.replace("C", "C[+57.021464]")
+            parts = [(a, "+57.021464" if a == "C" else m) for a, m in parts]
+            sequence = _format_parts(parts)
             masses = [m + (CAM if a == "C" else 0) for a, m in zip(plain, masses)]
             mz = cam_mz
-    if abs(mz - q1) > tolerance and detect_oxidation and unmodified and plain.count("M") == 1:
+    if abs(mz - q1) > tolerance and detect_oxidation and unmod_single_m:
         ox_mz = mz + OXIDATION / charge
         if abs(ox_mz - q1) <= tolerance:
-            sequence = plain.replace("M", "M[+15.994915]")
+            parts = [(a, "+15.994915" if a == "M" else m) for a, m in parts]
+            sequence = _format_parts(parts)
             masses = [m + (OXIDATION if a == "M" else 0) for a, m in zip(plain, masses)]
             mz = ox_mz
-        elif "C" in plain:
+        elif unmod_c:
             cam_ox_mz = mz + (plain.count("C") * CAM + OXIDATION) / charge
             if abs(cam_ox_mz - q1) <= tolerance:
-                sequence = plain.replace("C", "C[+57.021464]").replace("M", "M[+15.994915]")
+                parts = [
+                    (a, "+57.021464" if a == "C" else ("+15.994915" if a == "M" else m))
+                    for a, m in parts
+                ]
+                sequence = _format_parts(parts)
                 masses = [
                     m + (CAM if a == "C" else 0) + (OXIDATION if a == "M" else 0)
                     for a, m in zip(plain, masses)
                 ]
                 mz = cam_ox_mz
     if abs(mz - q1) > tolerance:
-        raise ValueError(f"{sequence} / z{charge}：CSV m/z {q1:.6f}，按序列计算为 {mz:.6f}")
+        delta_da = (q1 - mz) * charge
+        raise ValueError(f"{sequence} / z{charge}：CSV m/z {q1:.6f}，按序列计算为 {mz:.6f}（质量差 {delta_da:+.4f} Da）")
     return plain, sequence, masses, mz
 
 
 def targets_from_schedule(schedule, *, label_free=False):
     """Build targets from the precursor list used for Bruker acquisition."""
     targets = {}
-    width_digits = max(2, len(str(len(schedule))))
-    for index, row in enumerate(schedule, 1):
+    for row in schedule:
         try:
-            protein = row["external_id"]
-            peptide_text = row["peptide"].upper()
+            protein = row.get("protein_name") or row["external_id"]
+            peptide_text = normalize_sequence(row["peptide"])
             if not label_free and (not protein or not peptide_text):
                 raise ValueError("External ID 须填写蛋白名称，Peptide 须填写目标肽段序列")
             if not peptide_text:
                 raise ValueError("目标肽段序列不能为空")
             mobility = row["acquisition_im_range"]
-            if not label_free and mobility is None:
-                raise ValueError("请填写有效的 Start IM [1/K0] 和 End IM [1/K0]")
+            single_im = row.get("im")
+            if not label_free and mobility is None and single_im is None:
+                raise ValueError("请填写有效的 Start IM [1/K0] 和 End IM [1/K0]（或 IM [1/K0]）")
             plain, sequence, masses, mz = peptide(
                 peptide_text, row["charge"], row["mz"],
-                minimum_tolerance=0.01, detect_oxidation=label_free,
+                minimum_tolerance=0.02, detect_oxidation=label_free,
             )
             key = canonical(sequence), row["charge"]
             if key in targets:
+                if label_free and abs(targets[key]["rt"] - row["rt"]) <= 0.05:
+                    continue
                 raise ValueError(f"肽段 {sequence} / z{row['charge']} 有多条前体记录，请核对")
-            target_id = f"T{index:0{width_digits}d}_z{row['charge']}"
             notes = []
             if "[+15.994915]" in sequence and "[+15.994915]" not in peptide_text:
                 notes.append("自动识别 M 氧化 (+15.9949 Da)")
             if "[+57.021464]" in sequence and "[+57.021464]" not in peptide_text:
                 notes.append("自动识别 C 氨甲酰甲基化 (+57.0215 Da)")
+            if row["mz"] is None:
+                notes.append("按序列自动计算 Q1 m/z")
+            im_val = (
+                round(sum(mobility) / 2, 6) if mobility
+                else (round(single_im, 6) if single_im is not None else None)
+            )
             target = dict(
-                protein_name=protein or target_id,
-                external_id=protein,
+                protein_name=protein,
+                external_id=row["external_id"] or protein,
                 label=row["label"],
                 plain=plain,
                 sequence=sequence,
@@ -298,40 +724,77 @@ def targets_from_schedule(schedule, *, label_free=False):
                 calculated_mz=mz,
                 rt=row["rt"],
                 rt_source="采集预设",
-                im=round(sum(mobility) / 2, 6) if mobility else None,
+                im=im_val,
                 acquisition_im_range=mobility,
                 masses=masses,
                 products=[],
                 kind="peptide",
             )
             if label_free:
-                target["target_id"] = target_id
                 target["mod_note"] = "；".join(notes)
             if row["rt_width"] is not None:
                 target["rt_width"] = row["rt_width"]
             targets[key] = target
         except ValueError as error:
             raise ValueError(f"采集预设 CSV 第 {row['line']} 行：{error}") from error
-    return list(targets.values())
+    result = list(targets.values())
+    if label_free:
+        width_digits = max(2, len(str(len(result))))
+        for index, target in enumerate(result, 1):
+            target_id = f"T{index:0{width_digits}d}_z{target['charge']}"
+            target["target_id"] = target_id
+            if not target["protein_name"]:
+                target["protein_name"] = target_id
+    return result
 
 
 def read_targets(path):
-    reader = csv.DictReader(read_csv(path))
+    try:
+        headers, raw_rows = _open_csv_rows(path)
+    except ValueError as error:
+        raise ValueError(f"CSV {error}") from error
+    if not headers:
+        raise ValueError("靶标 CSV 为空")
+    seq_col = _find_column(headers, LABEL_FREE_SEQ_ALIASES)
+    ext_col = _find_column(headers, EXT_ID_ALIASES, exclude=(seq_col,) if seq_col else ())
+    mz_col = _find_column(headers, MZ_ALIASES, exclude=tuple(c for c in (seq_col, ext_col) if c))
+    charge_col = _find_column(headers, CHARGE_ALIASES, exclude=tuple(c for c in (seq_col, ext_col, mz_col) if c))
+    rt_cols = _find_time_columns(headers, RT_BASES, exclude=tuple(c for c in (seq_col, ext_col) if c))
+    im_start_col = _find_column(headers, IM_START_ALIASES)
+    im_end_col = _find_column(headers, IM_END_ALIASES)
+    im_single_col = _find_column(headers, IM_SINGLE_ALIASES)
+
+    parsed_rts = []
+    unitless_rts = []
+    for line_num, fields in raw_rows:
+        rt_pair = None
+        for col_name, col_unit in rt_cols:
+            raw_rt = _optional_text(fields.get(col_name, ""))
+            if raw_rt:
+                try:
+                    rt_pair = _parse_time_cell(raw_rt, col_unit, "RT")
+                except ValueError as error:
+                    raise ValueError(f"CSV 第 {line_num} 行：{error}") from error
+                if rt_pair[1] is None:
+                    unitless_rts.append(rt_pair[0])
+                break
+        parsed_rts.append(rt_pair)
+    inferred_rt_unit = "s" if unitless_rts and max(unitless_rts) > 180 else "min"
+
     targets = {}
-    for row in reader:
+    for (line_num, fields), rt_pair in zip(raw_rows, parsed_rts):
         try:
-            if not any(row.values()):
-                continue
-            if None in row:
-                raise ValueError("列数超过表头")
-            fields = {csv_field_name(k): (v or "").strip()
-                      for k, v in row.items()}
-            raw = fields.get("modified sequence") or fields.get("description") or fields.get("peptide sequence", "")
-            q1 = number(fields.get("mass [m/z]") or fields.get("precursor m/z", ""), "Q1")
-            z = charge_value(fields.get("charge") or fields.get("precursor charge", ""))
-            rt = number(fields.get("rt(min)") or fields.get("expected rt", ""), "RT")
-            im = number(fields.get("im[1/k0]") or fields.get("1/k0", ""), "1/K0")
-            external_id = fields.get("external id", "")
+            raw = fields.get(seq_col, "") if seq_col else ""
+            q1 = number(fields.get(mz_col, "") if mz_col else "", "Q1")
+            z = charge_value(fields.get(charge_col, "") if charge_col else "")
+            if rt_pair is None:
+                raise ValueError("RT 必须是正数")
+            rt_val, rt_unit = rt_pair
+            rt = rt_val / 60 if (rt_unit or inferred_rt_unit) == "s" else rt_val
+            _, im = acquisition_mobility(fields, start_col=im_start_col, end_col=im_end_col, single_col=im_single_col)
+            if im is None:
+                raise ValueError("1/K0 必须是正数")
+            external_id = fields.get(ext_col, "") if ext_col else ""
             product_mz = fields.get("product m/z", "")
             kind = fields.get("target type", "peptide").casefold() or "peptide"
             if kind == "explicit" and raw and external_id and product_mz:
@@ -362,7 +825,7 @@ def read_targets(path):
             elif target is not candidate:
                 raise ValueError(f"前体 {sequence} / z{z} 重复")
         except (ValueError, KeyError, TypeError) as error:
-            raise ValueError(f"CSV 第 {reader.line_num} 行：{error}") from error
+            raise ValueError(f"CSV 第 {line_num} 行：{error}") from error
     if not targets:
         raise ValueError("靶标 CSV 为空")
     if len({target["kind"] for target in targets.values()}) != 1:

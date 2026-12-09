@@ -1,10 +1,10 @@
 # PRM-PASS 交接文档
 
-本文对应 **PRM-PASS `v1.6.5`**。本机工作目录为 `D:\skyline\PrmWorkbench`。
+本文对应 **PRM-PASS `v1.6.6`**。本机工作目录为 `D:\skyline\PrmWorkbench`。
 
 ## 启动和构建
 
-双击 `PRM-PASS-v1.6.5.exe`。运行需要 Windows、64 位 Python 3.12、Edge WebView2 和 SkylineCmd。当前工作台直接调用 SkylineCmd 完成提取和积分。已构建的前端入口为 `frontend/dist/index.html`，启动程序由 `build_launcher.py` 基于 `launcher/Program.cs` 与 `frontend/package.json` 版本号编译生成。
+双击 `PRM-PASS-v1.6.6.exe`。运行需要 Windows、64 位 Python 3.12、Edge WebView2 和 SkylineCmd。当前工作台直接调用 SkylineCmd 完成提取和积分。已构建的前端入口为 `frontend/dist/index.html`，启动程序由 `build_launcher.py` 基于 `launcher/Program.cs` 与 `frontend/package.json` 版本号编译生成。
 
 从全新源码部署时，在项目目录使用以下命令。已有 `runtime` 和 `frontend/node_modules` 时，可直接从前端构建命令开始。运行时所需 Python 依赖见 `requirements.txt`，本机验收使用 Python 3.12.10、Node.js 24.20.0 和 Skyline 26.1.0.266。
 
@@ -13,14 +13,14 @@ python -m pip install -r requirements.txt --target runtime
 npm.cmd --prefix frontend ci
 npm.cmd --prefix frontend run build
 python build_launcher.py
-& '.\PRM-PASS-v1.6.5.exe' --check
+& '.\PRM-PASS-v1.6.6.exe' --check
 ```
 
 `--check` 验证前端入口、SkylineCmd 能否执行及 Matplotlib 绘图后端。若需指定 SkylineCmd，在 **参数模板 → 本机 Skyline** 配置。更换本地源码或前端构建后，关闭工作台再重新启动，以载入新版代码。
 
 ## 无重标双路定量（v1.6.0 新增）
 
-1. 内置模板 `label-free-prm-1.0`（`无重标 prm-PASEF · 双路定量`）通过顶部 **分析模式** 一键切换，直接读取 Bruker 原始 `prmPasefTargets.csv`（序列支持 `Peptide` 或 `Description` 列，支持长达 60+ aa 非酶切肽段及高电荷前体，自动识别单 `M` 氧化 `+15.994915 Da`）。
+1. 内置模板 `label-free-prm-1.0`（`无重标 prm-PASEF · 双路定量`）通过顶部 **分析模式** 一键切换，兼容 Bruker 原始 CSV、Skyline Transition List 及常见表格（支持 `.csv`/`.tsv`/`.txt` 与逗号/制表符/分号分隔、UTF-8/UTF-16/GB18030，兼容 `M/Z`/`Mass [m/z]`、`RT [s]`/`RT（min）`/`RT`/`Start RT`+`End RT`、`IM[1/K0]`、`Gene`/`Protein`/`External ID`、`Peptide`/`Sequence`/`Description`、可选省略 `m/z`、常见修饰与侧翼残基写法，支持长达 60+ aa 非酶切肽段及高电荷前体，自动识别单 `M` 氧化 `+15.994915 Da`）。
 2. 并行执行 MS1（严格固定单同位素峰 `M`）与 MS2（理论 `b/y` `z=1..3` 发现 → 批次一致共洗脱且 `≥0.025 Da` 非近同质去重 Top-N 碎片锁定，默认 Top 6）。默认采用 **自定义平滑算法2**（9 点 Savitzky–Golay 平滑 + 自适应宽峰基线 + 低谷回弹截断 + `≤3%` 跨越贴靠防过冲；对于高速过采样宽峰的 MS2 自动扩展时间尺度平滑窗口，兼顾尖峰与含肩峰/双峰顶/Pro-Pro 异构宽峰）。
 3. 报告 `quantification.csv` 与 `fragments.csv` 不输出任何 L/H 比值列，直接输出扣背景后的净峰面积并生成 `peak-areas.png`，同时自动生成 `peak-grid-ms1.png` 和 `peak-grid-ms2.png` 全批积分峰形总览图；大样本批次自动省略公共样本前后缀、按样本数自适应分栏与动态 DPI（避免纵向压扁与超出 WebView2 纹理上限），并在结果页「面积图」「积分峰形图」内提供按目标前体逐个切换（大样本批次的积分峰形图默认展开单前体大图，同时可切回全部前体总览并支持铺满宽度与单独导出 PNG，单前体图按需缓存于 `plot-cache/`）；由于 Skyline 26.1 对导入列表使用 `<transition_data>` protobuf 存储，无重标模式的初次结果读取与手动「更新积分」均通过 `label_free.skyr` 报告导出完成。
 

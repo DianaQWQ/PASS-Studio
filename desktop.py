@@ -55,10 +55,14 @@ class DesktopApi:
     def pick(self, kind):
         if kind in ("samples", "output"):
             return self._window.create_file_dialog(webview.FileDialog.FOLDER, allow_multiple=kind == "samples") or []
-        extensions = {"targets": "CSV (*.csv)", "template": "Skyline (*.sky)",
-                      "library": "CSV (*.csv)", "skyline": "可执行程序 (*.exe)"}
+        extensions = {
+            "targets": ("表格文件 (*.csv;*.tsv;*.txt)", "CSV (*.csv)"),
+            "template": ("Skyline (*.sky)",),
+            "library": ("表格文件 (*.csv;*.tsv;*.txt)", "CSV (*.csv)"),
+            "skyline": ("可执行程序 (*.exe)",),
+        }
         return self._window.create_file_dialog(webview.FileDialog.OPEN,
-                                              file_types=(extensions[kind],)) or []
+                                              file_types=extensions[kind]) or []
 
     def preview(self, paths, target, rt_file="", template_id="", sample_inputs=None):
         return self._backend.preview(paths, target, rt_file, template_id, sample_inputs)

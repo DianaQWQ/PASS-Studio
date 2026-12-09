@@ -112,10 +112,14 @@ def configure_rt(template, schedule):
         if abs(row["mz"] - mz) > max(0.01, mz * IDENTITY_PPM / 1e6):
             raise ValueError(f"{prefix}：m/z {row['mz']:.5f} 与 OXT 的 {charge}+ / {label} 前体不符")
         im_range = row["acquisition_im_range"]
-        im = round(sum(im_range) / 2, 6) if im_range else number(precursor.get("explicit_ion_mobility"))
+        im = (
+            round(sum(im_range) / 2, 6) if im_range
+            else (row["im"] if row.get("im") is not None else number(precursor.get("explicit_ion_mobility")))
+        )
         width = row["rt_width"] if row["rt_width"] is not None else 2 * template["review_rt_radius"]
         rt_start, rt_end = rt_bounds(row["rt"], width)
-        targets[key] = dict(sequence=sequence, protein_name=row["external_id"], external_id=row["external_id"],
+        protein_name = row.get("protein_name") or row["external_id"]
+        targets[key] = dict(sequence=sequence, protein_name=protein_name, external_id=row["external_id"],
                             label=label, charge=charge, mz=mz, acquisition_mz=row["mz"],
                             rt=row["rt"], rt_width=width, rt_start=rt_start, rt_end=rt_end, rt_source="采集预设",
                             rt_window_source="模板窗宽" if row["rt_width"] is None else "采集预设",
