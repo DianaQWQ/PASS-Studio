@@ -108,6 +108,7 @@ class ToolboxLauncher:
         env = os.environ.copy()
         env['PASS_STUDIO_HOME'] = str(self._home)
         env['PASS_THEME'] = theme_variant or 'light'
+        env['PASS_APPEARANCE_FILE'] = str((self._home / 'appearance.json').resolve())
         mapping = {
             'fragpipe': 'PASS_FRAGPIPE_DIR',
             'maxquant': 'PASS_MAXQUANT_DIR',
@@ -143,6 +144,10 @@ class ToolboxLauncher:
             if not active or not active.get('entry'):
                 raise ValueError(f'{spec["name"]} 尚未安装 GitHub 托管版本，请在「更新中心」下载或切换到「本机已有目录」。')
             exe = Path(active['entry'])
+            if spec['id'] == 'parquet-converter' and exe.suffix.lower() in ('.cmd', '.bat'):
+                dev_info = detect_dev_installation(spec, str(exe.parent))
+                if dev_info['found'] and dev_info['python']:
+                    return [dev_info['python'], dev_info['entry']], exe.parent, f'托管版 {active["version"]}', False
             if exe.suffix.lower() in ('.bat', '.cmd'):
                 return ['cmd.exe', '/c', str(exe)], exe.parent, f'托管版 {active["version"]}', False
             return [str(exe)], exe.parent, f'托管版 {active["version"]}', False

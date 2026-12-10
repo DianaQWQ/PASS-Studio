@@ -41,13 +41,13 @@
   };
 
   const state = {
-    version: '0.3.0',
+    version: '0.3.1',
     home: '',
     appearance: T.defaultAppearance(),
     engines: [],
     tools: [],
     auth: { authenticated: false, source: 'none', login: '', hasPat: false, detail: '' },
-    selfUpdate: { currentVersion: '0.3.0', repo: 'DianaQWQ/PASS-Studio', frozen: false, remote: null, installTask: null },
+    selfUpdate: { currentVersion: '0.3.1', repo: 'DianaQWQ/PASS-Studio', frozen: false, remote: null, installTask: null },
     prefs: { autoCheckUpdates: true, lastUpdateCheck: '', hasCustomOrder: false, previewMode: false },
     activeView: 'toolbox', // 'toolbox' | 'updates'
     activeFilter: 'all',   // 'all' | 'pass' | 'external' | 'running'

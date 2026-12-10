@@ -36,7 +36,7 @@ from core.launcher import ToolboxLauncher
 
 
 APP_NAME = 'PASS Studio'
-VERSION = '0.3.0'
+VERSION = '0.3.1'
 ROOT = Path(__file__).resolve().parent
 FRONTEND = ROOT / 'frontend'
 ICONS_DIR = FRONTEND / 'icons'

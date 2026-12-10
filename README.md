@@ -1,4 +1,4 @@
-# PASS Studio v0.3.0
+# PASS Studio v0.3.1
 
 蛋白质组学统一桌面工具箱（Cage-Style Omics Desktop Toolbox）——将你所有的自研与常用组学桌面软件收进一个清爽的工具箱，**点击图标即可直接打开各工具的独立窗口**，同时统一管理 GitHub Releases 更新、工作台自更新、历史版本回滚与共享引擎路径。
 
@@ -31,7 +31,7 @@ D:\ProSearch-PASS\.work\ui-env\Scripts\python.exe D:\PASS-Studio\studio.py
 使用统一发布脚本构建单文件 Windows 程序并生成 `.sha256`：
 
 ```powershell
-D:\ProSearch-PASS\.work\ui-env\Scripts\python.exe D:\PASS-Studio\scripts\release_tool.py pass-studio v0.3.0
+D:\ProSearch-PASS\.work\ui-env\Scripts\python.exe D:\PASS-Studio\scripts\release_tool.py pass-studio v0.3.1
 # 加上 --publish 可直接发布到 GitHub Releases
 ```
 

@@ -19,7 +19,7 @@ from pathlib import Path
 from .catalog import find_entry_in_dir, match_release_asset
 
 
-USER_AGENT = 'PASS-Studio/0.3.0'
+USER_AGENT = 'PASS-Studio/0.3.1'
 
 SELF_SPEC: dict = {
     'id': 'pass-studio',

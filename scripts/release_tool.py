@@ -186,13 +186,13 @@ def main() -> int:
         root = Path(r'D:\skyline\PrmWorkbench')
         repo = 'DianaQWQ/PrmWorkbench'
         title = f'PRM PASS {tag}'
-        out_zip = root / '.work' / f'PRM-PASS-{tag}-win64-portable.zip'
+        out_zip = Path(r'D:\PASS-Studio\.work\releases') / f'PRM-PASS-{tag}-win64-portable.zip'
         asset = build_portable_zip(root, out_zip, f'PRM-PASS-{tag}', extra_skip_dirs={'frontend_src', 'launcher'})
     else:
         root = Path(r'D:\skyline\ParquetConverter')
         repo = 'DianaQWQ/ParquetConverter'
         title = f'Parquet Converter {tag}'
-        out_zip = root / '.work' / f'ParquetConverter-{tag}-win64-portable.zip'
+        out_zip = Path(r'D:\PASS-Studio\.work\releases') / f'ParquetConverter-{tag}-win64-portable.zip'
         asset = build_portable_zip(root, out_zip, f'ParquetConverter-{tag}')
 
     sidecar = write_sha256_sidecar(asset)
