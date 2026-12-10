@@ -1391,6 +1391,9 @@ button.dock-heading:hover:not(:disabled) {
 }
 
 .settings-section { display: grid; gap: 20px; }
+.local-appearance-controls { display: grid; gap: 20px; transition: opacity .16s ease; }
+.local-appearance-controls.studio-locked { opacity: .52; pointer-events: none; user-select: none; }
+.studio-sync-card { border-color: color-mix(in srgb, var(--accent) 42%, var(--line)); background: color-mix(in srgb, var(--accent) 5%, var(--paper)); }
 .section-title h3 {
   color: var(--strong);
   font-size: var(--s-xl);

@@ -154,6 +154,12 @@ def find_installation(selection: str) -> Path:
 
 
 def detect_installation() -> str:
+    env_dir = (os.environ.get('PASS_FRAGPIPE_DIR') or '').strip()
+    if env_dir:
+        try:
+            return str(find_installation(env_dir))
+        except JobError:
+            pass
     local = Path(os.environ['LOCALAPPDATA'])
     bases = (state_folder() / 'engines', Path(os.environ['ProgramFiles']), local / 'Programs', local)
     for base in bases:

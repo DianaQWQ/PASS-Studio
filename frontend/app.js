@@ -276,6 +276,7 @@ function defaultAppearance() {
     reducedMotion: false,
     sidebarWidth: 272,
     sidebarCollapsed: false,
+    overrideStudio: false,
   };
 }
 
@@ -304,6 +305,7 @@ function normalizeAppearance(raw) {
   out.reducedMotion = Boolean(out.reducedMotion);
   out.sidebarWidth = Math.min(420, Math.max(216, Number(out.sidebarWidth) || 272));
   out.sidebarCollapsed = Boolean(out.sidebarCollapsed);
+  out.overrideStudio = Boolean(out.overrideStudio);
   return out;
 }
 
@@ -312,6 +314,7 @@ function normalizeAppearance(raw) {
    ------------------------------------------------------------------------- */
 let settings = {};
 let appearance = defaultAppearance();
+let studioContext = { managed: false, following: false, fragpipeEnv: '', fastaEnv: '' };
 let presets = {};
 let samples = [];
 let sampleTypes = [];
@@ -395,8 +398,11 @@ function applyAppearance(persist = false) {
   // Update theme labels
   const presetObj = PRESET_MAP[activeTheme.preset];
   const presetName = presetObj?.name || '自定义';
-  byId('nav-theme-badge').textContent = presetName.split('·')[0].trim();
-  byId('status-theme-label').textContent = `${presetName.split('·')[0].trim()} · ${variant === 'dark' ? '深色' : '浅色'}`;
+  const followingStudio = Boolean(studioContext.managed && !appearance.overrideStudio);
+  byId('nav-theme-badge').textContent = followingStudio ? 'Studio 同步' : presetName.split('·')[0].trim();
+  byId('status-theme-label').textContent = followingStudio
+    ? `Studio · ${presetName.split('·')[0].trim()} · ${variant === 'dark' ? '深色' : '浅色'}`
+    : `${presetName.split('·')[0].trim()} · ${variant === 'dark' ? '深色' : '浅色'}`;
   byId('theme-toggle-label').textContent = variant === 'dark' ? '深色外观' : '浅色外观';
   byId('theme-toggle-icon').innerHTML = variant === 'dark'
     ? '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>'
@@ -460,6 +466,22 @@ function populatePresetSelects() {
 }
 
 function renderAppearanceControls(variant) {
+  const studioCard = byId('studio-theme-card');
+  const localControls = byId('local-appearance-controls');
+  if (studioCard) {
+    studioCard.hidden = !studioContext.managed;
+    const override = Boolean(appearance.overrideStudio);
+    byId('toggle-override-studio').checked = override;
+    byId('studio-sync-title').textContent = override
+      ? '已开启 ProSearch PASS 独立外观覆盖'
+      : '正在同步 PASS Studio 全局外观';
+    byId('studio-sync-desc').textContent = override
+      ? '当前使用本软件独立配色，不随 PASS Studio 切换；关闭此开关即可立即恢复跟随 Studio。'
+      : '当前由 PASS Studio 启动，主题、强调色与字号自动与工作台保持一致；开启右侧开关可仅为本软件使用独立配色。';
+    if (localControls) {
+      localControls.classList.toggle('studio-locked', studioContext.managed && !override);
+    }
+  }
   document.querySelectorAll('[data-theme-mode]').forEach(btn => {
     btn.setAttribute('aria-pressed', String(btn.dataset.themeMode === appearance.mode));
   });
@@ -1061,8 +1083,34 @@ bindSidebarResize();
 
 // Quick light/dark toggle in sidebar footer
 byId('sidebar-quick-theme').addEventListener('click', () => {
+  if (studioContext.managed && !appearance.overrideStudio) {
+    appearance.overrideStudio = true;
+    byId('footer-status').textContent = '已切换为 ProSearch PASS 独立外观';
+  }
   appearance.mode = currentVariant() === 'dark' ? 'light' : 'dark';
   applyAppearance(true);
+});
+
+async function syncAppearanceFromStudio() {
+  if (!connected || !studioContext.managed || appearance.overrideStudio) return;
+  const res = await command('get_studio_appearance');
+  if (!res || !res.managed) return;
+  const { sidebarWidth, sidebarCollapsed } = appearance;
+  appearance = normalizeAppearance({ ...(res.appearance || {}), sidebarWidth, sidebarCollapsed, overrideStudio: false });
+  applyAppearance(false);
+}
+
+byId('toggle-override-studio').addEventListener('change', async e => {
+  const override = e.target.checked;
+  appearance.overrideStudio = override;
+  if (!override) {
+    await syncAppearanceFromStudio();
+  }
+  applyAppearance(true);
+});
+
+window.addEventListener('focus', () => {
+  syncAppearanceFromStudio();
 });
 
 // Appearance settings bindings
@@ -1124,8 +1172,8 @@ byId('toggle-reduced-motion').addEventListener('change', e => {
   applyAppearance(true);
 });
 byId('reset-appearance').addEventListener('click', () => {
-  const { sidebarWidth, sidebarCollapsed } = appearance;
-  appearance = { ...defaultAppearance(), sidebarWidth, sidebarCollapsed };
+  const { sidebarWidth, sidebarCollapsed, overrideStudio } = appearance;
+  appearance = { ...defaultAppearance(), sidebarWidth, sidebarCollapsed, overrideStudio };
   applyAppearance(true);
 });
 
@@ -1235,6 +1283,7 @@ async function initialize() {
   settings = initial.settings;
   presets = initial.presets;
   sampleTypes = initial.sampleTypes;
+  studioContext = initial.studioContext || studioContext;
   if (initial.appearance && Object.keys(initial.appearance).length) {
     appearance = normalizeAppearance(initial.appearance);
   }

@@ -16,7 +16,7 @@ from prosearch import (APP_NAME, DATA_TYPES, DEFAULT_PRESET, WORKFLOW_PRESETS, F
                        prepare_job, read_manifest, state_folder, write_json)
 
 
-VERSION = '0.4.0'
+VERSION = '0.4.1'
 ROOT = Path(__file__).resolve().parent
 FRONTEND = ROOT / 'frontend'
 PATH_FIELDS = {
@@ -89,9 +89,40 @@ def _apply_dwm_chrome(window, payload: dict) -> None:
         pass
 
 
+def _read_studio_appearance() -> tuple[bool, dict]:
+    """Read shared Cage appearance injected by PASS Studio (PASS_APPEARANCE_FILE / PASS_THEME)."""
+    app_file = (os.environ.get('PASS_APPEARANCE_FILE') or '').strip()
+    env_theme = (os.environ.get('PASS_THEME') or '').strip().lower()
+    studio_home = (os.environ.get('PASS_STUDIO_HOME') or '').strip()
+    managed = bool(app_file or studio_home or env_theme in ('light', 'dark'))
+    if not managed:
+        return False, {}
+    if app_file:
+        p = Path(app_file).expanduser()
+        if p.is_file():
+            try:
+                loaded = json.loads(p.read_text(encoding='utf-8-sig'))
+                if isinstance(loaded, dict):
+                    shared = {k: v for k, v in loaded.items() if k not in ('sidebarWidth', 'sidebarCollapsed', 'overrideStudio')}
+                    return True, shared
+            except (OSError, ValueError):
+                pass
+    if env_theme in ('light', 'dark'):
+        return True, {'mode': env_theme}
+    return True, {}
+
+
 def _initial_background(home: Path) -> str:
+    local_data = {}
     try:
-        data = json.loads((home / 'appearance.json').read_text(encoding='utf-8'))
+        loaded = json.loads((home / 'appearance.json').read_text(encoding='utf-8-sig'))
+        if isinstance(loaded, dict):
+            local_data = loaded
+    except (OSError, ValueError, TypeError):
+        pass
+    managed, studio_data = _read_studio_appearance()
+    data = studio_data if (managed and not local_data.get('overrideStudio') and studio_data) else local_data
+    try:
         if isinstance(data, dict):
             mode = data.get('mode', 'light')
             if mode == 'dark':
@@ -120,18 +151,44 @@ class DesktopApi:
         self._lines = deque(maxlen=4000)
         self._last_chrome: dict = {}
 
-    def _load_appearance(self) -> dict:
+    def _load_local_appearance(self) -> dict:
         try:
-            loaded = json.loads((self._home / 'appearance.json').read_text(encoding='utf-8'))
+            loaded = json.loads((self._home / 'appearance.json').read_text(encoding='utf-8-sig'))
             if isinstance(loaded, dict):
                 return loaded
         except (OSError, ValueError):
             pass
         return {}
 
+    def _effective_appearance(self) -> tuple[dict, dict]:
+        local_data = self._load_local_appearance()
+        managed, studio_data = _read_studio_appearance()
+        override = bool(local_data.get('overrideStudio', False))
+        studio_ctx = {
+            'managed': managed,
+            'following': bool(managed and not override),
+            'fragpipeEnv': (os.environ.get('PASS_FRAGPIPE_DIR') or '').strip(),
+            'fastaEnv': (os.environ.get('PASS_FASTA_DIR') or '').strip(),
+        }
+        if managed and not override:
+            merged = dict(studio_data)
+            for key in ('sidebarWidth', 'sidebarCollapsed'):
+                if key in local_data:
+                    merged[key] = local_data[key]
+            merged['overrideStudio'] = False
+            return merged, studio_ctx
+        out = dict(local_data)
+        out['overrideStudio'] = override
+        return out, studio_ctx
+
+    def get_studio_appearance(self):
+        managed, studio_data = _read_studio_appearance()
+        return {'managed': managed, 'appearance': studio_data}
+
     def initialize(self):
         settings = dict.fromkeys(SETTING_FIELDS, '')
-        settings.update(installation=detect_installation(), output_parent=str(self._home / 'runs'))
+        detected_fp = detect_installation()
+        settings.update(installation=detected_fp, output_parent=str(self._home / 'runs'))
         saved = {}
         try:
             loaded = json.loads((self._home / 'settings.json').read_text(encoding='utf-8'))
@@ -140,13 +197,22 @@ class DesktopApi:
         except (OSError, ValueError):
             pass
         settings.update({key: saved[key] for key in settings if isinstance(saved.get(key), str)})
+        if not settings['installation'] and detected_fp:
+            settings['installation'] = detected_fp
+        elif settings['installation'] and detected_fp:
+            try:
+                find_installation(settings['installation'])
+            except JobError:
+                settings['installation'] = detected_fp
         if 'preset' not in saved and not settings['workflow']:
             settings['preset'] = DEFAULT_PRESET
         elif settings['preset'] not in WORKFLOW_PRESETS:
             settings['preset'] = ''
+        eff_appearance, studio_ctx = self._effective_appearance()
         return {
             'settings': settings,
-            'appearance': self._load_appearance(),
+            'appearance': eff_appearance,
+            'studioContext': studio_ctx,
             'sampleTypes': DATA_TYPES,
             'version': VERSION,
             'presets': {key: {'title': item['title'], 'detail': item['detail']}
@@ -168,7 +234,17 @@ class DesktopApi:
         try:
             with self._lock:
                 self._home.mkdir(parents=True, exist_ok=True)
-                write_json(self._home / 'appearance.json', appearance)
+                managed, _ = _read_studio_appearance()
+                if managed and not appearance.get('overrideStudio', False):
+                    # Preserve user's own standalone theme while recording overrideStudio=False + layout
+                    existing = self._load_local_appearance()
+                    existing['overrideStudio'] = False
+                    for key in ('sidebarWidth', 'sidebarCollapsed'):
+                        if key in appearance:
+                            existing[key] = appearance[key]
+                    write_json(self._home / 'appearance.json', existing)
+                else:
+                    write_json(self._home / 'appearance.json', appearance)
         except OSError as exc:
             return {'error': str(exc)}
         return {}
@@ -275,7 +351,12 @@ class DesktopApi:
         import webview
 
         types = PATH_FIELDS[kind]
-        candidate = Path(value).expanduser() if value else None
+        initial_val = value
+        if not initial_val and kind == 'fasta':
+            initial_val = (os.environ.get('PASS_FASTA_DIR') or '').strip()
+        elif not initial_val and kind == 'installation':
+            initial_val = (os.environ.get('PASS_FRAGPIPE_DIR') or '').strip()
+        candidate = Path(initial_val).expanduser() if initial_val else None
         directory = (candidate if candidate.is_dir() else candidate.parent) if candidate else None
         options = {'allow_multiple': kind == 'raw'}
         if directory and directory.is_dir():

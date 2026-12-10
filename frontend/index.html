@@ -404,6 +404,17 @@
           <p>复刻 Cage 的语义色彩引擎，内置 14 套预设（含编辑器、阅读与无障碍色板），并实时同步 Windows 标题栏。</p>
         </div>
 
+        <div class="settings-card studio-sync-card" id="studio-theme-card" hidden>
+          <div class="settings-row">
+            <div class="settings-row-copy">
+              <strong id="studio-sync-title">正在同步 PASS Studio 全局外观</strong>
+              <small id="studio-sync-desc">当前由 PASS Studio 启动，主题、强调色与字号自动与工作台保持一致；开启右侧开关可仅为 ProSearch PASS 使用独立配色。</small>
+            </div>
+            <input type="checkbox" class="cage-switch" id="toggle-override-studio" aria-label="允许本软件单独覆盖外观">
+          </div>
+        </div>
+
+        <div id="local-appearance-controls" class="local-appearance-controls">
         <div class="settings-card">
           <div class="settings-row">
             <div class="settings-row-copy">
@@ -507,6 +518,7 @@
 
         <div>
           <button type="button" id="reset-appearance">恢复默认外观（Codex）</button>
+        </div>
         </div>
       </div>
 
