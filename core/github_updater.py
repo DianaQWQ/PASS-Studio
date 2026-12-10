@@ -19,7 +19,7 @@ from pathlib import Path
 from .catalog import find_entry_in_dir, match_release_asset
 
 
-USER_AGENT = 'PASS-Studio/0.3.1'
+USER_AGENT = 'PASS-Studio/0.4.0'
 
 SELF_SPEC: dict = {
     'id': 'pass-studio',
@@ -294,6 +294,19 @@ def install_module_release(
             'installed_at': datetime.now().astimezone().isoformat(),
         }
         (stage_dir / 'release-meta.json').write_text(json.dumps(meta, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+        plugin_manifest = {
+            'schema': 'pass-plugin/v1',
+            'id': spec['id'],
+            'name': spec['name'],
+            'version': tag,
+            'category': spec.get('category', ''),
+            'repo': spec.get('repo', ''),
+            'runtime': 'shared-python312' if spec.get('usesSharedPython') else 'self-contained',
+            'entry': rel_entry,
+            'sha256': actual_sha,
+            'installedAt': meta['installed_at'],
+        }
+        (stage_dir / 'pass-plugin.json').write_text(json.dumps(plugin_manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
 
         if target_dir.exists():
             shutil.rmtree(target_dir)

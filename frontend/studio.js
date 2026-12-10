@@ -41,17 +41,21 @@
   };
 
   const state = {
-    version: '0.3.1',
+    version: '0.4.0',
     home: '',
+    suite: { root: '', configDir: '', pluginsDir: '', portable: false },
     appearance: T.defaultAppearance(),
     engines: [],
+    runtime: { kind: 'none', ready: false, portableReady: false, detail: '', path: '' },
+    runtimeTask: null,
     tools: [],
     auth: { authenticated: false, source: 'none', login: '', hasPat: false, detail: '' },
-    selfUpdate: { currentVersion: '0.3.1', repo: 'DianaQWQ/PASS-Studio', frozen: false, remote: null, installTask: null },
+    selfUpdate: { currentVersion: '0.4.0', repo: 'DianaQWQ/PASS-Studio', frozen: false, remote: null, installTask: null },
     prefs: { autoCheckUpdates: true, lastUpdateCheck: '', hasCustomOrder: false, previewMode: false },
     activeView: 'toolbox', // 'toolbox' | 'updates'
     activeFilter: 'all',   // 'all' | 'pass' | 'external' | 'running'
     searchQuery: '',
+    showMissingExternal: false,
     modalToolId: null,
     checkingUpdates: false,
     pollTimer: null,
@@ -191,7 +195,10 @@
 
   function applyStatePayload(res) {
     if (!res || typeof res !== 'object') return;
+    if (res.suite) state.suite = res.suite;
     if (Array.isArray(res.engines)) state.engines = res.engines;
+    if (res.runtime) state.runtime = res.runtime;
+    if ('runtimeTask' in res) state.runtimeTask = res.runtimeTask;
     if (Array.isArray(res.tools)) state.tools = res.tools;
     if (res.auth) state.auth = res.auth;
     if (res.selfUpdate) state.selfUpdate = res.selfUpdate;
@@ -401,21 +408,36 @@
 
   function renderToolTile(tool, allowDrag = true) {
     const running = Boolean(tool.process && tool.process.running);
+    const task = tool.installTask;
+    const installing = Boolean(task && ['downloading', 'verifying', 'installing'].includes(task.state));
+    const canQuickInstall = Boolean(!tool.ready && tool.kind === 'pass' && tool.repo);
     const upd = hasUpdateAvailable(tool);
+
     let pillHtml = '';
-    if (running) {
+    if (installing) {
+      const pct = Math.round(task.percent || 0);
+      pillHtml = `<span class="tile-pill install">${task.state === 'verifying' ? '校验中' : task.state === 'installing' ? '解压中' : `${pct}%`}</span>`;
+    } else if (running) {
       pillHtml = `<span class="tile-pill running"><span class="status-dot running"></span>运行中</span>`;
     } else if (upd) {
       pillHtml = `<span class="tile-pill update">有更新</span>`;
+    } else if (canQuickInstall) {
+      pillHtml = `<span class="tile-pill install">未安装</span>`;
     } else if (!tool.ready) {
       pillHtml = `<span class="tile-pill missing">待配置</span>`;
     }
 
-    const cue = running ? '前置窗口 ↗' : '打开 ↗';
-    const cls = ['tool-tile', running ? 'is-running' : '', !tool.ready ? 'is-missing' : ''].filter(Boolean).join(' ');
+    const cue = installing ? '安装中…' : running ? '前置窗口 ↗' : canQuickInstall ? '点击安装 ⬇' : '打开 ↗';
+    const cls = ['tool-tile', running ? 'is-running' : '', (!tool.ready && !canQuickInstall && !installing) ? 'is-missing' : ''].filter(Boolean).join(' ');
+    const progressHtml = installing
+      ? `<div class="tile-progress-track"><div class="tile-progress-fill" style="width:${Math.min(100, Math.max(6, task.percent || 0))}%"></div></div>`
+      : '';
+    const tileTitle = canQuickInstall
+      ? `点击下载并安装 ${tool.name} 到插件目录（右键或点 ⚙ 配置）`
+      : `点击打开 ${tool.name} 独立窗口（拖拽可调整顺序 · 右键或点 ⚙ 管理）`;
 
     return `
-      <div class="${cls}" role="button" tabindex="0" ${allowDrag ? 'draggable="true"' : ''} data-launch="${esc(tool.id)}" data-tool-tile="${esc(tool.id)}" data-group="${esc(tool.group)}" title="点击打开 ${esc(tool.name)} 独立窗口（拖拽可调整顺序 · 右键或点 ⚙ 管理）">
+      <div class="${cls}" role="button" tabindex="0" ${allowDrag ? 'draggable="true"' : ''} data-launch="${esc(tool.id)}" data-tool-tile="${esc(tool.id)}" data-group="${esc(tool.group)}" title="${esc(tileTitle)}">
         <div class="tool-tile-top">
           ${renderIconFrame(tool)}
           <div class="tool-tile-controls">
@@ -431,9 +453,10 @@
           </div>
           <div class="tool-cat-line"><span>${esc(tool.category || '工具')}</span></div>
           <p class="tool-desc">${esc(tool.tagline || '')}</p>
+          ${progressHtml}
         </div>
         <div class="tool-tile-foot">
-          <span class="tool-ver-label" title="${esc(sourceShortLabel(tool))}">${esc(sourceShortLabel(tool))}</span>
+          <span class="tool-ver-label" title="${esc(installing ? (task.message || '安装中') : sourceShortLabel(tool))}">${esc(installing ? (task.message || '安装中…') : sourceShortLabel(tool))}</span>
           <span class="tool-launch-cue">${cue}</span>
         </div>
       </div>
@@ -572,12 +595,21 @@
         `;
       }
       if (extTools.length) {
+        const readyExt = extTools.filter((t) => t.ready);
+        const missingExt = extTools.filter((t) => !t.ready);
+        const shownExt = (missingExt.length && readyExt.length && !state.showMissingExternal) ? readyExt : extTools;
+        const missingBtn = (missingExt.length && readyExt.length)
+          ? `<button type="button" class="quiet-button" id="toggle-missing-ext">${state.showMissingExternal ? '收起未检测到的软件' : `显示未检测到 (${missingExt.length})`}</button>`
+          : '';
         html += `
           <div class="section-bar">
-            <h2>常用外部组学软件 <span class="section-count">${extTools.length}</span></h2>
-            <span>自动探测本机安装位置 · 拖拽排序 · 可随时点击「+ 添加工具」扩充</span>
+            <h2>常用外部组学软件 <span class="section-count">${shownExt.length}</span></h2>
+            <div class="section-bar-right">
+              ${missingBtn}
+              <span>自动探测本机安装位置 · 拖拽排序</span>
+            </div>
           </div>
-          <div class="toolbox-grid">${extTools.map((t) => renderToolTile(t, true)).join('')}</div>
+          <div class="toolbox-grid">${shownExt.map((t) => renderToolTile(t, true)).join('')}</div>
         `;
       }
       if (customTools.length) {
@@ -645,9 +677,28 @@
       });
     }
 
-    const readyCount = state.engines.filter((e) => e.ready).length;
-    $('toolbox-engine-count').textContent = `${readyCount}/${state.engines.length}`;
-    $('toolbox-engines').innerHTML = state.engines.map((eng) => `
+    const toggleMissBtn = $('toggle-missing-ext');
+    if (toggleMissBtn) {
+      toggleMissBtn.addEventListener('click', () => {
+        state.showMissingExternal = !state.showMissingExternal;
+        renderToolbox();
+      });
+    }
+
+    const rt = state.runtime || {};
+    const readyCount = state.engines.filter((e) => e.ready).length + (rt.ready ? 1 : 0);
+    const totalStrip = state.engines.length + 1;
+    $('toolbox-engine-count').textContent = `${readyCount}/${totalStrip}`;
+    const rtTile = `
+      <button type="button" class="engine-tile" data-open-engines="1" title="${esc(rt.path || rt.detail || '')}">
+        <div class="engine-tile-head">
+          <strong>Python 3.12</strong>
+          <span class="status-dot ${rt.portableReady ? 'open' : rt.ready ? 'update' : 'checking'}"></span>
+        </div>
+        <small>${esc(rt.portableReady ? `便携 ${rt.version} 就绪` : rt.kind === 'system' ? '系统 3.12（可转便携）' : '点击一键部署便携版')}</small>
+      </button>
+    `;
+    $('toolbox-engines').innerHTML = rtTile + state.engines.map((eng) => `
       <button type="button" class="engine-tile" data-open-engines="1" title="${esc(eng.path || eng.detail)}">
         <div class="engine-tile-head">
           <strong>${esc(eng.name)}</strong>
@@ -661,10 +712,36 @@
     });
   }
 
-  // --- Launch & Stop Actions ---
+  // --- Launch, Click-to-Install & Stop Actions ---
+  async function installLatestTool(toolId) {
+    const tool = toolById(toolId);
+    if (!tool) return;
+    notify('');
+    setBusy(true);
+    setFeedback(`正在获取 ${tool.name} 最新版本并安装到插件目录…`);
+    try {
+      const res = await api('install_latest_tool', toolId);
+      applyStatePayload(res);
+      setFeedback(`已开始下载安装 ${tool.name}（自动校验 SHA-256）…`);
+    } catch (err) {
+      notify(err.message);
+      setFeedback(`安装 ${tool.name} 失败`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function launchTool(toolId, forceNew = false) {
     const tool = toolById(toolId);
     if (!tool) return;
+    const task = tool.installTask;
+    if (task && ['downloading', 'verifying', 'installing'].includes(task.state)) {
+      setFeedback(`${tool.name} 正在安装中（${Math.round(task.percent || 0)}%），请稍候…`);
+      return;
+    }
+    if (!tool.ready && tool.kind === 'pass' && tool.repo && !forceNew) {
+      return installLatestTool(toolId);
+    }
     notify('');
     setFeedback(`正在启动 ${tool.name}…`);
     try {
@@ -1391,6 +1468,44 @@
   }
 
   function renderEnginesSettings() {
+    // 1. Unified Shared Portable Python 3.12 Runtime Card
+    const rt = state.runtime || {};
+    const rTask = state.runtimeTask;
+    const rBusy = Boolean(rTask && rTask.state === 'installing');
+    $('runtime-title').textContent = rt.portableReady
+      ? `统一共享 Python ${rt.version || '3.12'} 运行时（便携就绪）`
+      : '统一共享 Python 3.12 运行时（供 PRM PASS / Parquet 转换器共用）';
+    $('runtime-detail').textContent = rt.detail || '正在检测…';
+    const rtBtn = $('runtime-install-btn');
+    rtBtn.disabled = rBusy;
+    rtBtn.textContent = rBusy ? '部署中…' : rt.portableReady ? '重新部署 / 修复' : '一键部署便携 Python 3.12';
+    rtBtn.classList.toggle('primary', !rt.portableReady);
+
+    const pBox = $('runtime-progress-box');
+    if (rBusy) {
+      pBox.hidden = false;
+      pBox.innerHTML = `
+        <div>
+          <div style="display:flex;justify-content:space-between;font-size:.8rem;margin-bottom:6px">
+            <span>${esc(rTask.message)}</span>
+            <span>${Math.round(rTask.percent || 0)}%</span>
+          </div>
+          <div class="update-progress-track"><div class="update-progress-fill" style="width:${Math.min(100, Math.max(4, rTask.percent || 0))}%"></div></div>
+        </div>`;
+    } else if (rTask && rTask.state === 'done') {
+      pBox.hidden = false;
+      pBox.innerHTML = `<div class="form-hint" style="color:var(--success);font-weight:540">✓ ${esc(rTask.message)}（路径：<code>${esc(rt.portableDir || '')}</code>）</div>`;
+    } else if (rTask && rTask.state === 'error') {
+      pBox.hidden = false;
+      pBox.innerHTML = `<div class="start-error">${esc(rTask.error)}</div>`;
+    } else if (rt.portableReady) {
+      pBox.hidden = false;
+      pBox.innerHTML = `<div class="form-hint">共享目录：<code>${esc(rt.portableDir || '')}</code>（不写系统注册表，随套件文件夹一起便携迁移）</div>`;
+    } else {
+      pBox.hidden = true;
+    }
+
+    // 2. External Shared Omics Engines
     const ready = state.engines.filter((e) => e.ready).length;
     const total = state.engines.length;
     const sum = $('engines-summary');
@@ -1459,6 +1574,7 @@
 
   // --- Polling when any process or install task (incl. self-update) is active ---
   function needsPolling() {
+    if (state.runtimeTask && state.runtimeTask.state === 'installing') return true;
     const selfTask = state.selfUpdate && state.selfUpdate.installTask;
     if (selfTask && ['downloading', 'verifying', 'installing'].includes(selfTask.state)) return true;
     return state.tools.some((t) =>
@@ -1630,6 +1746,19 @@
     $('about-open-home').addEventListener('click', () => {
       if (state.home) api('open_folder', state.home).catch((e) => notify(e.message));
     });
+    $('about-open-plugins').addEventListener('click', () => {
+      if (state.suite && state.suite.pluginsDir) api('open_folder', state.suite.pluginsDir).catch((e) => notify(e.message));
+    });
+    $('runtime-install-btn').addEventListener('click', async () => {
+      notify('');
+      try {
+        const res = await api('install_shared_runtime');
+        applyStatePayload(res);
+        setFeedback('正在部署统一便携 Python 3.12 运行时（含 matplotlib）…');
+      } catch (err) {
+        notify(err.message);
+      }
+    });
 
     // Layout & Auto-Check preferences
     $('pref-auto-check').addEventListener('change', async (e) => {
@@ -1798,17 +1927,22 @@
     bindEvents();
     try {
       const init = await api('studio_initialize');
-      state.version = init.version || '0.3.0';
+      state.version = init.version || '0.4.0';
       state.home = init.home || '';
+      state.suite = init.suite || state.suite;
       state.appearance = T.normalizeAppearance(init.appearance || {});
       state.engines = init.engines || [];
+      state.runtime = init.runtime || state.runtime;
+      state.runtimeTask = init.runtimeTask || null;
       state.tools = init.tools || [];
       state.auth = init.auth || state.auth;
       state.selfUpdate = init.selfUpdate || state.selfUpdate;
       state.prefs = init.prefs || state.prefs;
 
-      $('about-version').textContent = `PASS Studio v${state.version}`;
-      $('about-home').textContent = state.home;
+      $('about-version').textContent = `PASS Studio v${state.version} · ${state.suite.portable ? '便携单目录模式' : '用户目录模式'}`;
+      $('about-mode-title').textContent = state.suite.portable ? '便携套件根目录' : '套件配置目录';
+      $('about-home').textContent = state.suite.root || state.home;
+      $('about-plugins').textContent = state.suite.pluginsDir || '';
 
       applyAppearance(false);
       renderAll();

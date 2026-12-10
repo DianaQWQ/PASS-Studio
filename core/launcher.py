@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .catalog import detect_dev_installation, scan_local_installation, scan_managed_versions
+from .runtime import resolve_python312
 
 
 def _process_tree_pids(root_pid: int) -> set[int]:
@@ -96,19 +97,26 @@ def _focus_windows_for_pid(pid: int) -> bool:
 
 
 class ToolboxLauncher:
-    """Launches any PASS tool, external omics app, or custom app in its own independent window."""
+    """Launches any PASS plugin, external omics app, or custom app in its own independent window."""
 
-    def __init__(self, home: Path, modules_root: Path):
-        self._home = home
-        self._modules_root = modules_root
+    def __init__(self, suite_root: Path, config_dir: Path, plugins_root: Path):
+        self._suite_root = suite_root
+        self._config_dir = config_dir
+        self._plugins_root = plugins_root
         self._lock = threading.Lock()
         self._procs: dict[str, dict] = {}
 
     def _build_env(self, shared_engines: dict[str, str], theme_variant: str) -> dict[str, str]:
         env = os.environ.copy()
-        env['PASS_STUDIO_HOME'] = str(self._home)
+        env['PASS_SUITE_ROOT'] = str(self._suite_root)
+        env['PASS_STUDIO_HOME'] = str(self._config_dir)
+        env['PASS_PLUGINS_DIR'] = str(self._plugins_root)
         env['PASS_THEME'] = theme_variant or 'light'
-        env['PASS_APPEARANCE_FILE'] = str((self._home / 'appearance.json').resolve())
+        env['PASS_APPEARANCE_FILE'] = str((self._config_dir / 'appearance.json').resolve())
+        py_dir, _ = resolve_python312(self._suite_root)
+        if py_dir is not None:
+            env['PASS_PYTHON_DIR'] = str(py_dir)
+            env['PRM_PASS_PYTHON'] = str(py_dir)
         mapping = {
             'fragpipe': 'PASS_FRAGPIPE_DIR',
             'maxquant': 'PASS_MAXQUANT_DIR',
@@ -121,6 +129,20 @@ class ToolboxLauncher:
             if val:
                 env[var] = val
         return env
+
+    def _shared_python_launch(self, plugin_dir: Path, label_prefix: str) -> tuple[list[str], Path, str, bool] | None:
+        desktop_py = plugin_dir / 'desktop.py'
+        if not desktop_py.is_file():
+            return None
+        py_dir, kind = resolve_python312(self._suite_root)
+        if py_dir is None:
+            raise ValueError(
+                '尚未部署统一共享 Python 3.12 运行时，请在「共享引擎与运行时」点击「一键部署便携 Python 3.12」。'
+            )
+        pyw = py_dir / 'pythonw.exe'
+        py_exe = pyw if pyw.is_file() else (py_dir / 'python.exe')
+        rt_tag = '共享便携 Python 3.12' if kind == 'portable' else '系统 Python 3.12'
+        return [str(py_exe), str(desktop_py)], plugin_dir, f'{label_prefix} · {rt_tag}', False
 
     def resolve_plan(self, spec: dict, cfg: dict) -> tuple[list[str], Path, str, bool]:
         """Return (cmd, cwd, label, use_shell_open)."""
@@ -137,20 +159,20 @@ class ToolboxLauncher:
                 return ['cmd.exe', '/c', str(p)], p.parent, p.name, False
             return [str(p)], p.parent, p.name, False
 
-        source = cfg.get('source', 'local')
+        source = cfg.get('source', 'managed')
         if source == 'managed':
-            info = scan_managed_versions(self._modules_root, spec)
+            info = scan_managed_versions(self._plugins_root, spec)
             active = next((v for v in info['versions'] if v['active']), None)
             if not active or not active.get('entry'):
-                raise ValueError(f'{spec["name"]} 尚未安装 GitHub 托管版本，请在「更新中心」下载或切换到「本机已有目录」。')
+                raise ValueError(f'{spec["name"]} 尚未安装托管插件，请点击卡片直接下载安装或前往「更新与版本中心」。')
             exe = Path(active['entry'])
-            if spec['id'] == 'parquet-converter' and exe.suffix.lower() in ('.cmd', '.bat'):
-                dev_info = detect_dev_installation(spec, str(exe.parent))
-                if dev_info['found'] and dev_info['python']:
-                    return [dev_info['python'], dev_info['entry']], exe.parent, f'托管版 {active["version"]}', False
+            if spec.get('usesSharedPython'):
+                plan = self._shared_python_launch(exe.parent, f'托管插件 {active["version"]}')
+                if plan:
+                    return plan
             if exe.suffix.lower() in ('.bat', '.cmd'):
-                return ['cmd.exe', '/c', str(exe)], exe.parent, f'托管版 {active["version"]}', False
-            return [str(exe)], exe.parent, f'托管版 {active["version"]}', False
+                return ['cmd.exe', '/c', str(exe)], exe.parent, f'托管插件 {active["version"]}', False
+            return [str(exe)], exe.parent, f'托管插件 {active["version"]}', False
 
         if source == 'dev':
             dev_dir = cfg.get('devDir') or spec.get('defaultDevDir', '')
@@ -158,7 +180,12 @@ class ToolboxLauncher:
             if not info['found']:
                 raise ValueError(f'{spec["name"]} 源码开发目录不可用：{info["detail"]}')
             root = Path(dev_dir).expanduser().resolve()
-            py = info['python'] or sys.executable
+            py = info['python']
+            if not py:
+                py_dir, _ = resolve_python312(self._suite_root)
+                if py_dir is not None:
+                    py = str(py_dir / 'pythonw.exe')
+            py = py or sys.executable
             if spec.get('devModule'):
                 return [py, '-m', spec['devModule']], root, f'源码模式 ({root.name})', False
             return [py, str(root / spec['devEntry'])], root, f'源码模式 ({root.name})', False
@@ -167,13 +194,12 @@ class ToolboxLauncher:
         local_dir = cfg.get('localDir') or spec.get('defaultLocalDir', '')
         info = scan_local_installation(spec, local_dir)
         if not info['found'] or not info.get('entry'):
-            raise ValueError(f'在 {local_dir or "本机目录"} 未找到 {spec["name"]} 可执行程序。请点击 ⚙ 配置路径或从更新中心下载。')
+            raise ValueError(f'在 {local_dir or "本机目录"} 未找到 {spec["name"]} 可执行程序。请点击 ⚙ 配置路径或切换到托管插件。')
         exe = Path(info['entry'])
-        # Special clean launch for ParquetConverter: invoke pythonw desktop.py directly when available (no flashing cmd!)
-        if spec['id'] == 'parquet-converter' and exe.suffix.lower() in ('.cmd', '.bat'):
-            dev_info = detect_dev_installation(spec, local_dir)
-            if dev_info['found'] and dev_info['python']:
-                return [dev_info['python'], dev_info['entry']], exe.parent, '本机版 (Python 3.12)', False
+        if spec.get('usesSharedPython'):
+            plan = self._shared_python_launch(exe.parent, f'本机版 {info["current"]}')
+            if plan:
+                return plan
         if exe.suffix.lower() in ('.bat', '.cmd'):
             return ['cmd.exe', '/c', str(exe)], exe.parent, f'本机版 {info["current"]}', False
         return [str(exe)], exe.parent, f'本机版 {info["current"]}', False

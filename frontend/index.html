@@ -137,8 +137,8 @@
             <div id="toolbox-sections"></div>
 
             <div class="section-bar" style="margin-top: 18px">
-              <h2>共享引擎与基础库 <span class="section-count" id="toolbox-engine-count">0/5</span></h2>
-              <span>启动工具时自动注入环境变量 · 点击任意卡片配置路径</span>
+              <h2>共享运行时与基础引擎 <span class="section-count" id="toolbox-engine-count">0/6</span></h2>
+              <span>启动插件时自动共享 Python 3.12 与引擎路径 · 点击卡片配置</span>
             </div>
             <div class="engine-grid" id="toolbox-engines"></div>
           </section>
@@ -181,7 +181,7 @@
       <div class="status-spacer">
         <span class="status-feedback" id="sb-feedback">就绪 · 点击图标启动独立窗口</span>
         <span class="status-divider"></span>
-        <span id="sb-version">v0.3.1</span>
+        <span id="sb-version">v0.4.0</span>
       </div>
     </footer>
   </div>
@@ -284,12 +284,24 @@
 
     <div class="settings-main">
       <div class="settings-content">
-        <!-- Tab 1: Shared Engines -->
+        <!-- Tab 1: Shared Engines & Unified Python 3.12 Runtime -->
         <section class="settings-section" data-spanel="engines">
           <div class="section-title">
-            <h3>共享组学引擎与基础库</h3>
-            <p>配置一次即可共享给所有从工具箱启动的独立窗口（启动时自动注入 <code>PASS_FRAGPIPE_DIR</code>、<code>PASS_MAXQUANT_DIR</code>、<code>PASS_SKYLINE_EXE</code>、<code>PASS_FASTA_DIR</code>、<code>PASS_R_EXE</code>）。</p>
+            <h3>共享运行时与组学引擎</h3>
+            <p>统一管理便携 Python 3.12 共享运行时（供 PRM PASS、Parquet 转换器共用，工作站无需安装系统 Python）以及 FragPipe、MaxQuant、Skyline、FASTA、Rscript 公共路径。</p>
           </div>
+
+          <div class="settings-card" id="runtime-card">
+            <div class="settings-row">
+              <div class="settings-row-copy">
+                <strong id="runtime-title">统一共享 Python 3.12 运行时</strong>
+                <small id="runtime-detail">正在检测…</small>
+              </div>
+              <button type="button" class="primary" id="runtime-install-btn">一键部署便携 Python 3.12</button>
+            </div>
+            <div class="settings-card-body" id="runtime-progress-box" hidden style="padding-top:0"></div>
+          </div>
+
           <div class="safety-summary" id="engines-summary">
             <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2.5L16.5 5v4.8c0 4-2.7 6.7-6.5 7.7-3.8-1-6.5-3.7-6.5-7.7V5L10 2.5z"/><polyline points="7.2 10.1 9.2 12.1 13.1 8.1"/></svg>
             <div>
@@ -468,8 +480,9 @@
             <p>蛋白质组学桌面工具箱 —— 集中收纳自研与常用组学桌面软件，点击图标即开独立窗口，统一管理版本更新与共享引擎。</p>
           </div>
           <div class="settings-card">
-            <div class="settings-row"><div class="settings-row-copy"><strong>当前版本</strong><small id="about-version">PASS Studio v0.3.1</small></div></div>
-            <div class="settings-row"><div class="settings-row-copy"><strong>配置与托管目录</strong><small id="about-home" class="mono-val"></small></div><button type="button" id="about-open-home">打开目录</button></div>
+            <div class="settings-row"><div class="settings-row-copy"><strong>当前版本</strong><small id="about-version">PASS Studio v0.4.0</small></div></div>
+            <div class="settings-row"><div class="settings-row-copy"><strong id="about-mode-title">套件根目录</strong><small id="about-home" class="mono-val"></small></div><button type="button" id="about-open-home">打开目录</button></div>
+            <div class="settings-row"><div class="settings-row-copy"><strong>插件存放目录</strong><small id="about-plugins" class="mono-val"></small></div><button type="button" id="about-open-plugins">打开插件目录</button></div>
             <div class="settings-row"><div class="settings-row-copy"><strong>数据安全原则</strong><small>PASS Studio 仅负责统一启动、版本管理与环境变量注入，不会移动或修改各工具原有数据目录与分析结果。</small></div></div>
             <div class="settings-row"><div class="settings-row-copy"><strong>前端视觉致谢</strong><small>界面令牌、WCAG 14 主题引擎与原生标题栏同步体系参考自 Claude Cage（MIT License）。</small></div></div>
           </div>

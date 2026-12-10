@@ -778,6 +778,37 @@ input[type="checkbox"]:not(.cage-switch) {
   background: color-mix(in srgb, var(--warning) 16%, transparent);
   color: var(--warning);
 }
+.tile-pill.install {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.tile-progress-track {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--chrome);
+  overflow: hidden;
+  margin-top: 2px;
+}
+.tile-progress-fill {
+  height: 100%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width .2s var(--ease-out);
+}
+.section-bar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.section-bar-right span {
+  color: var(--muted);
+  font-size: .8rem;
+}
+.section-bar-right .quiet-button {
+  min-height: 24px;
+  padding: 2px 8px;
+  font-size: .78rem;
+}
 
 .tile-manage-btn {
   width: 26px;
@@ -944,8 +975,8 @@ input[type="checkbox"]:not(.cage-switch) {
 /* Engine Strip on Toolbox Bottom */
 .engine-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(156px, 1fr));
-  gap: 9px;
+  grid-template-columns: repeat(auto-fit, minmax(136px, 1fr));
+  gap: 8px;
 }
 .engine-tile {
   border: 1px solid var(--line);

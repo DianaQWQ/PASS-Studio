@@ -33,17 +33,73 @@ from core.github_updater import (
 )
 from core.icons import extract_tool_icon, load_custom_icon_data_uri, remove_custom_icon
 from core.launcher import ToolboxLauncher
+from core.runtime import inspect_shared_python, install_shared_python
 
 
 APP_NAME = 'PASS Studio'
-VERSION = '0.3.1'
+VERSION = '0.4.0'
 ROOT = Path(__file__).resolve().parent
 FRONTEND = ROOT / 'frontend'
 ICONS_DIR = FRONTEND / 'icons'
 
 
-def default_studio_home() -> Path:
+def _is_protected_system_dir(path: Path) -> bool:
+    low = str(path.resolve()).lower()
+    for env_key in ('ProgramFiles', 'ProgramFiles(x86)', 'SystemRoot', 'WINDIR'):
+        val = (os.environ.get(env_key) or '').strip().lower()
+        if val and (low == val or low.startswith(val + '\\')):
+            return True
+    return False
+
+
+def _is_dir_writable(path: Path) -> bool:
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        probe = path / f'.pass-write-test-{os.getpid()}'
+        probe.write_text('ok', encoding='ascii')
+        probe.unlink()
+        return True
+    except OSError:
+        return False
+
+
+def default_user_home() -> Path:
     return Path(os.environ.get('LOCALAPPDATA', Path.home())) / APP_NAME
+
+
+def resolve_suite_paths(explicit_data: Path | None, force_portable: bool = False) -> tuple[Path, Path, Path, bool]:
+    """Resolve (suite_root, config_dir, plugins_dir, is_portable).
+
+    When running the packaged EXE inside a dedicated folder (e.g. D:\\PASS\\PASS Studio.exe),
+    automatically uses Portable Single-Root Mode:
+        <suite_root>\\config\\
+        <suite_root>\\runtime\\python312\\
+        <suite_root>\\plugins\\
+    """
+    if explicit_data is not None:
+        root = explicit_data.resolve()
+        return root, root / 'config', root / 'plugins', True
+
+    if getattr(sys, 'frozen', False):
+        exe_dir = Path(sys.executable).resolve().parent
+        has_marker = (
+            force_portable
+            or (exe_dir / 'portable.txt').exists()
+            or (exe_dir / 'plugins').is_dir()
+            or (exe_dir / 'config').is_dir()
+        )
+        not_dev_dist = exe_dir.name.lower() != 'dist'
+        if (has_marker or not_dev_dist) and not _is_protected_system_dir(exe_dir) and _is_dir_writable(exe_dir):
+            return exe_dir, exe_dir / 'config', exe_dir / 'plugins', True
+    elif force_portable or (ROOT / 'portable.txt').exists():
+        return ROOT, ROOT / 'config', ROOT / 'plugins', True
+
+    home = default_user_home().resolve()
+    legacy_modules = home / 'modules'
+    plugins = home / 'plugins'
+    if legacy_modules.is_dir() and not plugins.is_dir():
+        plugins = legacy_modules
+    return home, home, plugins, False
 
 
 def write_json(path: Path, content: dict) -> None:
@@ -96,9 +152,9 @@ def _apply_dwm_chrome(window, payload: dict) -> None:
         pass
 
 
-def _initial_background(home: Path) -> str:
+def _initial_background(config_dir: Path) -> str:
     try:
-        data = json.loads((home / 'appearance.json').read_text(encoding='utf-8'))
+        data = json.loads((config_dir / 'appearance.json').read_text(encoding='utf-8-sig'))
         if isinstance(data, dict):
             mode = data.get('mode', 'light')
             if mode == 'dark':
@@ -117,19 +173,32 @@ def _clean_spec(spec: dict) -> dict:
 
 
 class StudioApi:
-    def __init__(self, home: Path, preview_mode: bool = False):
-        self._home = home
+    def __init__(
+        self,
+        suite_root: Path,
+        config_dir: Path,
+        plugins_dir: Path,
+        *,
+        is_portable: bool = False,
+        preview_mode: bool = False,
+        ignore_dev_defaults: bool = False,
+    ):
+        self._suite_root = suite_root
+        self._config_dir = config_dir
+        self._plugins_dir = plugins_dir
+        self._is_portable = is_portable
         self._preview_mode = preview_mode
-        self._modules_root = home / 'modules'
+        self._ignore_dev_defaults = ignore_dev_defaults
         self._window = None
         self._last_chrome: dict = {}
         self._theme_variant = 'light'
         self._studio_cfg = self._load_studio_config()
-        self._launcher = ToolboxLauncher(self._home, self._modules_root)
+        self._launcher = ToolboxLauncher(self._suite_root, self._config_dir, self._plugins_dir)
         self._release_cache: dict[str, dict] = {}
         self._install_tasks: dict[str, dict] = {}
         self._self_release_cache: dict | None = None
         self._self_install_task: dict | None = None
+        self._runtime_task: dict | None = None
 
     def _load_studio_config(self) -> dict:
         detected = auto_detect_engines()
@@ -140,13 +209,17 @@ class StudioApi:
                 exe = spec['detectExe']() if callable(spec.get('detectExe')) else ''
                 default_tools[tid] = {'exePath': exe}
             else:
-                local_info = scan_local_installation(spec, spec.get('defaultLocalDir', ''))
-                managed_info = scan_managed_versions(self._modules_root, spec)
+                cand_local = '' if self._ignore_dev_defaults else spec.get('defaultLocalDir', '')
+                cand_dev = '' if self._ignore_dev_defaults else spec.get('defaultDevDir', '')
+                local_dir = cand_local if (cand_local and Path(cand_local).exists()) else ''
+                dev_dir = cand_dev if (cand_dev and Path(cand_dev).exists()) else ''
+                managed_info = scan_managed_versions(self._plugins_dir, spec)
+                local_info = scan_local_installation(spec, local_dir) if local_dir else {'found': False}
                 source = 'managed' if managed_info['versions'] else ('local' if local_info['found'] else 'managed')
                 default_tools[tid] = {
                     'source': source,
-                    'localDir': spec.get('defaultLocalDir', ''),
-                    'devDir': spec.get('defaultDevDir', ''),
+                    'localDir': local_dir,
+                    'devDir': dev_dir,
                 }
         cfg = {
             'engines': detected,
@@ -158,7 +231,7 @@ class StudioApi:
             'lastUpdateCheck': '',
         }
         try:
-            saved = json.loads((self._home / 'toolbox.json').read_text(encoding='utf-8'))
+            saved = json.loads((self._config_dir / 'toolbox.json').read_text(encoding='utf-8-sig'))
             if isinstance(saved, dict):
                 if isinstance(saved.get('engines'), dict):
                     for k, v in saved['engines'].items():
@@ -186,11 +259,11 @@ class StudioApi:
         return cfg
 
     def _save_studio_config(self) -> None:
-        write_json(self._home / 'toolbox.json', self._studio_cfg)
+        write_json(self._config_dir / 'toolbox.json', self._studio_cfg)
 
     def _load_appearance(self) -> dict:
         try:
-            loaded = json.loads((self._home / 'appearance.json').read_text(encoding='utf-8'))
+            loaded = json.loads((self._config_dir / 'appearance.json').read_text(encoding='utf-8-sig'))
             if isinstance(loaded, dict):
                 return loaded
         except (OSError, ValueError):
@@ -256,7 +329,7 @@ class StudioApi:
         base = _clean_spec(spec)
         proc = proc_map.get(tid)
         hidden = tid in self._studio_cfg.get('hiddenTools', [])
-        custom_icon = load_custom_icon_data_uri(self._home, tid)
+        custom_icon = load_custom_icon_data_uri(self._config_dir, tid)
 
         if spec['kind'] in ('external', 'custom'):
             exe_str = (tcfg.get('exePath') or '').strip()
@@ -278,10 +351,10 @@ class StudioApi:
                 'installTask': None,
             }
 
-        managed = scan_managed_versions(self._modules_root, spec)
+        managed = scan_managed_versions(self._plugins_dir, spec)
         local = scan_local_installation(spec, tcfg.get('localDir', ''))
         dev = detect_dev_installation(spec, tcfg.get('devDir', ''))
-        source = tcfg.get('source', 'local')
+        source = tcfg.get('source', 'managed')
 
         active_version = ''
         ready = False
@@ -329,16 +402,27 @@ class StudioApi:
             'previewMode': self._preview_mode,
         }
 
+    def _suite_state(self) -> dict:
+        return {
+            'root': str(self._suite_root),
+            'configDir': str(self._config_dir),
+            'pluginsDir': str(self._plugins_dir),
+            'portable': self._is_portable,
+        }
+
     # --- Toolbox APIs ---
     def studio_initialize(self) -> dict:
         proc_map = self._launcher.status_all()
         return {
             'version': VERSION,
-            'home': str(self._home),
+            'home': str(self._suite_root),
+            'suite': self._suite_state(),
             'appearance': self._load_appearance(),
             'engines': inspect_all_engines(self._studio_cfg['engines']),
+            'runtime': inspect_shared_python(self._suite_root),
+            'runtimeTask': self._runtime_task,
             'tools': [self._build_tool_state(s, proc_map) for s in self._all_specs()],
-            'auth': get_auth_status(self._home),
+            'auth': get_auth_status(self._config_dir),
             'selfUpdate': self._self_update_state(),
             'prefs': self._prefs_state(),
         }
@@ -346,7 +430,10 @@ class StudioApi:
     def studio_state(self) -> dict:
         proc_map = self._launcher.status_all()
         return {
+            'suite': self._suite_state(),
             'engines': inspect_all_engines(self._studio_cfg['engines']),
+            'runtime': inspect_shared_python(self._suite_root),
+            'runtimeTask': self._runtime_task,
             'tools': [self._build_tool_state(s, proc_map) for s in self._all_specs()],
             'selfUpdate': self._self_update_state(),
             'prefs': self._prefs_state(),
@@ -407,7 +494,7 @@ class StudioApi:
 
         if exe_changed and new_exe and tool_id not in SPEC_BY_ID:
             try:
-                extract_tool_icon(self._home, tool_id, new_exe)
+                extract_tool_icon(self._config_dir, tool_id, new_exe)
             except Exception:
                 pass
         try:
@@ -436,7 +523,7 @@ class StudioApi:
         })
         icon_extracted = False
         try:
-            icon_extracted = bool(extract_tool_icon(self._home, tid, exe_path))
+            icon_extracted = bool(extract_tool_icon(self._config_dir, tid, exe_path))
         except Exception:
             icon_extracted = False
         try:
@@ -451,7 +538,7 @@ class StudioApi:
         self._studio_cfg['customTools'] = [c for c in self._studio_cfg.get('customTools', []) if c.get('id') != tool_id]
         if len(self._studio_cfg['customTools']) == before:
             return {'error': '仅可删除自定义添加的工具。'}
-        remove_custom_icon(self._home, tool_id)
+        remove_custom_icon(self._config_dir, tool_id)
         self._studio_cfg['hiddenTools'] = [x for x in self._studio_cfg.get('hiddenTools', []) if x != tool_id]
         if isinstance(self._studio_cfg.get('toolOrder', {}).get('custom'), list):
             self._studio_cfg['toolOrder']['custom'] = [
@@ -468,7 +555,7 @@ class StudioApi:
         if not spec:
             return {'error': f'未知工具：{tool_id}'}
         if image_path == '__reset__':
-            remove_custom_icon(self._home, tool_id)
+            remove_custom_icon(self._config_dir, tool_id)
             return {'iconExtracted': False, **self.studio_state()}
         src = (image_path or '').strip()
         if not src:
@@ -479,7 +566,7 @@ class StudioApi:
         if not src:
             return {'error': '未找到可提取图标的程序或图片路径。'}
         try:
-            uri = extract_tool_icon(self._home, tool_id, src)
+            uri = extract_tool_icon(self._config_dir, tool_id, src)
         except Exception as exc:
             return {'error': str(exc)}
         if not uri:
@@ -540,7 +627,30 @@ class StudioApi:
             return {'error': str(exc)}
         return self.studio_state()
 
-    # --- Engines & GitHub Updater (Modules + Self-Update) ---
+    # --- Unified Shared Portable Python 3.12 Runtime ---
+    def install_shared_runtime(self) -> dict:
+        if self._runtime_task and self._runtime_task.get('state') == 'installing':
+            return {'error': '共享便携 Python 3.12 正在部署中，请稍候。'}
+        self._runtime_task = {'state': 'installing', 'percent': 2, 'message': '正在准备部署统一便携 Python 3.12…', 'error': ''}
+
+        def _worker():
+            def _progress(st, pct, msg):
+                self._runtime_task = {'state': st, 'percent': pct, 'message': msg, 'error': ''}
+            try:
+                info = install_shared_python(self._suite_root, on_progress=_progress)
+                self._runtime_task = {
+                    'state': 'done',
+                    'percent': 100,
+                    'message': info['detail'],
+                    'error': '',
+                }
+            except Exception as exc:
+                self._runtime_task = {'state': 'error', 'percent': 0, 'message': '', 'error': str(exc)}
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return self.studio_state()
+
+    # --- Engines & GitHub Updater (Plugins + Self-Update) ---
     def save_engine(self, engine_id: str, path_value: str) -> dict:
         if engine_id not in self._studio_cfg['engines']:
             return {'error': f'未知引擎：{engine_id}'}
@@ -568,28 +678,28 @@ class StudioApi:
         return self.studio_state()
 
     def github_auth_status(self) -> dict:
-        return get_auth_status(self._home)
+        return get_auth_status(self._config_dir)
 
     def save_github_pat(self, token: str) -> dict:
         try:
-            save_pat(self._home, token)
+            save_pat(self._config_dir, token)
         except OSError as exc:
             return {'error': str(exc)}
-        return get_auth_status(self._home)
+        return get_auth_status(self._config_dir)
 
     def check_updates(self, tool_id: str = '') -> dict:
         if tool_id == 'pass-studio':
-            self._self_release_cache = fetch_module_releases(self._home, SELF_SPEC)
+            self._self_release_cache = fetch_module_releases(self._config_dir, SELF_SPEC)
             return self.studio_state()
 
         repo_tools = [s for s in BUILTIN_TOOLS if s.get('repo')]
         if tool_id:
             if tool_id in SPEC_BY_ID and SPEC_BY_ID[tool_id].get('repo'):
-                self._release_cache[tool_id] = fetch_module_releases(self._home, SPEC_BY_ID[tool_id])
+                self._release_cache[tool_id] = fetch_module_releases(self._config_dir, SPEC_BY_ID[tool_id])
         else:
-            self._self_release_cache = fetch_module_releases(self._home, SELF_SPEC)
+            self._self_release_cache = fetch_module_releases(self._config_dir, SELF_SPEC)
             for spec in repo_tools:
-                self._release_cache[spec['id']] = fetch_module_releases(self._home, spec)
+                self._release_cache[spec['id']] = fetch_module_releases(self._config_dir, spec)
             self._studio_cfg['lastUpdateCheck'] = datetime.now().astimezone().isoformat()
             try:
                 self._save_studio_config()
@@ -597,8 +707,31 @@ class StudioApi:
                 pass
         return self.studio_state()
 
+    def install_latest_tool(self, tool_id: str) -> dict:
+        """One-click install for uninstalled PASS plugin tiles (auto-provisions shared Python if needed)."""
+        spec = SPEC_BY_ID.get(tool_id)
+        if not spec or not spec.get('repo'):
+            return {'error': f'该工具未绑定 GitHub 仓库：{tool_id}'}
+        cached = self._release_cache.get(tool_id)
+        if not cached or not cached.get('ok'):
+            cached = fetch_module_releases(self._config_dir, spec)
+            self._release_cache[tool_id] = cached
+        if not cached.get('ok'):
+            return {'error': cached.get('error') or '无法连接 GitHub 获取安装包（私有仓库请先在设置中配置 GitHub Token）'}
+        latest = next((r for r in cached.get('releases', []) if r.get('asset')), None)
+        if not latest:
+            return {'error': f'{spec["name"]} 暂无可下载的 Windows 成品 Release。'}
+
+        # If this plugin uses shared Python 3.12 and no Python 3.12 is available yet, auto-install portable Python!
+        if spec.get('usesSharedPython'):
+            rt = inspect_shared_python(self._suite_root)
+            if not rt['ready'] and not (self._runtime_task and self._runtime_task.get('state') == 'installing'):
+                self.install_shared_runtime()
+
+        return self.install_release(tool_id, latest['tag'])
+
     def install_self_update(self, tag: str) -> dict:
-        cached = self._self_release_cache or fetch_module_releases(self._home, SELF_SPEC)
+        cached = self._self_release_cache or fetch_module_releases(self._config_dir, SELF_SPEC)
         self._self_release_cache = cached
         if not cached.get('ok'):
             return {'error': cached.get('error') or '无法获取 PASS Studio Release 列表'}
@@ -630,7 +763,7 @@ class StudioApi:
                     'error': '',
                 }
             try:
-                res = download_self_update(self._home, rel, on_progress=_progress)
+                res = download_self_update(self._config_dir, rel, on_progress=_progress)
                 self._self_install_task = {
                     'state': 'ready',
                     'percent': 100,
@@ -657,7 +790,7 @@ class StudioApi:
         if not task or task.get('state') != 'ready' or not task.get('stagedPath'):
             return {'error': '尚未准备好可安装的 PASS Studio 升级包。'}
         try:
-            res = apply_self_update_and_restart(self._home, task['stagedPath'], task['tag'])
+            res = apply_self_update_and_restart(self._config_dir, task['stagedPath'], task['tag'])
         except Exception as exc:
             return {'error': str(exc)}
         if res.get('restarting') and self._window is not None:
@@ -668,7 +801,7 @@ class StudioApi:
         spec = SPEC_BY_ID.get(tool_id)
         if not spec or not spec.get('repo'):
             return {'error': f'该工具未绑定 GitHub 仓库：{tool_id}'}
-        cached = self._release_cache.get(tool_id) or fetch_module_releases(self._home, spec)
+        cached = self._release_cache.get(tool_id) or fetch_module_releases(self._config_dir, spec)
         self._release_cache[tool_id] = cached
         if not cached.get('ok'):
             return {'error': cached.get('error') or '无法获取 GitHub Release 列表'}
@@ -686,7 +819,7 @@ class StudioApi:
             def _progress(state_name, pct, msg):
                 self._install_tasks[tool_id] = {'state': state_name, 'percent': pct, 'message': msg, 'tag': tag, 'error': ''}
             try:
-                res = install_module_release(self._home, self._modules_root, spec, rel, on_progress=_progress)
+                res = install_module_release(self._config_dir, self._plugins_dir, spec, rel, on_progress=_progress)
                 self._studio_cfg['tools'][tool_id]['source'] = 'managed'
                 self._save_studio_config()
                 self._install_tasks[tool_id] = {
@@ -708,7 +841,7 @@ class StudioApi:
             return {'error': f'未知工具：{tool_id}'}
         try:
             if scope == 'managed':
-                switch_managed_version(self._modules_root, tool_id, version)
+                switch_managed_version(self._plugins_dir, tool_id, version)
             elif scope == 'local':
                 local_dir = self._tool_cfg(tool_id).get('localDir') or spec.get('defaultLocalDir', '')
                 switch_local_version(local_dir, version)
@@ -723,7 +856,7 @@ class StudioApi:
         if not isinstance(appearance, dict):
             return {'error': '无效外观配置'}
         try:
-            write_json(self._home / 'appearance.json', appearance)
+            write_json(self._config_dir / 'appearance.json', appearance)
         except OSError as exc:
             return {'error': str(exc)}
         return {}
@@ -767,7 +900,7 @@ class StudioApi:
             p = Path(path_str).expanduser()
             target = p.parent if p.is_file() else p
             if not target.exists():
-                return {'error': f'路径不存在：{target}'}
+                target.mkdir(parents=True, exist_ok=True)
             os.startfile(target)
         except OSError as exc:
             return {'error': str(exc)}
@@ -818,15 +951,26 @@ def frontend_html() -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description='PASS Studio omics desktop toolbox')
     parser.add_argument('--data', type=Path)
+    parser.add_argument('--portable', action='store_true')
+    parser.add_argument('--clean-workstation', action='store_true')
     parser.add_argument('--test-port', type=int, default=0)
     args = parser.parse_args()
     import webview
 
-    home = (args.data or default_studio_home()).resolve()
+    suite_root, config_dir, plugins_dir, is_portable = resolve_suite_paths(args.data, force_portable=args.portable)
+    config_dir.mkdir(parents=True, exist_ok=True)
+    plugins_dir.mkdir(parents=True, exist_ok=True)
     preview = bool(args.test_port)
     if preview:
         webview.settings['REMOTE_DEBUGGING_PORT'] = args.test_port
-    api = StudioApi(home, preview_mode=preview)
+    api = StudioApi(
+        suite_root,
+        config_dir,
+        plugins_dir,
+        is_portable=is_portable,
+        preview_mode=preview,
+        ignore_dev_defaults=bool(args.clean_workstation),
+    )
     api._window = webview.create_window(
         f'{APP_NAME} v{VERSION}',
         html=frontend_html(),
@@ -835,13 +979,13 @@ def main() -> int:
         height=780,
         min_size=(820, 560),
         text_select=True,
-        background_color=_initial_background(home),
+        background_color=_initial_background(config_dir),
     )
     api._window.events.shown += api._on_shown
     webview.start(
         gui='edgechromium',
         private_mode=False,
-        storage_path=str(home / ('webview-test' if preview else 'webview2')),
+        storage_path=str(config_dir / ('webview-test' if preview else 'webview2')),
     )
     return 0
 
