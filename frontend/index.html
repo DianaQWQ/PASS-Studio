@@ -29,7 +29,15 @@
             <span>新建任务</span>
             <span class="sidebar-badge" id="nav-sample-badge">0</span>
           </button>
-          <button type="button" class="sidebar-link" id="nav-reports">
+          <button type="button" class="sidebar-link" data-page="settings" data-section="presets">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6v14M9 6v14M14 6v14M18 7l3 12"/></svg>
+            <span>预设库</span>
+          </button>
+          <button type="button" class="sidebar-link" data-page="prm" title="PRM 靶向">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 2v4m0 12v4M2 12h4m12 0h4"/></svg>
+            <span>PRM 靶向</span>
+          </button>
+          <button type="button" class="sidebar-link" id="nav-reports" data-page="results">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 13h4"/><path d="M10 17h4"/></svg>
             <span>结果报告</span>
             <span class="sidebar-badge" id="nav-report-badge">0</span>
@@ -61,11 +69,20 @@
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
             </button>
           </div>
+          <div class="sidebar-output">
+            <select id="output_parent" aria-label="结果目录" aria-describedby="output-path-error" disabled>
+              <option value="">选择结果目录</option>
+            </select>
+            <button type="button" class="icon-button" id="browse-output-parent" aria-label="浏览结果目录" title="浏览结果目录" disabled>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 19V5a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2"/><path d="M3 19l3-9h16l-3 9H3Z"/></svg>
+            </button>
+            <p id="output-path-error" class="sidebar-output-warning" hidden>当前路径含中文。搜库时请选择英文目录。</p>
+          </div>
           <div class="sidebar-project-group">
             <div class="project-heading">
               <button type="button" class="project-disclosure" id="current-engine-group">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
-                <span id="sidebar-workflow-name">FragPipe · 多肽组学</span>
+                <span>FragPipe 批次</span>
               </button>
             </div>
             <div class="sidebar-tabs" id="recent-runs-list">
@@ -101,14 +118,22 @@
           <svg class="sidebar-expand-icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="m14 9 3 3-3 3"/></svg>
         </button>
 
-        <div class="content-breadcrumb">
+        <div class="content-breadcrumb" id="search-breadcrumb">
           <span class="breadcrumb-root">FragPipe 搜库</span>
           <span class="breadcrumb-sep">/</span>
           <span class="current-title">新建任务</span>
-          <span class="terminal-detail" id="header-workflow-pill">多肽组学</span>
+          <span class="terminal-detail" id="header-workflow-pill">多肽组学（DDA）</span>
         </div>
 
-        <div class="heading-actions">
+        <div class="content-breadcrumb" id="prm-breadcrumb" hidden>
+          <span class="current-title">PRM 靶向</span>
+        </div>
+        <div class="content-breadcrumb" id="results-breadcrumb" hidden>
+          <span class="current-title">结果报告</span>
+          <span class="terminal-detail" id="results-directory" hidden></span>
+        </div>
+
+        <div class="heading-actions" id="search-actions">
           <button id="clear" class="quiet-button" type="button" disabled title="清空本次输入与样品列表">清空输入</button>
           <button id="precheck" type="button" disabled title="运行 FragPipe --dry-run 预检 (Ctrl+Shift+P)">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/><path d="m9 12 2 2 4-4"/></svg>
@@ -121,6 +146,19 @@
         </div>
         <div class="progress-line" id="header-progress-line" hidden></div>
       </header>
+
+      <section class="workspace-resources resource-fields" id="workspace-resources" aria-labelledby="workspace-resources-title">
+        <h2 id="workspace-resources-title">运行资源</h2>
+        <label class="resource-field" for="threads">
+          <span>CPU 线程数</span>
+          <span class="resource-input"><input id="threads" type="number" min="0" step="1" placeholder="自动" disabled><span aria-hidden="true">线程</span></span>
+        </label>
+        <label class="resource-field" for="ram">
+          <span>内存上限</span>
+          <span class="resource-input"><input id="ram" type="number" min="0" step="1" placeholder="自动" aria-label="内存上限（GB）" disabled><span aria-hidden="true">GB</span></span>
+        </label>
+        <output id="resource-save-note" aria-live="polite"></output>
+      </section>
 
       <div id="notice" class="notification error" role="alert" hidden>
         <span></span>
@@ -155,23 +193,22 @@
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 16v-4"/><path d="M12 16V8"/><path d="M17 16v-6"/></svg>
                 <h2 id="samples-title">样品列表</h2>
               </div>
-              <span class="pane-pill" id="sample-count">0 针</span>
-            </div>
-            <div class="command-bar sample-actions">
-              <button type="button" data-sample="manifest" disabled title="导入 .fp-manifest / .tsv (Ctrl+I)">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg>
-                <span>导入样品清单</span>
-              </button>
-              <button type="button" data-sample="raw" disabled>
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
-                <span>添加质谱文件</span>
-              </button>
-              <button type="button" data-sample="bruker" disabled>
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/><path d="M12 10v6"/><path d="M9 13h6"/></svg>
-                <span>添加 Bruker .d</span>
-              </button>
-              <span class="spacer"></span>
-              <button id="remove-samples" class="danger-btn" type="button" disabled>移除选中</button>
+              <div class="sample-heading-actions">
+                <span class="pane-pill" id="sample-count">0 针</span>
+                <button id="remove-samples" class="danger-btn" type="button" disabled hidden>移除选中</button>
+                <div class="sample-add" id="sample-add">
+                  <button id="sample-add-toggle" type="button" aria-expanded="false" aria-controls="sample-add-options" disabled>
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+                    添加样品
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+                  </button>
+                  <div id="sample-add-options" class="sample-add-options" role="group" aria-label="样品导入方式" hidden>
+                    <button type="button" data-sample="manifest" disabled title="导入 .fp-manifest / .tsv (Ctrl+I)">导入样品清单</button>
+                    <button type="button" data-sample="raw" disabled>添加质谱文件</button>
+                    <button type="button" data-sample="bruker" disabled>添加 Bruker .d</button>
+                  </div>
+                </div>
+              </div>
             </div>
             <div class="table-scroll" tabindex="0" aria-label="样品列表">
               <table id="samples-table">
@@ -195,23 +232,6 @@
             </div>
           </section>
 
-          <!-- Results Card -->
-          <section class="pane fill-pane" id="reports-card" aria-labelledby="reports-title">
-            <div class="pane-heading">
-              <div class="pane-heading-left">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="m9 15 2 2 4-4"/></svg>
-                <h2 id="reports-title">结果文件</h2>
-              </div>
-              <span class="pane-pill" id="result-count">0 个报告</span>
-            </div>
-            <div class="table-scroll" tabindex="0" aria-label="结果文件">
-              <table id="reports-table" hidden>
-                <thead><tr><th scope="col">报告</th><th scope="col" style="text-align:right">操作</th></tr></thead>
-                <tbody></tbody>
-              </table>
-              <p class="empty" id="reports-empty">搜库完成后在此查看并一键打开鉴定与定量报告。</p>
-            </div>
-          </section>
         </div>
 
         <!-- Right Inspector Column -->
@@ -261,6 +281,86 @@
             </div>
           </section>
         </aside>
+      </main>
+
+      <main id="results" class="workspace results-workspace" aria-label="结果报告" hidden>
+        <section class="pane history-panel" aria-labelledby="history-title">
+          <div class="pane-heading">
+            <h2 id="history-title">分析历史</h2>
+            <button type="button" class="text-button" id="history-refresh">刷新</button>
+          </div>
+          <div class="history-list" id="history-list" aria-label="历史任务"></div>
+          <p class="empty" id="history-empty">暂无分析任务</p>
+        </section>
+        <div class="data-panes results-detail">
+          <output id="history-feedback" role="status"></output>
+          <section class="pane" id="history-detail" aria-labelledby="history-detail-title" hidden>
+            <div class="pane-heading"><h2 id="history-detail-title">任务详情</h2></div>
+            <div class="pane-body">
+              <dl class="properties" id="history-meta"></dl>
+              <div class="history-actions">
+                <button id="history-open" type="button">打开任务目录</button>
+                <button id="history-delete" class="danger-btn" type="button" disabled>删除结果…</button>
+              </div>
+            </div>
+          </section>
+          <section class="pane" id="reports-card" aria-labelledby="reports-title" hidden>
+            <div class="pane-heading">
+              <h2 id="reports-title">结果文件</h2>
+              <span class="pane-pill" id="result-count">0 个报告</span>
+            </div>
+            <div class="table-scroll" tabindex="0" aria-label="结果文件">
+              <table id="reports-table" hidden>
+                <thead><tr><th scope="col">报告</th><th scope="col">操作</th></tr></thead>
+                <tbody></tbody>
+              </table>
+              <p class="empty" id="reports-empty">该任务暂无结果报告</p>
+            </div>
+          </section>
+          <details class="pane result-log" id="history-log" hidden>
+            <summary>运行日志</summary>
+            <pre id="history-log-text">正在加载日志…</pre>
+          </details>
+        </div>
+      </main>
+
+      <main id="prm" class="workspace prm-workspace" aria-label="PRM 靶向" hidden>
+        <section class="pane" aria-labelledby="prm-input-title">
+          <div class="pane-heading"><h2 id="prm-input-title">输入文件</h2></div>
+          <div class="pane-body prm-fields">
+            <div class="path-field">
+              <label><span>靶肽清单</span><input id="prm_target" placeholder="选择 .xlsx、.tsv 或 .csv"></label>
+              <button type="button" data-prm-browse="prm_target" aria-label="浏览靶肽清单">浏览…</button>
+            </div>
+            <div class="path-field">
+              <label><span>离子报告</span><input id="prm_report" placeholder="选择 combined_ion.tsv"></label>
+              <div class="prm-actions">
+                <button type="button" data-prm-browse="prm_report" aria-label="浏览离子报告">浏览…</button>
+                <button type="button" id="prm-pick-batch" aria-controls="prm-batch-row" aria-expanded="false" disabled>选分析批次…</button>
+              </div>
+            </div>
+            <div class="path-field" id="prm-batch-row" hidden>
+              <label><span>FragPipe 批次</span><select id="prm-batches" disabled></select></label>
+            </div>
+            <div class="prm-actions">
+              <button type="button" class="primary" id="prm-calculate" disabled>筛选并计算</button>
+              <button type="button" id="prm-export" disabled>导出完整 CSV</button>
+              <button type="button" id="prm-export-ms" disabled>导出质谱输入 CSV</button>
+            </div>
+            <p class="prm-rules">2+、3+、4+ · 至少 7 个氨基酸 · 允许未修饰、M 甲基化和 M 氧化</p>
+            <output id="prm-summary" role="status"></output>
+            <details id="prm-review" hidden>
+              <summary>查看未导出的条目</summary>
+              <ul id="prm-issues"></ul>
+            </details>
+          </div>
+        </section>
+        <section class="pane prm-results" aria-labelledby="prm-results-title" hidden>
+          <div class="pane-heading"><h2 id="prm-results-title">导出预览</h2><span id="prm-preview-count" class="pane-pill" hidden></span></div>
+          <div class="table-scroll" tabindex="0" aria-label="PRM 导出预览">
+            <table aria-labelledby="prm-results-title"><thead><tr id="prm-columns"></tr></thead><tbody id="prm-rows"></tbody></table>
+          </div>
+        </section>
       </main>
 
       <!-- Collapsible Terminal-Style Log Dock -->
@@ -322,9 +422,9 @@
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
         <span>本机 FragPipe</span>
       </button>
-      <button type="button" data-settings-tab="resources">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="16" height="16" x="4" y="4" rx="2"/><rect width="6" height="6" x="9" y="9" rx="1"/><path d="M15 2v2"/><path d="M15 20v2"/><path d="M2 15h2"/><path d="M2 9h2"/><path d="M20 15h2"/><path d="M20 9h2"/><path d="M9 2v2"/><path d="M9 20v2"/></svg>
-        <span>运行资源</span>
+      <button type="button" data-settings-tab="presets">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6v14M9 6v14M14 6v14M18 7l3 12"/></svg>
+        <span>预设库</span>
       </button>
 
       <div class="settings-nav-divider" aria-hidden="true"></div>
@@ -366,36 +466,41 @@
         </div>
       </div>
 
-      <!-- Tab 2: Resources -->
-      <div class="settings-section" data-settings-panel="resources" hidden>
-        <div class="section-title">
-          <h3>运行资源</h3>
-          <p>控制传递给 FragPipe 的 CPU 线程数与最大堆内存上限。留空或填 0 时由 FragPipe 自动分配。</p>
-        </div>
-
-        <div class="settings-card">
-          <div class="settings-card-body">
-            <div class="resource-fields">
-              <label class="resource-field" for="threads">
-                <span>CPU 线程数</span>
-                <div class="resource-input">
-                  <input id="threads" type="number" min="0" step="1" placeholder="自动">
-                  <span>线程</span>
-                </div>
-                <small>对应 `--threads` 参数，建议保留 2 个核心给系统。</small>
-              </label>
-              <label class="resource-field" for="ram">
-                <span>最大内存</span>
-                <div class="resource-input">
-                  <input id="ram" type="number" min="0" step="1" placeholder="自动">
-                  <span>GB</span>
-                </div>
-                <small>对应 `--ram` 参数，用于 MSFragger 与索引构建。</small>
-              </label>
-            </div>
+      <section class="settings-section" data-settings-panel="presets" hidden>
+        <div class="section-title"><h3>预设库</h3></div>
+        <div class="preset-library">
+          <div class="settings-card settings-card-body preset-list">
+            <button type="button" id="preset-new">新增预设</button>
+            <select id="preset-list" size="8" aria-label="已保存的预设"></select>
+            <p id="preset-empty" class="empty" hidden>暂无预设</p>
+            <button type="button" id="preset-restore" hidden>恢复内置预设</button>
           </div>
+          <form id="preset-editor" class="settings-card settings-card-body">
+            <label class="preset-field">预设名称<input id="preset-name" required maxlength="80"></label>
+            <label class="preset-field">说明<input id="preset-description" maxlength="160"></label>
+            <div class="preset-field">
+              <label for="preset-workflow">FragPipe 工作流</label>
+              <div class="preset-path">
+                <input id="preset-workflow" readonly placeholder="选择 .workflow 文件">
+                <button type="button" data-preset-path="workflow">浏览…</button>
+              </div>
+            </div>
+            <div class="preset-field">
+              <label for="preset-fasta">默认蛋白 FASTA</label>
+              <div class="preset-path">
+                <input id="preset-fasta" placeholder="选填">
+                <button type="button" data-preset-path="fasta">浏览…</button>
+              </div>
+            </div>
+            <label class="preset-field">默认采集类型<select id="preset-sample-type"></select></label>
+            <p id="preset-notice" role="status" hidden></p>
+            <div class="preset-editor-actions">
+              <button type="button" id="preset-delete" class="danger-btn" hidden>删除预设</button>
+              <button type="submit" class="primary">保存预设</button>
+            </div>
+          </form>
         </div>
-      </div>
+      </section>
 
       <!-- Tab 3: Appearance (Cage 14-Theme Engine) -->
       <div class="settings-section" data-settings-panel="appearance" hidden>
@@ -404,14 +509,14 @@
           <p>复刻 Cage 的语义色彩引擎，内置 14 套预设（含编辑器、阅读与无障碍色板），并实时同步 Windows 标题栏。</p>
         </div>
 
-        <div class="settings-card studio-sync-card" id="studio-theme-card" hidden>
-          <div class="settings-row">
-            <div class="settings-row-copy">
-              <strong id="studio-sync-title">正在同步 PASS Studio 全局外观</strong>
-              <small id="studio-sync-desc">当前由 PASS Studio 启动，主题、强调色与字号自动与工作台保持一致；开启右侧开关可仅为 ProSearch PASS 使用独立配色。</small>
-            </div>
-            <input type="checkbox" class="cage-switch" id="toggle-override-studio" aria-label="允许本软件单独覆盖外观">
-          </div>
+        <div class="settings-card studio-theme-card" id="studio-theme-card" hidden>
+          <label class="settings-row">
+            <span class="settings-row-copy">
+              <strong>ProSearch 独立外观</strong>
+              <small id="studio-theme-description">正在跟随 PASS Studio 外观</small>
+            </span>
+            <input type="checkbox" class="cage-switch" id="toggle-override-studio">
+          </label>
         </div>
 
         <div id="local-appearance-controls" class="local-appearance-controls">
@@ -571,31 +676,6 @@
     </div>
   </div>
 </section>
-
-<!-- Historical Run Detail Modal -->
-<div class="modal-scrim" id="run-modal-scrim" hidden>
-  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="run-modal-title">
-    <div class="modal-head">
-      <h2 id="run-modal-title">任务详情</h2>
-      <button type="button" class="icon-button" id="run-modal-close" aria-label="关闭">×</button>
-    </div>
-    <div class="modal-body">
-      <dl class="properties" id="run-modal-meta"></dl>
-      <div id="run-modal-reports-wrap" hidden>
-        <div class="sidebar-section-heading" style="padding-left:0"><span>输出报告</span></div>
-        <div class="inline-actions" id="run-modal-reports"></div>
-      </div>
-      <div>
-        <div class="sidebar-section-heading" style="padding-left:0"><span>日志片段</span></div>
-        <pre class="modal-log" id="run-modal-log">加载中…</pre>
-      </div>
-    </div>
-    <div class="modal-footer">
-      <button type="button" id="run-modal-open-folder">打开任务目录</button>
-      <button type="button" class="primary" id="run-modal-ok">关闭</button>
-    </div>
-  </div>
-</div>
 
 <script src="app.js" defer></script>
 </body>

@@ -5,6 +5,7 @@
 
 const byId = id => document.getElementById(id);
 const statusLabels = {
+  prepared: '正在检查输入',
   preparing: '正在检查输入',
   running: 'FragPipe 运行中',
   complete: '搜库完成',
@@ -13,10 +14,11 @@ const statusLabels = {
   dry_run_finished: '预检进程已退出',
   review_outputs: '请检查结果',
 };
+const recyclableRunStatuses = new Set(['complete', 'failed', 'cancelled', 'dry_run_finished', 'review_outputs']);
 const inputFields = [
   ['workflow', 'FragPipe 工作流', '选择 .workflow 文件'],
   ['fasta', '蛋白 FASTA', '留空时使用工作流中的数据库'],
-  ['output_parent', '结果目录', '选择结果保存位置'],
+  ['output_parent', '结果目录', '选择或输入结果保存位置'],
 ];
 const engineFields = [
   ['installation', '安装目录', '选择 FragPipe 安装目录'],
@@ -314,11 +316,18 @@ function normalizeAppearance(raw) {
    ------------------------------------------------------------------------- */
 let settings = {};
 let appearance = defaultAppearance();
-let studioContext = { managed: false, following: false, fragpipeEnv: '', fastaEnv: '' };
+let studioManaged = false;
 let presets = {};
+let presetEditorId = '';
+let presetWorkflowPath = '';
+let presetBusy = false;
+let settingsWrites = Promise.resolve();
 let samples = [];
 let sampleTypes = [];
-let recentRuns = [];
+let historyRuns = [];
+let outputFolders = [];
+let historyRequest = 0;
+let historyLoading = false;
 let selected = new Set();
 let connected = false;
 let engineReady = false;
@@ -330,7 +339,10 @@ let lastSequence = 0;
 let logLines = [];
 let engineRequest = 0;
 let activeSettingsTab = 'engine';
-let modalRun = null;
+let selectedResult = null;
+let deletingResult = false;
+let prmBusy = false;
+let prmHasRows = false;
 
 const systemDarkQuery = window.matchMedia('(prefers-color-scheme: dark)');
 const systemReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -342,6 +354,10 @@ function currentVariant() {
   if (appearance.mode === 'light') return 'light';
   if (appearance.mode === 'dark') return 'dark';
   return systemDarkQuery.matches ? 'dark' : 'light';
+}
+
+function followsStudio() {
+  return studioManaged && !appearance.overrideStudio;
 }
 
 function node(tag, text = '') {
@@ -371,6 +387,12 @@ async function command(method, ...args) {
   }
 }
 
+function saveSettings() {
+  const snapshot = { ...settings };
+  settingsWrites = settingsWrites.then(() => command('save', snapshot));
+  return settingsWrites;
+}
+
 /* -------------------------------------------------------------------------
    3. Theme Application, Miniature Previews & Native DWM Sync
    ------------------------------------------------------------------------- */
@@ -398,11 +420,9 @@ function applyAppearance(persist = false) {
   // Update theme labels
   const presetObj = PRESET_MAP[activeTheme.preset];
   const presetName = presetObj?.name || '自定义';
-  const followingStudio = Boolean(studioContext.managed && !appearance.overrideStudio);
-  byId('nav-theme-badge').textContent = followingStudio ? 'Studio 同步' : presetName.split('·')[0].trim();
-  byId('status-theme-label').textContent = followingStudio
-    ? `Studio · ${presetName.split('·')[0].trim()} · ${variant === 'dark' ? '深色' : '浅色'}`
-    : `${presetName.split('·')[0].trim()} · ${variant === 'dark' ? '深色' : '浅色'}`;
+  const label = presetName.split('·')[0].trim();
+  byId('nav-theme-badge').textContent = followsStudio() ? 'Studio 同步' : label;
+  byId('status-theme-label').textContent = `${followsStudio() ? 'Studio · ' : ''}${label} · ${variant === 'dark' ? '深色' : '浅色'}`;
   byId('theme-toggle-label').textContent = variant === 'dark' ? '深色外观' : '浅色外观';
   byId('theme-toggle-icon').innerHTML = variant === 'dark'
     ? '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>'
@@ -466,22 +486,10 @@ function populatePresetSelects() {
 }
 
 function renderAppearanceControls(variant) {
-  const studioCard = byId('studio-theme-card');
-  const localControls = byId('local-appearance-controls');
-  if (studioCard) {
-    studioCard.hidden = !studioContext.managed;
-    const override = Boolean(appearance.overrideStudio);
-    byId('toggle-override-studio').checked = override;
-    byId('studio-sync-title').textContent = override
-      ? '已开启 ProSearch PASS 独立外观覆盖'
-      : '正在同步 PASS Studio 全局外观';
-    byId('studio-sync-desc').textContent = override
-      ? '当前使用本软件独立配色，不随 PASS Studio 切换；关闭此开关即可立即恢复跟随 Studio。'
-      : '当前由 PASS Studio 启动，主题、强调色与字号自动与工作台保持一致；开启右侧开关可仅为本软件使用独立配色。';
-    if (localControls) {
-      localControls.classList.toggle('studio-locked', studioContext.managed && !override);
-    }
-  }
+  byId('studio-theme-card').hidden = !studioManaged;
+  byId('toggle-override-studio').checked = appearance.overrideStudio;
+  byId('studio-theme-description').textContent = followsStudio() ? '正在跟随 PASS Studio 外观' : '当前使用 ProSearch 独立外观';
+  byId('local-appearance-controls').inert = followsStudio();
   document.querySelectorAll('[data-theme-mode]').forEach(btn => {
     btn.setAttribute('aria-pressed', String(btn.dataset.themeMode === appearance.mode));
   });
@@ -505,31 +513,45 @@ function renderAppearanceControls(variant) {
    4. Navigation & Settings Overlay
    ------------------------------------------------------------------------- */
 function openSettings(tab = activeSettingsTab) {
-  activeSettingsTab = tab;
   byId('settings').hidden = false;
   byId('search').hidden = true;
-  document.querySelectorAll('.workspace-tabs [data-page]').forEach(btn => {
-    const active = btn.dataset.page === 'settings';
-    btn.classList.toggle('selected', active);
-    if (active) btn.setAttribute('aria-current', 'page');
-    else btn.removeAttribute('aria-current');
-  });
+  byId('prm').hidden = true;
+  byId('results').hidden = true;
+  setSampleMenu(false);
   selectSettingsTab(tab);
 }
 
-function closeSettings() {
+function showWorkspace(page) {
+  const searching = page === 'search';
   byId('settings').hidden = true;
-  byId('search').hidden = false;
+  for (const name of ['search', 'prm', 'results']) {
+    byId(name).hidden = name !== page;
+    byId(`${name}-breadcrumb`).hidden = name !== page;
+  }
+  byId('search-actions').hidden = !searching;
+  byId('workspace-resources').hidden = !searching;
+  byId('log-dock').hidden = !searching;
+  if (!searching) setSampleMenu(false);
   document.querySelectorAll('.workspace-tabs [data-page]').forEach(btn => {
-    const active = btn.dataset.page === 'search';
+    const active = btn.dataset.page === page;
     btn.classList.toggle('selected', active);
     if (active) btn.setAttribute('aria-current', 'page');
     else btn.removeAttribute('aria-current');
   });
+}
+
+function closeSettings() {
+  showWorkspace('search');
 }
 
 function selectSettingsTab(tab) {
   activeSettingsTab = tab;
+  document.querySelectorAll('.workspace-tabs [data-page]').forEach(btn => {
+    const active = btn.dataset.section === (tab === 'presets' ? 'presets' : 'engine');
+    btn.classList.toggle('selected', active);
+    if (active) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
+  });
   document.querySelectorAll('[data-settings-tab]').forEach(btn => {
     const active = btn.dataset.settingsTab === tab;
     btn.classList.toggle('selected', active);
@@ -540,6 +562,7 @@ function selectSettingsTab(tab) {
     panel.hidden = panel.dataset.settingsPanel !== tab;
   });
   byId('settings-content').scrollTop = 0;
+  if (tab === 'presets') refreshPresetLibrary();
 }
 
 /* -------------------------------------------------------------------------
@@ -547,16 +570,17 @@ function selectSettingsTab(tab) {
    ------------------------------------------------------------------------- */
 function renderFields(container, definitions) {
   for (const [key, caption, placeholder] of definitions) {
+    const isOutput = key === 'output_parent';
     const field = node('div');
     field.className = 'path-field';
     field.id = `${key}-row`;
     const label = node('label');
     const input = node('input');
-    input.id = key;
+    input.id = isOutput ? 'output-path' : key;
     input.placeholder = placeholder;
     input.disabled = true;
     input.addEventListener('input', () => {
-      settings[key] = input.value;
+      if (!isOutput) settings[key] = input.value;
       if (key === 'installation') {
         engineRequest++;
         engineReady = false;
@@ -564,7 +588,8 @@ function renderFields(container, definitions) {
       syncSummary();
       syncControls();
     });
-    input.addEventListener('change', () => updateSetting(key, input.value));
+    const commit = value => isOutput ? selectOutputFolder(value) : updateSetting(key, value);
+    input.addEventListener('change', () => commit(input.value));
     label.append(node('span', caption), input);
     const browse = node('button', '浏览…');
     browse.type = 'button';
@@ -573,9 +598,20 @@ function renderFields(container, definitions) {
     browse.setAttribute('aria-label', `浏览${caption}`);
     browse.addEventListener('click', async () => {
       const result = await choose(key, input.value);
-      if (result?.value) updateSetting(key, result.value);
+      if (result?.value) commit(result.value);
     });
     field.append(label, browse);
+    if (isOutput) {
+      input.addEventListener('keydown', event => {
+        if (event.key === 'Enter' && !event.isComposing) commit(input.value);
+      });
+      const warning = node('p', '结果目录及其上级路径不能含中文。');
+      warning.id = 'output-input-error';
+      warning.className = 'path-error';
+      warning.hidden = true;
+      input.setAttribute('aria-describedby', warning.id);
+      field.append(warning);
+    }
     container.append(field);
   }
 }
@@ -589,6 +625,73 @@ async function choose(kind, initial = '') {
   } finally {
     picking = false;
     syncControls();
+  }
+}
+
+function syncPrmControls() {
+  const ready = connected && !prmBusy;
+  const inputs = [byId('prm_target'), byId('prm_report')];
+  inputs.forEach(input => { input.disabled = !ready; });
+  document.querySelectorAll('[data-prm-browse]').forEach(btn => { btn.disabled = !ready; });
+  byId('prm-pick-batch').disabled = !ready;
+  byId('prm-batches').disabled = !ready || byId('prm-batches').options.length <= 1;
+  byId('prm-calculate').disabled = !ready || inputs.some(input => !input.value.trim());
+  byId('prm-export').disabled = !ready || !prmHasRows;
+  byId('prm-export-ms').disabled = !ready || !prmHasRows;
+}
+
+function showPrmBatches(open) {
+  byId('prm-batch-row').hidden = !open;
+  byId('prm-pick-batch').setAttribute('aria-expanded', String(open));
+}
+
+function clearPrmPreview() {
+  prmHasRows = false;
+  byId('prm-summary').textContent = '';
+  byId('prm-review').hidden = true;
+  document.querySelector('.prm-results').hidden = true;
+  syncPrmControls();
+}
+
+function renderPrmPreview(preview) {
+  byId('prm-columns').replaceChildren(...preview.columns.map(label => {
+    const column = node('th', label);
+    column.scope = 'col';
+    return column;
+  }));
+  byId('prm-rows').replaceChildren(...preview.rows.map(row => {
+    const tr = node('tr');
+    tr.append(...row.map(value => node('td', String(value))));
+    return tr;
+  }));
+  const issues = [
+    ...preview.unmatched.map(value => `未匹配 · ${value}`),
+    ...preview.filtered.map(value => `已过滤 · ${value}`),
+    ...preview.incomplete.map(value => `缺少有效测量值 · ${value}`),
+  ];
+  const shownIssues = issues.slice(0, 200);
+  if (shownIssues.length < issues.length) shownIssues.push(`其余 ${issues.length - shownIssues.length} 条未显示`);
+  byId('prm-issues').replaceChildren(...shownIssues.map(value => node('li', value)));
+  byId('prm-review').hidden = !issues.length;
+  byId('prm-review').open = false;
+  prmHasRows = preview.row_count > 0;
+  const count = byId('prm-preview-count');
+  count.hidden = preview.row_count <= preview.rows.length;
+  count.textContent = `前 ${preview.rows.length} 条`;
+  document.querySelector('.prm-results').hidden = !prmHasRows;
+  byId('prm-summary').textContent = `${preview.target_count} 个靶标 · ${preview.row_count} 个可导出离子 · ${preview.filtered.length} 个已过滤 · ${preview.unmatched.length} 个未匹配 · ${preview.incomplete.length} 个离子缺少有效测量值`;
+}
+
+async function runPrmAction(action) {
+  if (!connected || prmBusy) return;
+  prmBusy = true;
+  syncPrmControls();
+  showError('');
+  try {
+    await action();
+  } finally {
+    prmBusy = false;
+    syncPrmControls();
   }
 }
 
@@ -626,12 +729,97 @@ function updateSetting(key, value) {
   syncSummary();
   syncControls();
   if (key === 'installation') refreshEngine();
-  if (key === 'output_parent') refreshRecentRuns();
-  command('save', settings);
+  saveSettings();
+}
+
+function renderWorkflowChoices() {
+  const options = Object.entries(presets).map(([id, preset]) => new Option(preset.title, id));
+  byId('preset').replaceChildren(...options, new Option('自选 FragPipe 工作流', ''));
+  byId('preset').value = settings.preset;
+}
+
+function setWorkflowFasta(fasta) {
+  settings.fasta = byId('fasta').value = fasta;
+  syncSummary();
+  syncControls();
+  return saveSettings();
+}
+
+function selectWorkflowPreset(id) {
+  settings.preset = id;
+  setWorkflowFasta(presets[id]?.fasta || '');
+}
+
+function presetNotice(message, error = false) {
+  const notice = byId('preset-notice');
+  notice.textContent = message;
+  notice.hidden = !message;
+  notice.classList.toggle('error', error);
+}
+
+function editPreset(id) {
+  presetEditorId = id;
+  presetWorkflowPath = '';
+  const item = presets[id];
+  byId('preset-list').value = id;
+  byId('preset-name').value = item?.title || '';
+  byId('preset-description').value = item?.detail || '';
+  byId('preset-workflow').value = item?.file || '';
+  byId('preset-fasta').value = item?.fasta || '';
+  byId('preset-sample-type').value = item?.sample_type || 'DDA';
+  byId('preset-delete').hidden = !item;
+  presetNotice('');
+}
+
+function applyPresetCatalog(catalog) {
+  const active = settings.preset;
+  const before = presets[active];
+  const after = catalog.presets[active];
+  presets = catalog.presets;
+  if (active && !after) {
+    settings.preset = '';
+    setWorkflowFasta('');
+  } else if (before && after) {
+    const fasta = !settings.fasta || settings.fasta === before.fasta ? after.fasta : settings.fasta;
+    if (fasta !== settings.fasta) setWorkflowFasta(fasta);
+  }
+  renderWorkflowChoices();
+  const options = Object.entries(presets).map(([id, preset]) => new Option(preset.title, id));
+  byId('preset-list').replaceChildren(...options);
+  byId('preset-list').hidden = !options.length;
+  byId('preset-empty').hidden = Boolean(options.length);
+  byId('preset-restore').hidden = !catalog.can_restore_builtin;
+  syncSummary();
+  syncControls();
+  renderRecentRuns();
+}
+
+async function presetRequest(method, ...args) {
+  if (!connected || busy() || presetBusy) return null;
+  presetBusy = true;
+  syncControls();
+  try {
+    const result = await call(method, ...args);
+    if (result?.error) throw new Error(result.error);
+    return result;
+  } catch (error) {
+    presetNotice(error.message || String(error), true);
+    return null;
+  } finally {
+    presetBusy = false;
+    syncControls();
+  }
+}
+
+async function refreshPresetLibrary() {
+  const catalog = await presetRequest('list_presets');
+  if (!catalog) return;
+  applyPresetCatalog(catalog);
+  editPreset((presets[presetEditorId] && presetEditorId) || settings.preset || Object.keys(presets)[0] || '');
 }
 
 /* -------------------------------------------------------------------------
-   6. Recent Run History Sidebar & Detail Modal
+   6. Result Folder & History
    ------------------------------------------------------------------------- */
 function formatShortTime(iso) {
   if (!iso) return '';
@@ -653,23 +841,81 @@ function runDotClass(run) {
 
 async function refreshRecentRuns() {
   if (!connected) return;
-  const res = await command('list_runs', settings.output_parent || '');
-  if (!res || !Array.isArray(res.runs)) return;
-  recentRuns = res.runs;
-  const list = byId('recent-runs-list');
-  if (!recentRuns.length) {
-    list.innerHTML = '<p class="sidebar-empty">暂无历史运行记录</p>';
+  const output = settings.output_parent || '';
+  const request = ++historyRequest;
+  const res = await command('list_history', output);
+  if (request !== historyRequest) return;
+  historyLoading = false;
+  if (res) {
+    historyRuns = res.runs;
+    outputFolders = res.folders;
+    renderOutputFolders(res.selected_folder);
+  }
+  renderRecentRuns();
+  renderResults();
+}
+
+function renderOutputFolders(selected = settings.output_parent) {
+  const select = byId('output_parent');
+  const folders = [...new Set([...outputFolders, selected].filter(Boolean))];
+  const names = folders.map(folder => fileName(folder) || folder);
+  select.replaceChildren(new Option('选择结果目录', ''), ...folders.map((folder, index) => {
+    const name = names[index];
+    const option = new Option(names.indexOf(name) === names.lastIndexOf(name) ? name : folder, folder);
+    option.title = folder;
+    return option;
+  }));
+  select.value = selected || '';
+  select.title = selected || '选择结果目录';
+  const breadcrumb = byId('results-directory');
+  breadcrumb.hidden = !selected;
+  breadcrumb.textContent = fileName(selected) || selected || '';
+  breadcrumb.title = selected || '';
+}
+
+function selectOutputFolder(value) {
+  const path = value.trim();
+  byId('output-path').value = path;
+  if (path === settings.output_parent) {
+    syncControls();
     return;
   }
-  const nodes = recentRuns.map(run => {
+  settings.output_parent = path;
+  historyRuns = [];
+  historyLoading = Boolean(path);
+  byId('history-feedback').textContent = '';
+  renderOutputFolders();
+  renderRecentRuns();
+  renderResults();
+  syncControls();
+  saveSettings();
+  refreshRecentRuns();
+}
+
+function historyEmptyText() {
+  if (historyLoading) return '正在读取任务…';
+  return settings.output_parent ? '此目录暂无分析任务' : '请选择结果目录';
+}
+
+function runWorkflowTitle(run) {
+  return run.workflow_preset_title || presets[run.workflow_preset]?.title || fileName(run.workflow_original);
+}
+
+function renderRecentRuns() {
+  const list = byId('recent-runs-list');
+  if (!historyRuns.length) {
+    const empty = node('p', historyEmptyText());
+    empty.className = 'sidebar-empty';
+    list.replaceChildren(empty);
+    return;
+  }
+  const nodes = historyRuns.map(run => {
     const row = node('div');
     row.className = 'sidebar-tab';
     const btn = node('button');
     btn.type = 'button';
     btn.className = 'run-item-btn';
-    const title = run.workflow_preset && presets[run.workflow_preset]
-      ? presets[run.workflow_preset].title
-      : (fileName(run.workflow_original) || run.name);
+    const title = runWorkflowTitle(run) || run.name;
     const metaParts = [
       run.dry_run ? '预检' : (statusLabels[run.status] || run.status),
       run.sample_count ? `${run.sample_count} 针` : '',
@@ -685,7 +931,7 @@ async function refreshRecentRuns() {
     btn.querySelector('.run-item-title').textContent = title;
     btn.querySelector('.run-item-meta').textContent = metaParts.join(' · ');
     btn.title = `${run.name}\n${run.folder}`;
-    btn.addEventListener('click', () => openRunModal(run));
+    btn.addEventListener('click', () => openResults(run.folder));
 
     const actions = node('div');
     actions.className = 'row-actions';
@@ -706,19 +952,58 @@ async function refreshRecentRuns() {
   list.replaceChildren(...nodes);
 }
 
-async function openRunModal(run) {
-  modalRun = run;
-  byId('run-modal-title').textContent = run.name;
-  const meta = byId('run-modal-meta');
+function openResults(folder) {
+  showWorkspace('results');
+  byId('history-feedback').textContent = '';
+  renderResults(folder);
+  refreshRecentRuns();
+}
+
+function renderResults(folder = selectedResult?.folder) {
+  const prior = selectedResult?.folder;
+  selectedResult = historyRuns.find(run => run.folder === folder) || historyRuns[0] || null;
+  const badge = byId('nav-report-badge');
+  badge.textContent = String(historyRuns.length);
+  badge.classList.toggle('has-items', Boolean(historyRuns.length));
+  byId('history-empty').hidden = Boolean(historyRuns.length);
+  byId('history-empty').textContent = historyEmptyText();
+  byId('history-list').replaceChildren(...historyRuns.map(run => {
+    const button = node('button');
+    button.type = 'button';
+    button.className = 'history-item';
+    const dot = node('i');
+    dot.className = `status-dot ${runDotClass(run)}`;
+    const copy = node('span');
+    const title = node('strong', runWorkflowTitle(run) || run.name);
+    const detail = [statusLabels[run.status] || run.status, formatShortTime(run.created_at)].filter(Boolean).join(' · ');
+    copy.append(title, node('small', detail));
+    button.append(dot, copy);
+    button.title = run.name;
+    if (run === selectedResult) button.setAttribute('aria-current', 'true');
+    button.addEventListener('click', () => {
+      byId('history-feedback').textContent = '';
+      renderResults(run.folder);
+      byId('history-list').querySelector('[aria-current="true"]')?.focus();
+    });
+    return button;
+  }));
+  for (const id of ['history-detail', 'reports-card', 'history-log']) byId(id).hidden = !selectedResult;
+  if (selectedResult?.folder !== prior) byId('history-log').open = false;
+  syncResultActions();
+  if (!selectedResult) return;
+
+  const run = selectedResult;
+  byId('history-detail-title').textContent = runWorkflowTitle(run) || run.name;
   const rows = [
     ['状态', statusLabels[run.status] || run.status],
     ['任务类型', run.dry_run ? '预检工作流（Dry-Run）' : '正式搜库'],
-    ['流程', run.workflow_preset && presets[run.workflow_preset] ? presets[run.workflow_preset].title : (run.workflow_original || '—')],
+    ['运行时间', formatShortTime(run.created_at) || '—'],
+    ['样品', run.sample_count ? `${run.sample_count} 针` : '—'],
     ['蛋白 FASTA', run.fasta || '—'],
     ['目录', run.folder],
   ];
   if (run.error) rows.push(['错误信息', run.error]);
-  meta.replaceChildren(...rows.map(([k, v]) => {
+  byId('history-meta').replaceChildren(...rows.map(([k, v]) => {
     const div = node('div');
     const dt = node('dt', k);
     const dd = node('dd', v);
@@ -727,31 +1012,58 @@ async function openRunModal(run) {
     return div;
   }));
 
-  const repWrap = byId('run-modal-reports-wrap');
-  const repList = byId('run-modal-reports');
-  if (run.reports?.length) {
-    repWrap.hidden = false;
-    repList.replaceChildren(...run.reports.map(r => {
-      const b = node('button', r);
-      b.type = 'button';
-      b.addEventListener('click', () => command('open_run', run.folder, r));
-      return b;
-    }));
-  } else {
-    repWrap.hidden = true;
-  }
-
-  byId('run-modal-log').textContent = '正在加载日志…';
-  byId('run-modal-scrim').hidden = false;
-  const res = await command('read_run_log', run.folder);
-  if (modalRun === run) {
-    byId('run-modal-log').textContent = res?.lines?.length ? res.lines.join('\n') : '该任务暂无日志输出。';
-  }
+  const reports = run.reports || [];
+  byId('result-count').textContent = `${reports.length} 个报告`;
+  byId('reports-empty').hidden = Boolean(reports.length);
+  byId('reports-table').hidden = !reports.length;
+  byId('reports-table').tBodies[0].replaceChildren(...reports.map(report => {
+    const row = node('tr');
+    const name = node('td', report);
+    name.className = 'sample-name';
+    name.title = report;
+    const button = node('button', '打开');
+    button.type = 'button';
+    button.setAttribute('aria-label', `打开 ${report}`);
+    button.addEventListener('click', () => command('open_run', run.folder, report));
+    const action = node('td');
+    action.append(button);
+    row.append(name, action);
+    return row;
+  }));
 }
 
-function closeRunModal() {
-  modalRun = null;
-  byId('run-modal-scrim').hidden = true;
+function syncResultActions() {
+  byId('history-delete').disabled = !selectedResult || busy() || deletingResult || !recyclableRunStatuses.has(selectedResult.status);
+}
+
+async function recycleSelectedResult() {
+  const run = selectedResult;
+  if (byId('history-delete').disabled || !window.confirm(`将该任务及其结果移入 Windows 回收站？\n\n${run.folder}`)) return;
+  deletingResult = true;
+  syncResultActions();
+  showError('');
+  byId('history-feedback').textContent = '';
+  try {
+    await saveSettings();
+    const result = await command('recycle_run', run.folder);
+    if (!result?.recycled) return;
+    const pathKey = value => value.replaceAll('/', '\\').toLowerCase();
+    const prefix = pathKey(run.folder) + '\\';
+    let usedByPrm = false;
+    for (const id of ['prm_target', 'prm_report']) {
+      const field = byId(id);
+      if (!pathKey(field.value.trim()).startsWith(prefix)) continue;
+      field.value = '';
+      field.dispatchEvent(new Event('change'));
+      usedByPrm = true;
+    }
+    if (usedByPrm) clearPrmPreview();
+    await refreshRecentRuns();
+    byId('history-feedback').textContent = '任务已移入 Windows 回收站。';
+  } finally {
+    deletingResult = false;
+    syncResultActions();
+  }
 }
 
 /* -------------------------------------------------------------------------
@@ -760,14 +1072,13 @@ function closeRunModal() {
 function syncSummary() {
   const selectedPreset = presets[settings.preset];
   byId('workflow-row').hidden = Boolean(selectedPreset);
-  byId('preset-detail').hidden = !selectedPreset;
+  byId('preset-detail').hidden = !selectedPreset?.detail;
   byId('preset-detail').textContent = selectedPreset?.detail || '';
   byId('fasta').placeholder = selectedPreset ? '选择本次使用的蛋白 FASTA' : '留空时使用工作流中的数据库';
 
   const wfTitle = selectedPreset?.title || fileName(settings.workflow) || '未选择工作流';
   byId('summary-workflow').textContent = selectedPreset?.title || fileName(settings.workflow) || '—';
   byId('header-workflow-pill').textContent = wfTitle;
-  byId('sidebar-workflow-name').textContent = `FragPipe · ${wfTitle}`;
 
   byId('summary-fasta').textContent = fileName(settings.fasta) || (selectedPreset ? '待选择' : '使用工作流设置');
   const counts = new Map();
@@ -784,17 +1095,43 @@ function syncSummary() {
 function syncControls() {
   const locked = !connected || busy() || picking;
   const hasWorkflow = presets[settings.preset] ? settings.fasta?.trim() : settings.workflow?.trim();
-  const ready = !locked && engineReady && hasWorkflow && settings.output_parent?.trim() && samples.length;
+  const invalidOutput = /\p{Script=Han}/u.test(settings.output_parent || '');
+  byId('output-path-error').hidden = !invalidOutput;
+  byId('output_parent').setAttribute('aria-invalid', String(invalidOutput));
+  byId('output_parent').disabled = locked;
+  byId('browse-output-parent').disabled = locked;
+  const outputInput = byId('output-path');
+  const outputDraft = outputInput.value.trim();
+  const invalidDraft = /\p{Script=Han}/u.test(outputDraft);
+  byId('output-input-error').hidden = !invalidDraft;
+  outputInput.setAttribute('aria-invalid', String(invalidDraft));
+  const ready = !locked && !invalidOutput && outputDraft === settings.output_parent?.trim() &&
+    engineReady && hasWorkflow && outputDraft && samples.length;
   byId('run').disabled = !ready;
   byId('precheck').disabled = !ready;
-  byId('clear').disabled = locked || !((!settings.preset && settings.workflow) || settings.fasta || samples.length);
+  const fastaOverride = settings.fasta !== (presets[settings.preset]?.fasta || '');
+  byId('clear').disabled = locked || !((!settings.preset && settings.workflow) || fastaOverride || samples.length);
   byId('remove-samples').disabled = locked || !selected.size;
+  byId('remove-samples').hidden = !selected.size;
   byId('select-all').disabled = locked || !samples.length;
   byId('select-all').checked = Boolean(samples.length && selected.size === samples.length);
   byId('select-all').indeterminate = selected.size > 0 && selected.size < samples.length;
   document.querySelectorAll('[data-path], [data-sample], .path-field input, .resource-fields input, tbody input, tbody select')
     .forEach(control => { control.disabled = locked; });
   byId('preset').disabled = locked;
+  byId('sample-add-toggle').disabled = locked;
+  if (locked) setSampleMenu(false);
+  document.querySelectorAll('#preset-editor input, #preset-editor select, #preset-editor button, #preset-new, #preset-list, #preset-restore')
+    .forEach(control => { control.disabled = locked || presetBusy; });
+  syncResultActions();
+}
+
+function setSampleMenu(open, focus = false) {
+  const trigger = byId('sample-add-toggle');
+  const options = byId('sample-add-options');
+  options.hidden = !open;
+  trigger.setAttribute('aria-expanded', String(open));
+  if (focus) (open ? options.querySelector('button') : trigger).focus();
 }
 
 function sampleEditor(sample, key) {
@@ -891,27 +1228,6 @@ function renderJob() {
   byId('footer-status').textContent = status;
   byId('footer-status').classList.toggle('error', job?.status === 'failed');
 
-  const reports = job?.reports || [];
-  byId('result-count').textContent = `${reports.length} 个报告`;
-  const repBadge = byId('nav-report-badge');
-  repBadge.textContent = String(reports.length);
-  repBadge.classList.toggle('has-items', reports.length > 0);
-  byId('reports-empty').hidden = Boolean(reports.length);
-  byId('reports-table').hidden = !reports.length;
-  byId('reports-table').tBodies[0].replaceChildren(...reports.map(report => {
-    const row = node('tr');
-    const name = node('td', report);
-    name.className = 'sample-name';
-    name.title = report;
-    const button = node('button', '打开');
-    button.type = 'button';
-    button.setAttribute('aria-label', `打开 ${report}`);
-    button.addEventListener('click', () => command('open_result', report));
-    const action = node('td');
-    action.append(button);
-    row.append(name, action);
-    return row;
-  }));
   syncControls();
 }
 
@@ -960,7 +1276,7 @@ async function start(dryRun) {
   showError('');
   pending = true;
   syncControls();
-  await command('save', settings);
+  await saveSettings();
   const result = await command('start', settings, samples, dryRun);
   if (result) {
     lastSequence = result.sequence;
@@ -1034,19 +1350,147 @@ try {
 } catch {}
 applyAppearance(false);
 
-byId('preset').addEventListener('change', e => updateSetting('preset', e.target.value));
+byId('preset').addEventListener('change', e => selectWorkflowPreset(e.target.value));
 for (const key of ['threads', 'ram']) {
-  byId(key).disabled = true;
-  byId(key).addEventListener('change', e => updateSetting(key, e.target.value));
+  const field = byId(key);
+  field.addEventListener('input', async () => {
+    const note = byId('resource-save-note');
+    note.textContent = '';
+    if (!field.validity.valid || (field.value !== '' && !Number.isSafeInteger(field.valueAsNumber))) return;
+    const value = field.value === '' ? '' : String(field.valueAsNumber);
+    settings[key] = value;
+    const resources = [settings.threads, settings.ram];
+    syncSummary();
+    const saved = await saveSettings();
+    if (saved && resources[0] === settings.threads && resources[1] === settings.ram
+        && byId('threads').validity.valid && byId('ram').validity.valid) note.textContent = '已保存';
+  });
+  field.addEventListener('change', () => { field.value = settings[key]; });
 }
+
+byId('preset-new').addEventListener('click', () => {
+  editPreset('');
+  byId('preset-name').focus();
+});
+byId('preset-list').addEventListener('change', event => editPreset(event.target.value));
+document.querySelectorAll('[data-preset-path]').forEach(button => {
+  button.addEventListener('click', async () => {
+    const kind = button.dataset.presetPath;
+    const field = byId({ workflow: 'preset-workflow', fasta: 'preset-fasta' }[kind]);
+    const result = await choose(kind, kind === 'workflow' ? presetWorkflowPath : field.value);
+    if (result?.value) {
+      field.value = result.value;
+      if (kind === 'workflow') presetWorkflowPath = result.value;
+    }
+  });
+});
+byId('preset-editor').addEventListener('submit', async event => {
+  event.preventDefault();
+  const catalog = await presetRequest('save_preset', presetEditorId, {
+    title: byId('preset-name').value,
+    detail: byId('preset-description').value,
+    workflow: presetWorkflowPath,
+    fasta: byId('preset-fasta').value,
+    sample_type: byId('preset-sample-type').value,
+  });
+  if (!catalog) return;
+  applyPresetCatalog(catalog);
+  editPreset(catalog.id);
+  presetNotice('已保存');
+});
+byId('preset-delete').addEventListener('click', async () => {
+  const item = presets[presetEditorId];
+  if (!item || !window.confirm('删除预设「' + item.title + '」？')) return;
+  const catalog = await presetRequest('delete_preset', presetEditorId);
+  if (!catalog) return;
+  applyPresetCatalog(catalog);
+  editPreset(settings.preset || Object.keys(presets)[0] || '');
+  presetNotice('已删除');
+});
+byId('preset-restore').addEventListener('click', async () => {
+  if (!window.confirm('恢复内置预设的初始设置？')) return;
+  const catalog = await presetRequest('restore_builtin_preset');
+  if (!catalog) return;
+  applyPresetCatalog(catalog);
+  editPreset(catalog.id);
+  presetNotice('已恢复');
+});
 
 // Primary page switching
 document.querySelectorAll('.workspace-tabs [data-page]').forEach(btn => {
   btn.addEventListener('click', () => {
     if (btn.dataset.page === 'settings') openSettings(btn.dataset.section || 'engine');
-    else closeSettings();
+    else if (btn.dataset.page === 'results') openResults();
+    else showWorkspace(btn.dataset.page);
   });
 });
+for (const id of ['prm_target', 'prm_report']) {
+  const input = byId(id);
+  input.addEventListener('input', clearPrmPreview);
+  if (id === 'prm_report') {
+    input.addEventListener('change', () => {
+      settings.prm_report = input.value.trim();
+      saveSettings();
+    });
+  }
+}
+document.querySelectorAll('[data-prm-browse]').forEach(btn => {
+  btn.addEventListener('click', () => runPrmAction(async () => {
+    const id = btn.dataset.prmBrowse;
+    const input = byId(id);
+    const result = await command('browse', id, input.value);
+    if (result?.value) {
+      showPrmBatches(false);
+      input.value = result.value;
+      input.dispatchEvent(new Event('input'));
+      input.dispatchEvent(new Event('change'));
+    }
+  }));
+});
+byId('prm-pick-batch').addEventListener('click', async () => {
+  if (!byId('prm-batch-row').hidden) {
+    showPrmBatches(false);
+    return;
+  }
+  const select = byId('prm-batches');
+  await runPrmAction(async () => {
+    const result = await command('list_prm_batches', settings.output_parent, settings.prm_report);
+    if (!result) return;
+    select.replaceChildren(new Option(result.batches.length ? '选择已完成的分析批次' : '暂无可供选择的分析批次', ''));
+    for (const batch of result.batches) {
+      const label = [runWorkflowTitle(batch) || batch.name, batch.sample_count && `${batch.sample_count} 针`,
+        formatShortTime(batch.created_at)].filter(Boolean).join(' · ');
+      const option = new Option(label, batch.report);
+      option.title = batch.report;
+      select.add(option);
+    }
+    showPrmBatches(true);
+  });
+  if (!byId('prm-batch-row').hidden && !select.disabled) select.focus();
+});
+byId('prm-batches').addEventListener('change', event => {
+  const report = event.target.value;
+  if (!report) return;
+  byId('prm_report').value = report;
+  settings.prm_report = report;
+  saveSettings();
+  showPrmBatches(false);
+  clearPrmPreview();
+  (byId('prm-calculate').disabled ? byId('prm_target') : byId('prm-calculate')).focus();
+});
+byId('prm-calculate').addEventListener('click', () => runPrmAction(async () => {
+  clearPrmPreview();
+  byId('prm-summary').textContent = '正在筛选并计算…';
+  const preview = await command('calculate_prm', byId('prm_target').value.trim(), byId('prm_report').value.trim());
+  if (preview) renderPrmPreview(preview);
+  else byId('prm-summary').textContent = '';
+}));
+for (const [id, instrument] of [['prm-export', false], ['prm-export-ms', true]]) {
+  byId(id).addEventListener('click', () => runPrmAction(async () => {
+    const result = await command('export_prm', instrument);
+    if (result?.path) byId('prm-summary').textContent = `已导出到 ${result.path}`;
+  }));
+}
 byId('brand-home').addEventListener('click', closeSettings);
 byId('settings-back').addEventListener('click', closeSettings);
 byId('settings-done').addEventListener('click', closeSettings);
@@ -1054,14 +1498,14 @@ byId('nav-appearance').addEventListener('click', () => openSettings('appearance'
 byId('sidebar-settings-icon').addEventListener('click', () => openSettings('engine'));
 byId('sidebar-engine-btn').addEventListener('click', () => openSettings('engine'));
 byId('engine-status').addEventListener('click', () => openSettings('engine'));
-byId('status-resources-btn').addEventListener('click', () => openSettings('resources'));
-byId('summary-open-resources').addEventListener('click', () => openSettings('resources'));
+const focusResources = () => {
+  closeSettings();
+  byId('threads').focus();
+};
+byId('status-resources-btn').addEventListener('click', focusResources);
+byId('summary-open-resources').addEventListener('click', focusResources);
 byId('status-theme-btn').addEventListener('click', () => openSettings('appearance'));
 
-byId('nav-reports').addEventListener('click', () => {
-  closeSettings();
-  byId('reports-card').scrollIntoView({ behavior: appearance.reducedMotion ? 'auto' : 'smooth', block: 'nearest' });
-});
 byId('nav-log').addEventListener('click', () => {
   closeSettings();
   setLogExpanded(byId('run-log').hidden);
@@ -1083,35 +1527,26 @@ bindSidebarResize();
 
 // Quick light/dark toggle in sidebar footer
 byId('sidebar-quick-theme').addEventListener('click', () => {
-  if (studioContext.managed && !appearance.overrideStudio) {
-    appearance.overrideStudio = true;
-    byId('footer-status').textContent = '已切换为 ProSearch PASS 独立外观';
-  }
+  if (followsStudio()) appearance.overrideStudio = true;
   appearance.mode = currentVariant() === 'dark' ? 'light' : 'dark';
   applyAppearance(true);
 });
 
-async function syncAppearanceFromStudio() {
-  if (!connected || !studioContext.managed || appearance.overrideStudio) return;
-  const res = await command('get_studio_appearance');
-  if (!res || !res.managed) return;
+async function syncStudioAppearance() {
+  if (!connected || !followsStudio()) return;
+  const result = await command('get_studio_appearance');
+  if (!result?.managed || !followsStudio()) return;
   const { sidebarWidth, sidebarCollapsed } = appearance;
-  appearance = normalizeAppearance({ ...(res.appearance || {}), sidebarWidth, sidebarCollapsed, overrideStudio: false });
+  appearance = normalizeAppearance({ ...result.appearance, sidebarWidth, sidebarCollapsed, overrideStudio: false });
   applyAppearance(false);
 }
 
-byId('toggle-override-studio').addEventListener('change', async e => {
-  const override = e.target.checked;
-  appearance.overrideStudio = override;
-  if (!override) {
-    await syncAppearanceFromStudio();
-  }
+byId('toggle-override-studio').addEventListener('change', async event => {
+  appearance.overrideStudio = event.target.checked;
+  if (!appearance.overrideStudio) await syncStudioAppearance();
   applyAppearance(true);
 });
-
-window.addEventListener('focus', () => {
-  syncAppearanceFromStudio();
-});
+window.addEventListener('focus', syncStudioAppearance);
 
 // Appearance settings bindings
 document.querySelectorAll('[data-theme-mode]').forEach(btn => {
@@ -1183,11 +1618,19 @@ systemDarkQuery.addEventListener('change', () => {
 systemReducedMotion.addEventListener('change', () => applyAppearance(false));
 
 // Sample actions
+byId('sample-add-toggle').addEventListener('click', () => setSampleMenu(byId('sample-add-options').hidden, true));
+document.addEventListener('click', event => {
+  if (!byId('sample-add-options').hidden && !byId('sample-add').contains(event.target)) setSampleMenu(false);
+});
 document.querySelectorAll('[data-sample]').forEach(control => {
   control.addEventListener('click', async () => {
-    const result = await choose(control.dataset.sample);
+    const kind = control.dataset.sample;
+    setSampleMenu(false);
+    const result = await choose(kind);
+    byId('sample-add-toggle').focus();
     if (!result?.samples?.length) return;
-    samples = control.dataset.sample === 'manifest' ? result.samples : [...samples, ...result.samples];
+    const sampleType = presets[settings.preset]?.sample_type || 'DDA';
+    samples = kind === 'manifest' ? result.samples : [...samples, ...result.samples.map(sample => ({ ...sample, kind: sampleType }))];
     selected.clear();
     renderSamples();
   });
@@ -1202,11 +1645,11 @@ byId('remove-samples').addEventListener('click', () => {
   renderSamples();
 });
 byId('clear').addEventListener('click', () => {
-  settings.fasta = byId('fasta').value = '';
+  settings.fasta = byId('fasta').value = presets[settings.preset]?.fasta || '';
   if (!settings.preset) settings.workflow = byId('workflow').value = '';
   samples = [];
   selected.clear();
-  command('save', settings);
+  saveSettings();
   renderSamples();
 });
 
@@ -1236,29 +1679,38 @@ byId('copy-log').addEventListener('click', async () => {
 
 // Recent runs & modal
 byId('refresh-runs').addEventListener('click', refreshRecentRuns);
-byId('run-modal-close').addEventListener('click', closeRunModal);
-byId('run-modal-ok').addEventListener('click', closeRunModal);
-byId('run-modal-open-folder').addEventListener('click', () => {
-  if (modalRun) command('open_run', modalRun.folder, '');
+byId('output_parent').addEventListener('change', event => selectOutputFolder(event.target.value));
+byId('browse-output-parent').addEventListener('click', async () => {
+  const result = await choose('output_parent', settings.output_parent);
+  if (result?.value) selectOutputFolder(result.value);
 });
-byId('run-modal-scrim').addEventListener('click', e => {
-  if (e.target === byId('run-modal-scrim')) closeRunModal();
+byId('history-refresh').addEventListener('click', refreshRecentRuns);
+byId('history-open').addEventListener('click', () => {
+  if (selectedResult) command('open_run', selectedResult.folder, '');
 });
-
+byId('history-delete').addEventListener('click', recycleSelectedResult);
+byId('history-log').addEventListener('toggle', async event => {
+  if (!event.target.open || !selectedResult) return;
+  const { folder } = selectedResult;
+  const log = byId('history-log-text');
+  log.textContent = '正在加载日志…';
+  const result = await command('read_run_log', folder);
+  if (selectedResult?.folder === folder) log.textContent = result?.lines?.join('\n') || '该任务暂无日志。';
+});
 // Keyboard shortcuts
 window.addEventListener('keydown', e => {
   const mod = e.ctrlKey || e.metaKey;
   if (e.key === 'Escape') {
-    if (!byId('run-modal-scrim').hidden) { closeRunModal(); return; }
+    if (!byId('sample-add-options').hidden) { setSampleMenu(false, true); return; }
     if (!byId('settings').hidden) { closeSettings(); return; }
   }
   if (!mod) return;
   if (e.key === ',') { e.preventDefault(); openSettings(activeSettingsTab); }
   else if (e.key.toLowerCase() === 'b') { e.preventDefault(); toggleSidebar(); }
   else if (e.key.toLowerCase() === 'j') { e.preventDefault(); closeSettings(); setLogExpanded(byId('run-log').hidden); }
-  else if (e.key === 'Enter' && byId('settings').hidden && !byId('run').disabled) { e.preventDefault(); start(false); }
-  else if (e.shiftKey && e.key.toLowerCase() === 'p' && byId('settings').hidden && !byId('precheck').disabled) { e.preventDefault(); start(true); }
-  else if (e.key.toLowerCase() === 'i' && byId('settings').hidden) {
+  else if (e.key === 'Enter' && !byId('search').hidden && !byId('run').disabled) { e.preventDefault(); start(false); }
+  else if (e.shiftKey && e.key.toLowerCase() === 'p' && !byId('search').hidden && !byId('precheck').disabled) { e.preventDefault(); start(true); }
+  else if (e.key.toLowerCase() === 'i' && !byId('search').hidden) {
     const btn = document.querySelector('[data-sample="manifest"]');
     if (btn && !btn.disabled) { e.preventDefault(); btn.click(); }
   }
@@ -1283,23 +1735,27 @@ async function initialize() {
   settings = initial.settings;
   presets = initial.presets;
   sampleTypes = initial.sampleTypes;
-  studioContext = initial.studioContext || studioContext;
+  studioManaged = Boolean(initial.studioContext?.managed);
   if (initial.appearance && Object.keys(initial.appearance).length) {
     appearance = normalizeAppearance(initial.appearance);
   }
-  const presetEl = byId('preset');
-  presetEl.replaceChildren();
-  for (const [key, item] of Object.entries(presets)) presetEl.append(new Option(item.title, key));
-  presetEl.append(new Option('自选 FragPipe 工作流', ''));
+  renderWorkflowChoices();
+  byId('preset-sample-type').replaceChildren(...sampleTypes.map(type => new Option(type, type)));
   for (const [key, value] of Object.entries(settings)) {
     const el = byId(key);
     if (el) el.value = value;
   }
+  byId('output-path').value = settings.output_parent || '';
+  renderOutputFolders();
   const verText = `ProSearch PASS v${initial.version}`;
   byId('app-version').textContent = verText;
   byId('about-version').textContent = verText;
 
   connected = true;
+  syncPrmControls();
+  applyPresetCatalog(initial);
+  if (initial.preset_error) showError(initial.preset_error);
+  if (!byId('settings').hidden && activeSettingsTab === 'presets') refreshPresetLibrary();
   applyAppearance(false);
   renderSamples();
   renderJob();

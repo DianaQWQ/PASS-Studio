@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -24,7 +25,7 @@ DATA_TYPES = ('DDA', 'DDA+', 'DIA', 'DIA-Quant', 'GPF-DIA', 'DIA-Lib')
 DEFAULT_PRESET = 'peptidomics'
 WORKFLOW_PRESETS = {
     'peptidomics': {
-        'title': '多肽组学',
+        'title': '多肽组学（DDA）',
         'detail': '非特异性搜库 · IM-MS · IonQuant',
         'file': 'peptidomics.workflow',
         'source_sha256': '687a12fa7a586dd6a456f6a167dc5a8a2dc8f31da4eef88d9e350fa4b710295e',
@@ -37,7 +38,24 @@ class JobError(ValueError):
 
 
 def state_folder() -> Path:
+    studio_root = (os.environ.get('PASS_SUITE_ROOT') or '').strip()
+    studio_home = (os.environ.get('PASS_STUDIO_HOME') or '').strip()
+    if studio_root and studio_home:
+        config = Path(studio_home).expanduser().resolve()
+        if config == Path(studio_root).expanduser().resolve() / 'config':
+            return config / 'prosearch-pass'
     return Path(os.environ.get('LOCALAPPDATA', Path.home())) / APP_NAME
+
+
+def checked_output_parent(value: str) -> Path:
+    if not value.strip():
+        raise JobError('请选择结果保存位置。')
+    chosen = Path(value).expanduser()
+    parent = chosen.resolve()
+    if any(char == '〇' or unicodedata.name(char, '').startswith(
+            ('CJK UNIFIED IDEOGRAPH-', 'CJK COMPATIBILITY IDEOGRAPH-')) for char in str(chosen) + str(parent)):
+        raise JobError('FragPipe 的结果目录及其上级路径不能含中文，请选择英文路径。')
+    return parent
 
 
 def existing_path(value, label, *, directory=False) -> Path:
@@ -66,16 +84,21 @@ def properties_unescape(value: str) -> str:
     return decoded.encode('utf-16-le', 'surrogatepass').decode('utf-16-le')
 
 
-def workflow_snapshot(workflow: Path, explicit_fasta: str) -> tuple[Path, str]:
-    lines = read_text(workflow).splitlines()
-    if not any(line.strip() and not line.lstrip().startswith(('#', '!')) for line in lines):
-        raise JobError('FragPipe 工作流为空。')
+def workflow_database(workflow: Path, lines: list[str]) -> tuple[Path | None, list[int]]:
     matches = [(index, match[1]) for index, line in enumerate(lines)
                if (match := DATABASE_PROPERTY.match(line))]
-    original = properties_unescape(matches[-1][1].strip()) if matches else ''
-    candidate = Path(original) if original else None
+    value = properties_unescape(matches[-1][1].strip()) if matches else ''
+    candidate = Path(value) if value else None
     if candidate and not candidate.is_absolute():
         candidate = workflow.parent / candidate
+    return candidate, [index for index, _ in matches]
+
+
+def workflow_snapshot(workflow: Path, explicit_fasta: str, *, content: str | None = None) -> tuple[Path, str]:
+    lines = (read_text(workflow) if content is None else content).splitlines()
+    if not any(line.strip() and not line.lstrip().startswith(('#', '!')) for line in lines):
+        raise JobError('FragPipe 工作流为空。')
+    candidate, matches = workflow_database(workflow, lines)
     fasta = existing_path(explicit_fasta or candidate, '蛋白 FASTA（可在工作流中指定）')
     with fasta.open('rb') as file:
         while line := file.readline(65536):
@@ -87,7 +110,7 @@ def workflow_snapshot(workflow: Path, explicit_fasta: str) -> tuple[Path, str]:
     # Java Properties uses UTF-16 escapes. Forward slashes avoid Windows backslash escaping.
     entry = 'database.db-path=' + escape_non_ascii(fasta.as_posix().replace(':', r'\:'))
     if matches:
-        lines[matches[-1][0]] = entry
+        lines[matches[-1]] = entry
     else:
         lines.append(entry)
     return fasta, '\n'.join(lines) + '\n'
@@ -211,31 +234,38 @@ class PreparedJob:
 
 
 def write_json(path: Path, content: dict) -> None:
-    temporary = path.with_suffix('.tmp')
-    temporary.write_text(json.dumps(content, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-    temporary.replace(path)
+    payload = json.dumps(content, ensure_ascii=False, indent=2) + '\n'
+    descriptor, temporary_name = tempfile.mkstemp(dir=path.parent, suffix='.tmp')
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, 'w', encoding='utf-8') as file:
+            file.write(payload)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
-def prepare_job(job: Job) -> PreparedJob:
+def prepare_job(job: Job, *, preset: dict | None = None) -> PreparedJob:
+    parent = checked_output_parent(job.output_parent)
     root = find_installation(job.installation)
     java = java_launcher(root)
-    preset = WORKFLOW_PRESETS.get(job.preset)
+    if preset is None:
+        preset = WORKFLOW_PRESETS.get(job.preset)
     if job.preset and not preset:
-        raise JobError(f'未知的内置流程：{job.preset}')
+        raise JobError(f'找不到预设：{job.preset}')
     if preset:
         if not job.fasta:
             raise JobError(f'请为「{preset["title"]}」选择本次使用的蛋白 FASTA。')
-        workflow = existing_path(Path(__file__).resolve().parent / 'workflows' / preset['file'], '内置 FragPipe 流程')
+        workflow = (Path(preset['source_path']) if 'workflow_text' in preset else
+                    existing_path(Path(__file__).resolve().parent / 'workflows' / preset['file'], '内置 FragPipe 流程'))
     else:
         workflow = existing_path(job.workflow, 'FragPipe 工作流')
-    fasta, effective_workflow = workflow_snapshot(workflow, job.fasta)
+    fasta, effective_workflow = workflow_snapshot(workflow, job.fasta, content=preset.get('workflow_text') if preset else None)
     samples = [sample.checked(workflow.parent) for sample in job.samples]
     if not samples:
         raise JobError('请添加至少一个质谱文件，或导入 FragPipe 样本清单。')
     if len({os.path.normcase(sample.path) for sample in samples}) != len(samples):
         raise JobError('样本清单包含重复的质谱文件。')
-    if not job.output_parent:
-        raise JobError('请选择结果保存位置。')
     if job.threads < 0 or job.ram < 0:
         raise JobError('线程数和内存应为非负整数。')
     tools = existing_path(job.tools, 'FragPipe 工具目录', directory=True) if job.tools else None
@@ -244,7 +274,6 @@ def prepare_job(job: Job) -> PreparedJob:
     if tools and not any(tools.glob('MSFragger*.jar')):
         raise JobError(f'工具目录未找到 MSFragger*.jar：{tools}')
 
-    parent = Path(job.output_parent).expanduser().resolve()
     for sample in samples:
         raw = Path(sample.path)
         if raw.is_dir() and (parent == raw or raw in parent.parents):
@@ -275,6 +304,7 @@ def prepare_job(job: Job) -> PreparedJob:
         'engine_jars': sorted(path.name for path in (root / 'lib').glob('fragpipe-*.jar')),
         'workflow_original': str(workflow) if not preset else preset['file'],
         'workflow_preset': job.preset or None,
+        'workflow_preset_title': preset['title'] if preset else None,
         'workflow_source_sha256': preset['source_sha256'] if preset else None,
         'workflow_effective_sha256': hashlib.sha256(workflow_copy.read_bytes()).hexdigest(),
         'fasta': str(fasta),
