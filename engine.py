@@ -44,6 +44,16 @@ def automatic_skyline():
     def usable(path):
         return path.is_file() and any((path.parent / name).is_file()
                                       for name in ("Skyline.exe", "Skyline-daily.exe"))
+    env_sky = (os.environ.get("PASS_SKYLINE_EXE") or "").strip()
+    if env_sky:
+        candidate = Path(env_sky).expanduser()
+        if candidate.is_dir():
+            for name in ("SkylineCmd.exe", "Skyline-dailyCmd.exe"):
+                if (candidate / name).is_file():
+                    candidate = candidate / name
+                    break
+        if candidate.is_file():
+            return candidate
     for name in ("PROGRAMFILES", "PROGRAMFILES(X86)"):
         for edition in ("Skyline", "Skyline-daily"):
             candidate = Path(os.environ.get(name, "C:/Program Files")) / edition / "SkylineCmd.exe"
