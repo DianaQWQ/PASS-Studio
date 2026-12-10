@@ -9,6 +9,7 @@ import re
 import sys
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 
 from core.catalog import (
@@ -20,6 +21,9 @@ from core.catalog import (
 )
 from core.engines import auto_detect_engines, inspect_all_engines
 from core.github_updater import (
+    SELF_SPEC,
+    apply_self_update_and_restart,
+    download_self_update,
     fetch_module_releases,
     get_auth_status,
     install_module_release,
@@ -27,11 +31,12 @@ from core.github_updater import (
     switch_local_version,
     switch_managed_version,
 )
+from core.icons import extract_tool_icon, load_custom_icon_data_uri, remove_custom_icon
 from core.launcher import ToolboxLauncher
 
 
 APP_NAME = 'PASS Studio'
-VERSION = '0.2.0'
+VERSION = '0.3.0'
 ROOT = Path(__file__).resolve().parent
 FRONTEND = ROOT / 'frontend'
 ICONS_DIR = FRONTEND / 'icons'
@@ -112,8 +117,9 @@ def _clean_spec(spec: dict) -> dict:
 
 
 class StudioApi:
-    def __init__(self, home: Path):
+    def __init__(self, home: Path, preview_mode: bool = False):
         self._home = home
+        self._preview_mode = preview_mode
         self._modules_root = home / 'modules'
         self._window = None
         self._last_chrome: dict = {}
@@ -122,6 +128,8 @@ class StudioApi:
         self._launcher = ToolboxLauncher(self._home, self._modules_root)
         self._release_cache: dict[str, dict] = {}
         self._install_tasks: dict[str, dict] = {}
+        self._self_release_cache: dict | None = None
+        self._self_install_task: dict | None = None
 
     def _load_studio_config(self) -> dict:
         detected = auto_detect_engines()
@@ -140,7 +148,15 @@ class StudioApi:
                     'localDir': spec.get('defaultLocalDir', ''),
                     'devDir': spec.get('defaultDevDir', ''),
                 }
-        cfg = {'engines': detected, 'tools': default_tools, 'customTools': []}
+        cfg = {
+            'engines': detected,
+            'tools': default_tools,
+            'customTools': [],
+            'toolOrder': {'pass': [], 'external': [], 'custom': []},
+            'hiddenTools': [],
+            'autoCheckUpdates': True,
+            'lastUpdateCheck': '',
+        }
         try:
             saved = json.loads((self._home / 'toolbox.json').read_text(encoding='utf-8'))
             if isinstance(saved, dict):
@@ -154,6 +170,17 @@ class StudioApi:
                             cfg['tools'][tid].update({k: v for k, v in tdata.items() if isinstance(v, str)})
                 if isinstance(saved.get('customTools'), list):
                     cfg['customTools'] = [c for c in saved['customTools'] if isinstance(c, dict) and c.get('id')]
+                if isinstance(saved.get('toolOrder'), dict):
+                    for grp in ('pass', 'external', 'custom'):
+                        vals = saved['toolOrder'].get(grp)
+                        if isinstance(vals, list):
+                            cfg['toolOrder'][grp] = [str(x) for x in vals if isinstance(x, str)]
+                if isinstance(saved.get('hiddenTools'), list):
+                    cfg['hiddenTools'] = [str(x) for x in saved['hiddenTools'] if isinstance(x, str)]
+                if isinstance(saved.get('autoCheckUpdates'), bool):
+                    cfg['autoCheckUpdates'] = saved['autoCheckUpdates']
+                if isinstance(saved.get('lastUpdateCheck'), str):
+                    cfg['lastUpdateCheck'] = saved['lastUpdateCheck']
         except (OSError, ValueError):
             pass
         return cfg
@@ -170,8 +197,17 @@ class StudioApi:
             pass
         return {}
 
+    def _ordered_group(self, specs: list[dict], group: str) -> list[dict]:
+        order = self._studio_cfg.get('toolOrder', {}).get(group, [])
+        if not order:
+            return specs
+        rank = {tid: idx for idx, tid in enumerate(order)}
+        return sorted(specs, key=lambda s: (rank.get(s['id'], 10_000), specs.index(s)))
+
     def _all_specs(self) -> list[dict]:
-        custom = [
+        pass_specs = self._ordered_group([s for s in BUILTIN_TOOLS if s['group'] == 'pass'], 'pass')
+        ext_specs = self._ordered_group([s for s in BUILTIN_TOOLS if s['group'] == 'external'], 'external')
+        custom_raw = [
             {
                 'id': c['id'],
                 'name': c.get('name', '自定义工具'),
@@ -185,7 +221,8 @@ class StudioApi:
             }
             for c in self._studio_cfg.get('customTools', [])
         ]
-        return [*BUILTIN_TOOLS, *custom]
+        custom_specs = self._ordered_group(custom_raw, 'custom')
+        return [*pass_specs, *ext_specs, *custom_specs]
 
     def _find_spec(self, tool_id: str) -> dict | None:
         if tool_id in SPEC_BY_ID:
@@ -218,6 +255,8 @@ class StudioApi:
         tcfg = self._tool_cfg(tid)
         base = _clean_spec(spec)
         proc = proc_map.get(tid)
+        hidden = tid in self._studio_cfg.get('hiddenTools', [])
+        custom_icon = load_custom_icon_data_uri(self._home, tid)
 
         if spec['kind'] in ('external', 'custom'):
             exe_str = (tcfg.get('exePath') or '').strip()
@@ -228,6 +267,8 @@ class StudioApi:
                 'config': dict(tcfg),
                 'source': 'external',
                 'ready': exists,
+                'hidden': hidden,
+                'customIconDataUri': custom_icon,
                 'activeVersion': ver_label if exists else '未定位程序',
                 'managed': {'current': '', 'versions': []},
                 'local': {'found': exists, 'current': ver_label, 'entry': exe_str, 'versions': [], 'supportsSwitch': False},
@@ -259,6 +300,8 @@ class StudioApi:
             'config': dict(tcfg),
             'source': source,
             'ready': ready,
+            'hidden': hidden,
+            'customIconDataUri': custom_icon,
             'activeVersion': active_version,
             'managed': managed,
             'local': local,
@@ -266,6 +309,24 @@ class StudioApi:
             'process': proc,
             'remote': self._release_cache.get(tid),
             'installTask': self._install_tasks.get(tid),
+        }
+
+    def _self_update_state(self) -> dict:
+        return {
+            'currentVersion': VERSION,
+            'repo': SELF_SPEC['repo'],
+            'frozen': bool(getattr(sys, 'frozen', False)),
+            'remote': self._self_release_cache,
+            'installTask': self._self_install_task,
+        }
+
+    def _prefs_state(self) -> dict:
+        has_custom_order = any(bool(v) for v in self._studio_cfg.get('toolOrder', {}).values())
+        return {
+            'autoCheckUpdates': bool(self._studio_cfg.get('autoCheckUpdates', True)),
+            'lastUpdateCheck': self._studio_cfg.get('lastUpdateCheck', ''),
+            'hasCustomOrder': has_custom_order,
+            'previewMode': self._preview_mode,
         }
 
     # --- Toolbox APIs ---
@@ -278,6 +339,8 @@ class StudioApi:
             'engines': inspect_all_engines(self._studio_cfg['engines']),
             'tools': [self._build_tool_state(s, proc_map) for s in self._all_specs()],
             'auth': get_auth_status(self._home),
+            'selfUpdate': self._self_update_state(),
+            'prefs': self._prefs_state(),
         }
 
     def studio_state(self) -> dict:
@@ -285,6 +348,8 @@ class StudioApi:
         return {
             'engines': inspect_all_engines(self._studio_cfg['engines']),
             'tools': [self._build_tool_state(s, proc_map) for s in self._all_specs()],
+            'selfUpdate': self._self_update_state(),
+            'prefs': self._prefs_state(),
         }
 
     def launch_tool(self, tool_id: str, force_new: bool = False) -> dict:
@@ -313,22 +378,38 @@ class StudioApi:
     def set_tool_config(self, tool_id: str, patch: dict) -> dict:
         if not isinstance(patch, dict):
             return {'error': '无效参数'}
+        exe_changed = False
+        new_exe = ''
         if tool_id in self._studio_cfg['tools']:
             tcfg = self._studio_cfg['tools'][tool_id]
             for k in ('source', 'localDir', 'devDir', 'exePath'):
                 if k in patch and isinstance(patch[k], str):
-                    tcfg[k] = patch[k].strip()
+                    val = patch[k].strip()
+                    if k == 'exePath' and val != tcfg.get('exePath'):
+                        exe_changed = True
+                        new_exe = val
+                    tcfg[k] = val
         else:
             found = False
             for c in self._studio_cfg.get('customTools', []):
                 if c.get('id') == tool_id:
                     for k in ('name', 'category', 'tagline', 'exePath'):
                         if k in patch and isinstance(patch[k], str):
-                            c[k] = patch[k].strip()
+                            val = patch[k].strip()
+                            if k == 'exePath' and val != c.get('exePath'):
+                                exe_changed = True
+                                new_exe = val
+                            c[k] = val
                     found = True
                     break
             if not found:
                 return {'error': f'未知工具：{tool_id}'}
+
+        if exe_changed and new_exe and tool_id not in SPEC_BY_ID:
+            try:
+                extract_tool_icon(self._home, tool_id, new_exe)
+            except Exception:
+                pass
         try:
             self._save_studio_config()
         except OSError as exc:
@@ -353,11 +434,16 @@ class StudioApi:
             'tagline': (payload.get('tagline') or Path(exe_path).name).strip(),
             'exePath': exe_path,
         })
+        icon_extracted = False
+        try:
+            icon_extracted = bool(extract_tool_icon(self._home, tid, exe_path))
+        except Exception:
+            icon_extracted = False
         try:
             self._save_studio_config()
         except OSError as exc:
             return {'error': str(exc)}
-        return self.studio_state()
+        return {'addedId': tid, 'iconExtracted': icon_extracted, **self.studio_state()}
 
     def remove_custom_tool(self, tool_id: str) -> dict:
         self._launcher.stop(tool_id)
@@ -365,13 +451,96 @@ class StudioApi:
         self._studio_cfg['customTools'] = [c for c in self._studio_cfg.get('customTools', []) if c.get('id') != tool_id]
         if len(self._studio_cfg['customTools']) == before:
             return {'error': '仅可删除自定义添加的工具。'}
+        remove_custom_icon(self._home, tool_id)
+        self._studio_cfg['hiddenTools'] = [x for x in self._studio_cfg.get('hiddenTools', []) if x != tool_id]
+        if isinstance(self._studio_cfg.get('toolOrder', {}).get('custom'), list):
+            self._studio_cfg['toolOrder']['custom'] = [
+                x for x in self._studio_cfg['toolOrder']['custom'] if x != tool_id
+            ]
         try:
             self._save_studio_config()
         except OSError as exc:
             return {'error': str(exc)}
         return self.studio_state()
 
-    # --- Engines & GitHub Updater ---
+    def refresh_tool_icon(self, tool_id: str, image_path: str = '') -> dict:
+        spec = self._find_spec(tool_id)
+        if not spec:
+            return {'error': f'未知工具：{tool_id}'}
+        if image_path == '__reset__':
+            remove_custom_icon(self._home, tool_id)
+            return {'iconExtracted': False, **self.studio_state()}
+        src = (image_path or '').strip()
+        if not src:
+            src = (self._tool_cfg(tool_id).get('exePath') or '').strip()
+            if not src and spec['kind'] == 'pass':
+                local = scan_local_installation(spec, self._tool_cfg(tool_id).get('localDir', ''))
+                src = local.get('entry', '')
+        if not src:
+            return {'error': '未找到可提取图标的程序或图片路径。'}
+        try:
+            uri = extract_tool_icon(self._home, tool_id, src)
+        except Exception as exc:
+            return {'error': str(exc)}
+        if not uri:
+            return {'error': '未能从该文件提取到应用图标，可手动选择 .png / .ico 图片。'}
+        return {'iconExtracted': True, **self.studio_state()}
+
+    # --- Reorder, Hide & Preferences ---
+    def reorder_tools(self, group: str, ordered_ids: list) -> dict:
+        if group not in ('pass', 'external', 'custom') or not isinstance(ordered_ids, list):
+            return {'error': '无效排序参数'}
+        clean = [str(x) for x in ordered_ids if isinstance(x, str)]
+        self._studio_cfg.setdefault('toolOrder', {'pass': [], 'external': [], 'custom': []})[group] = clean
+        try:
+            self._save_studio_config()
+        except OSError as exc:
+            return {'error': str(exc)}
+        return self.studio_state()
+
+    def reset_tool_order(self) -> dict:
+        self._studio_cfg['toolOrder'] = {'pass': [], 'external': [], 'custom': []}
+        try:
+            self._save_studio_config()
+        except OSError as exc:
+            return {'error': str(exc)}
+        return self.studio_state()
+
+    def set_tool_hidden(self, tool_id: str, hidden: bool) -> dict:
+        if not self._find_spec(tool_id):
+            return {'error': f'未知工具：{tool_id}'}
+        cur = list(self._studio_cfg.get('hiddenTools', []))
+        if hidden and tool_id not in cur:
+            cur.append(tool_id)
+        elif not hidden and tool_id in cur:
+            cur.remove(tool_id)
+        self._studio_cfg['hiddenTools'] = cur
+        try:
+            self._save_studio_config()
+        except OSError as exc:
+            return {'error': str(exc)}
+        return self.studio_state()
+
+    def restore_all_hidden_tools(self) -> dict:
+        self._studio_cfg['hiddenTools'] = []
+        try:
+            self._save_studio_config()
+        except OSError as exc:
+            return {'error': str(exc)}
+        return self.studio_state()
+
+    def set_preferences(self, patch: dict) -> dict:
+        if not isinstance(patch, dict):
+            return {'error': '无效偏好参数'}
+        if isinstance(patch.get('autoCheckUpdates'), bool):
+            self._studio_cfg['autoCheckUpdates'] = patch['autoCheckUpdates']
+        try:
+            self._save_studio_config()
+        except OSError as exc:
+            return {'error': str(exc)}
+        return self.studio_state()
+
+    # --- Engines & GitHub Updater (Modules + Self-Update) ---
     def save_engine(self, engine_id: str, path_value: str) -> dict:
         if engine_id not in self._studio_cfg['engines']:
             return {'error': f'未知引擎：{engine_id}'}
@@ -409,11 +578,91 @@ class StudioApi:
         return get_auth_status(self._home)
 
     def check_updates(self, tool_id: str = '') -> dict:
+        if tool_id == 'pass-studio':
+            self._self_release_cache = fetch_module_releases(self._home, SELF_SPEC)
+            return self.studio_state()
+
         repo_tools = [s for s in BUILTIN_TOOLS if s.get('repo')]
-        targets = [SPEC_BY_ID[tool_id]] if (tool_id in SPEC_BY_ID and SPEC_BY_ID[tool_id].get('repo')) else repo_tools
-        for spec in targets:
-            self._release_cache[spec['id']] = fetch_module_releases(self._home, spec)
+        if tool_id:
+            if tool_id in SPEC_BY_ID and SPEC_BY_ID[tool_id].get('repo'):
+                self._release_cache[tool_id] = fetch_module_releases(self._home, SPEC_BY_ID[tool_id])
+        else:
+            self._self_release_cache = fetch_module_releases(self._home, SELF_SPEC)
+            for spec in repo_tools:
+                self._release_cache[spec['id']] = fetch_module_releases(self._home, spec)
+            self._studio_cfg['lastUpdateCheck'] = datetime.now().astimezone().isoformat()
+            try:
+                self._save_studio_config()
+            except OSError:
+                pass
         return self.studio_state()
+
+    def install_self_update(self, tag: str) -> dict:
+        cached = self._self_release_cache or fetch_module_releases(self._home, SELF_SPEC)
+        self._self_release_cache = cached
+        if not cached.get('ok'):
+            return {'error': cached.get('error') or '无法获取 PASS Studio Release 列表'}
+        rel = next((r for r in cached['releases'] if r['tag'] == tag), None)
+        if not rel or not rel.get('asset'):
+            return {'error': f'PASS Studio {tag} 未附带可下载的 Windows 程序。'}
+
+        existing = self._self_install_task
+        if existing and existing.get('state') in ('downloading', 'verifying', 'installing'):
+            return {'error': 'PASS Studio 升级包正在下载中，请稍候。'}
+
+        self._self_install_task = {
+            'state': 'downloading',
+            'percent': 0,
+            'message': '正在启动自更新下载…',
+            'tag': tag,
+            'stagedPath': '',
+            'error': '',
+        }
+
+        def _worker():
+            def _progress(state_name, pct, msg):
+                self._self_install_task = {
+                    'state': state_name,
+                    'percent': pct,
+                    'message': msg,
+                    'tag': tag,
+                    'stagedPath': '',
+                    'error': '',
+                }
+            try:
+                res = download_self_update(self._home, rel, on_progress=_progress)
+                self._self_install_task = {
+                    'state': 'ready',
+                    'percent': 100,
+                    'message': f'已校验 {res["tag"]}（SHA-256: {res["sha256"][:10]}…），点击「立即重启升级」完成更新',
+                    'tag': res['tag'],
+                    'stagedPath': res['path'],
+                    'error': '',
+                }
+            except Exception as exc:
+                self._self_install_task = {
+                    'state': 'error',
+                    'percent': 0,
+                    'message': '',
+                    'tag': tag,
+                    'stagedPath': '',
+                    'error': str(exc),
+                }
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return self.studio_state()
+
+    def apply_self_update(self) -> dict:
+        task = self._self_install_task
+        if not task or task.get('state') != 'ready' or not task.get('stagedPath'):
+            return {'error': '尚未准备好可安装的 PASS Studio 升级包。'}
+        try:
+            res = apply_self_update_and_restart(self._home, task['stagedPath'], task['tag'])
+        except Exception as exc:
+            return {'error': str(exc)}
+        if res.get('restarting') and self._window is not None:
+            threading.Timer(0.35, self._window.destroy).start()
+        return res
 
     def install_release(self, tool_id: str, tag: str) -> dict:
         spec = SPEC_BY_ID.get(tool_id)
@@ -434,8 +683,8 @@ class StudioApi:
         self._install_tasks[tool_id] = {'state': 'downloading', 'percent': 0, 'message': '正在启动下载…', 'tag': tag, 'error': ''}
 
         def _worker():
-            def _progress(state, pct, msg):
-                self._install_tasks[tool_id] = {'state': state, 'percent': pct, 'message': msg, 'tag': tag, 'error': ''}
+            def _progress(state_name, pct, msg):
+                self._install_tasks[tool_id] = {'state': state_name, 'percent': pct, 'message': msg, 'tag': tag, 'error': ''}
             try:
                 res = install_module_release(self._home, self._modules_root, spec, rel, on_progress=_progress)
                 self._studio_cfg['tools'][tool_id]['source'] = 'managed'
@@ -503,6 +752,9 @@ class StudioApi:
                 opts['file_types'] = (*tuple(file_types), '所有文件 (*.*)')
             else:
                 opts['file_types'] = ('可执行程序 (*.exe;*.lnk;*.bat;*.cmd)', '所有文件 (*.*)')
+            chosen = self._window.create_file_dialog(webview.FileDialog.OPEN, **opts) or ()
+        elif kind == 'image':
+            opts['file_types'] = ('图标与图片 (*.png;*.ico;*.exe)', '所有文件 (*.*)')
             chosen = self._window.create_file_dialog(webview.FileDialog.OPEN, **opts) or ()
         else:
             chosen = self._window.create_file_dialog(webview.FileDialog.FOLDER, **opts) or ()
@@ -574,7 +826,7 @@ def main() -> int:
     preview = bool(args.test_port)
     if preview:
         webview.settings['REMOTE_DEBUGGING_PORT'] = args.test_port
-    api = StudioApi(home)
+    api = StudioApi(home, preview_mode=preview)
     api._window = webview.create_window(
         f'{APP_NAME} v{VERSION}',
         html=frontend_html(),

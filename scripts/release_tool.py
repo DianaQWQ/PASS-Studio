@@ -1,0 +1,211 @@
+"""Unified Windows build, SHA-256 checksum, and GitHub Release publisher for the PASS suite.
+
+Examples:
+    # Build PASS Studio v0.3.0 + .sha256 locally
+    python scripts/release_tool.py pass-studio v0.3.0
+
+    # Build & publish directly to GitHub Releases
+    python scripts/release_tool.py pass-studio v0.3.0 --publish
+
+    # Package portable ZIP + .sha256 for PRM PASS or ParquetConverter
+    python scripts/release_tool.py prm-pass v1.6.6 --publish
+    python scripts/release_tool.py parquet-converter v1.0.0 --publish
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import shutil
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+
+DEFAULT_PYINSTALLER_PYTHON = Path(r'D:\ProSearch-PASS\.work\ui-env\Scripts\python.exe')
+
+SKIP_DIRS = {
+    '.git', '.work', '.venv', 'node_modules', '__pycache__',
+    'data', '_probe', 'tests', 'build', 'dist',
+}
+SKIP_EXTS = {'.pyc', '.pyo', '.log', '.tmp'}
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open('rb') as f:
+        while True:
+            chunk = f.read(1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def write_sha256_sidecar(asset: Path, github_asset_name: str | None = None) -> Path:
+    digest = sha256_file(asset)
+    # GitHub replaces spaces in uploaded release asset filenames with dots
+    gh_name = github_asset_name or asset.name.replace(' ', '.')
+    sidecar = asset.with_name(gh_name + '.sha256')
+    sidecar.write_text(f'{digest}  {gh_name}\n', encoding='ascii')
+    return sidecar
+
+
+def normalize_tag(ver: str) -> str:
+    v = ver.strip()
+    return v if v.lower().startswith('v') else f'v{v}'
+
+
+def run_cmd(cmd: list[str], cwd: Path | None = None) -> None:
+    print('>', ' '.join(str(c) for c in cmd))
+    res = subprocess.run(cmd, cwd=str(cwd) if cwd else None)
+    if res.returncode != 0:
+        raise SystemExit(res.returncode)
+
+
+def build_pyinstaller_onefile(
+    python_exe: Path,
+    app_name: str,
+    tag: str,
+    repo_root: Path,
+    entry_script: Path,
+    icon_path: Path,
+    add_datas: list[tuple[Path, str]],
+) -> Path:
+    dist_dir = repo_root / 'dist'
+    work_dir = repo_root / '.work' / 'build'
+    spec_dir = repo_root / '.work'
+    exe_stem = f'{app_name} {tag}'
+    cmd = [
+        str(python_exe), '-m', 'PyInstaller',
+        '--noconfirm', '--onefile', '--windowed',
+        '--name', exe_stem,
+        '--icon', str(icon_path),
+        '--distpath', str(dist_dir),
+        '--workpath', str(work_dir),
+        '--specpath', str(spec_dir),
+    ]
+    for src, dst in add_datas:
+        cmd.extend(['--add-data', f'{src};{dst}'])
+    cmd.append(str(entry_script))
+    run_cmd(cmd, cwd=repo_root)
+    out = dist_dir / f'{exe_stem}.exe'
+    if not out.is_file():
+        raise FileNotFoundError(f'Expected build output missing: {out}')
+    return out
+
+
+def build_portable_zip(
+    src_root: Path,
+    out_zip: Path,
+    top_folder: str,
+    extra_skip_dirs: set[str] | None = None,
+) -> Path:
+    skips = set(SKIP_DIRS) | (extra_skip_dirs or set())
+    out_zip.parent.mkdir(parents=True, exist_ok=True)
+    if out_zip.exists():
+        out_zip.unlink()
+
+    count = 0
+    with zipfile.ZipFile(out_zip, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        for p in sorted(src_root.rglob('*')):
+            if not p.is_file():
+                continue
+            rel = p.relative_to(src_root)
+            parts = rel.parts
+            # Keep frontend/dist even though top-level dist/ is skipped
+            bad_dir = False
+            for idx, part in enumerate(parts[:-1]):
+                low = part.lower()
+                if low == 'dist' and idx > 0 and parts[idx - 1].lower() == 'frontend':
+                    continue
+                if low in skips:
+                    bad_dir = True
+                    break
+            if bad_dir:
+                continue
+            if p.suffix.lower() in SKIP_EXTS:
+                continue
+            zf.write(p, arcname=str(Path(top_folder) / rel))
+            count += 1
+    print(f'Packed {count} files -> {out_zip} ({out_zip.stat().st_size / 1048576:.2f} MB)')
+    return out_zip
+
+
+def publish_github_release(
+    repo: str,
+    tag: str,
+    title: str,
+    assets: list[Path],
+    notes: str = '',
+    notes_file: Path | None = None,
+) -> None:
+    gh = shutil.which('gh')
+    if not gh:
+        raise RuntimeError('未找到 GitHub CLI (gh)，请先安装并登录 gh auth login。')
+    cmd = [gh, 'release', 'create', tag, *(str(a) for a in assets), '--repo', repo, '--title', title]
+    if notes_file and notes_file.is_file():
+        cmd.extend(['--notes-file', str(notes_file)])
+    elif notes:
+        cmd.extend(['--notes', notes])
+    else:
+        cmd.extend(['--generate-notes'])
+    run_cmd(cmd)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description='Build, checksum, and publish PASS suite Windows releases.')
+    parser.add_argument('tool', choices=['pass-studio', 'prosearch-pass', 'prm-pass', 'parquet-converter'])
+    parser.add_argument('version', help='Version tag, e.g. v0.3.0 or 1.6.6')
+    parser.add_argument('--publish', action='store_true', help='Upload artifact + .sha256 to GitHub Releases via gh')
+    parser.add_argument('--notes-file', type=Path, help='Optional Markdown release notes file')
+    parser.add_argument('--python', type=Path, default=DEFAULT_PYINSTALLER_PYTHON, help='Python env with PyInstaller')
+    args = parser.parse_args()
+
+    tag = normalize_tag(args.version)
+
+    if args.tool == 'pass-studio':
+        root = Path(r'D:\PASS-Studio')
+        repo = 'DianaQWQ/PASS-Studio'
+        title = f'PASS Studio {tag}'
+        asset = build_pyinstaller_onefile(
+            args.python, 'PASS Studio', tag, root,
+            root / 'studio.py', root / 'assets' / 'pass-studio.ico',
+            [(root / 'frontend', 'frontend')],
+        )
+    elif args.tool == 'prosearch-pass':
+        root = Path(r'D:\ProSearch-PASS')
+        repo = 'DianaQWQ/ProSearch-PASS'
+        title = f'ProSearch PASS {tag}'
+        asset = build_pyinstaller_onefile(
+            args.python, 'ProSearch PASS', tag, root,
+            root / 'desktop.py', root / 'assets' / 'prosearch-pass.ico',
+            [(root / 'frontend', 'frontend'), (root / 'workflows', 'workflows')],
+        )
+    elif args.tool == 'prm-pass':
+        root = Path(r'D:\skyline\PrmWorkbench')
+        repo = 'DianaQWQ/PrmWorkbench'
+        title = f'PRM PASS {tag}'
+        out_zip = root / '.work' / f'PRM-PASS-{tag}-win64-portable.zip'
+        asset = build_portable_zip(root, out_zip, f'PRM-PASS-{tag}', extra_skip_dirs={'frontend_src', 'launcher'})
+    else:
+        root = Path(r'D:\skyline\ParquetConverter')
+        repo = 'DianaQWQ/ParquetConverter'
+        title = f'Parquet Converter {tag}'
+        out_zip = root / '.work' / f'ParquetConverter-{tag}-win64-portable.zip'
+        asset = build_portable_zip(root, out_zip, f'ParquetConverter-{tag}')
+
+    sidecar = write_sha256_sidecar(asset)
+    print(f'Asset:   {asset}')
+    print(f'SHA-256: {sidecar.read_text(encoding="ascii").strip()}')
+
+    if args.publish:
+        publish_github_release(repo, tag, title, [asset, sidecar], notes_file=args.notes_file)
+    else:
+        print(f'\nDry-run build complete. To publish to GitHub:\n'
+              f'  gh release create {tag} "{asset}" "{sidecar}" --repo {repo} --title "{title}" --generate-notes')
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

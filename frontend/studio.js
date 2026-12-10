@@ -1,5 +1,5 @@
 /* =========================================================================
-   PASS Studio v0.2.0 — Cage-Style Omics Desktop Toolbox Controller
+   PASS Studio v0.3.0 — Cage-Style Omics Desktop Toolbox Controller
    ========================================================================= */
 (function () {
   const $ = (id) => document.getElementById(id);
@@ -41,12 +41,14 @@
   };
 
   const state = {
-    version: '0.2.0',
+    version: '0.3.0',
     home: '',
     appearance: T.defaultAppearance(),
     engines: [],
     tools: [],
     auth: { authenticated: false, source: 'none', login: '', hasPat: false, detail: '' },
+    selfUpdate: { currentVersion: '0.3.0', repo: 'DianaQWQ/PASS-Studio', frozen: false, remote: null, installTask: null },
+    prefs: { autoCheckUpdates: true, lastUpdateCheck: '', hasCustomOrder: false, previewMode: false },
     activeView: 'toolbox', // 'toolbox' | 'updates'
     activeFilter: 'all',   // 'all' | 'pass' | 'external' | 'running'
     searchQuery: '',
@@ -54,6 +56,8 @@
     checkingUpdates: false,
     pollTimer: null,
     saveTimer: null,
+    dragInfo: null,        // { id, group }
+    lastDragEndAt: 0,
   };
 
   const mediaDark = window.matchMedia('(prefers-color-scheme: dark)');
@@ -77,11 +81,6 @@
     return String(v || '').trim().replace(/^v/i, '').toLowerCase();
   }
 
-  function latestReleaseOf(tool) {
-    if (!tool || !tool.remote || !tool.remote.ok || !Array.isArray(tool.remote.releases)) return null;
-    return tool.remote.releases[0] || null;
-  }
-
   function parseVerTuple(v) {
     const clean = normVer(v);
     const m = clean.match(/\d+(?:\.\d+)*/);
@@ -102,6 +101,12 @@
     return 0;
   }
 
+  function latestReleaseOf(obj) {
+    const rem = obj && obj.remote;
+    if (!rem || !rem.ok || !Array.isArray(rem.releases)) return null;
+    return rem.releases[0] || null;
+  }
+
   function hasUpdateAvailable(tool) {
     const rel = latestReleaseOf(tool);
     if (!rel || !rel.asset) return false;
@@ -115,11 +120,28 @@
     return latest !== normVer(tool.activeVersion);
   }
 
+  function hasSelfUpdateAvailable() {
+    const rel = latestReleaseOf(state.selfUpdate);
+    if (!rel || !rel.asset) return false;
+    const cmp = compareVersions(rel.tag, state.selfUpdate.currentVersion || state.version);
+    return cmp !== null && cmp > 0;
+  }
+
   function toolById(id) {
     return state.tools.find((t) => t.id === id) || null;
   }
 
-  function iconFrameProps(iconKey) {
+  function iconFrameProps(toolOrKey) {
+    if (toolOrKey && typeof toolOrKey === 'object') {
+      if (toolOrKey.customIconDataUri) {
+        return {
+          cls: '',
+          html: `<img src="${toolOrKey.customIconDataUri}" alt="" draggable="false">`,
+        };
+      }
+      return iconFrameProps(toolOrKey.icon);
+    }
+    const iconKey = String(toolOrKey || '');
     if (SVG_ICONS[iconKey]) {
       return { cls: `has-svg ${SVG_ICONS[iconKey].bg}`, html: SVG_ICONS[iconKey].svg };
     }
@@ -130,8 +152,8 @@
     return { cls: `has-svg ${SVG_ICONS['svg:custom'].bg}`, html: SVG_ICONS['svg:custom'].svg };
   }
 
-  function renderIconFrame(iconKey, extraClass = '') {
-    const { cls, html } = iconFrameProps(iconKey);
+  function renderIconFrame(toolOrKey, extraClass = '') {
+    const { cls, html } = iconFrameProps(toolOrKey);
     return `<div class="tool-icon-frame ${cls} ${extraClass}">${html}</div>`;
   }
 
@@ -172,6 +194,8 @@
     if (Array.isArray(res.engines)) state.engines = res.engines;
     if (Array.isArray(res.tools)) state.tools = res.tools;
     if (res.auth) state.auth = res.auth;
+    if (res.selfUpdate) state.selfUpdate = res.selfUpdate;
+    if (res.prefs) state.prefs = res.prefs;
     renderAll();
     ensurePolling();
   }
@@ -201,7 +225,6 @@
     root.style.setProperty('--sidebar-width', `${ap.sidebarWidth}px`);
     $('app').classList.toggle('sidebar-collapsed', Boolean(ap.sidebarCollapsed));
 
-    // Sync quick theme toggle icon
     const qBtn = $('quick-theme-toggle');
     if (qBtn) {
       qBtn.title = variant === 'dark' ? '切换到浅色模式' : '切换到深色模式';
@@ -293,14 +316,16 @@
   }
 
   function renderHeaderAndNav() {
+    const visibleTools = state.tools.filter((t) => !t.hidden);
+    const hiddenTools = state.tools.filter((t) => t.hidden);
     const runningCount = state.tools.filter((t) => t.process && t.process.running).length;
-    const passCount = state.tools.filter((t) => t.group === 'pass').length;
-    const extCount = state.tools.filter((t) => t.group === 'external' || t.group === 'custom').length;
+    const passCount = visibleTools.filter((t) => t.group === 'pass').length;
+    const extCount = visibleTools.filter((t) => t.group === 'external' || t.group === 'custom').length;
     const readyEngines = state.engines.filter((e) => e.ready).length;
     const totalEngines = state.engines.length || 5;
-    const updateCount = state.tools.filter(hasUpdateAvailable).length;
+    const updateCount = state.tools.filter(hasUpdateAvailable).length + (hasSelfUpdateAvailable() ? 1 : 0);
 
-    $('badge-all').textContent = String(state.tools.length);
+    $('badge-all').textContent = String(visibleTools.length);
     $('badge-pass').textContent = String(passCount);
     $('badge-external').textContent = String(extCount);
     const runBadge = $('badge-running');
@@ -319,18 +344,23 @@
     $('badge-engines').textContent = `${readyEngines}/${totalEngines}`;
     $('badge-engines').className = readyEngines === totalEngines ? 'sidebar-badge success' : 'sidebar-badge';
 
-    // Sidebar active state
+    const hidBadge = $('badge-hidden');
+    if (hiddenTools.length > 0) {
+      hidBadge.hidden = false;
+      hidBadge.textContent = `隐藏 ${hiddenTools.length}`;
+    } else {
+      hidBadge.hidden = true;
+    }
+
     document.querySelectorAll('.sidebar-link[data-filter]').forEach((btn) => {
       btn.classList.toggle('selected', state.activeView === 'toolbox' && btn.dataset.filter === state.activeFilter);
     });
     $('nav-updates').classList.toggle('selected', state.activeView === 'updates');
 
-    // Sidebar bottom engine status
     const allOk = totalEngines > 0 && readyEngines === totalEngines;
     $('sidebar-engine-dot').className = `status-dot ${allOk ? 'open' : 'checking'}`;
     $('sidebar-engine-text').textContent = `引擎 ${readyEngines}/${totalEngines} · ${allOk ? '全部就绪' : '部分待配置'}`;
 
-    // Header breadcrumb
     const filterTitles = {
       all: '组学工具箱',
       pass: 'PASS 自研套件',
@@ -339,15 +369,15 @@
     };
     if (state.activeView === 'updates') {
       $('header-title').textContent = '更新与版本中心';
-      $('header-detail').textContent = updateCount > 0 ? `${updateCount} 个可更新` : '4 个托管仓库';
+      $('header-detail').textContent = updateCount > 0 ? `${updateCount} 个可更新` : '工作台 + 4 个套件仓库';
     } else {
       $('header-title').textContent = filterTitles[state.activeFilter] || '组学工具箱';
+      const hiddenNote = hiddenTools.length > 0 ? ` · 已隐藏 ${hiddenTools.length}` : '';
       $('header-detail').textContent = runningCount > 0
-        ? `${state.tools.length} 个工具 · ${runningCount} 个窗口运行中`
-        : `${state.tools.length} 个工具 · 引擎 ${readyEngines}/${totalEngines}`;
+        ? `${visibleTools.length} 个工具 · ${runningCount} 个运行中${hiddenNote}`
+        : `${visibleTools.length} 个工具 · 引擎 ${readyEngines}/${totalEngines}${hiddenNote}`;
     }
 
-    // Bottom status bar
     $('sb-running-dot').className = `status-dot ${runningCount > 0 ? 'running' : ''}`;
     $('sb-running-text').textContent = `${runningCount} 个窗口运行中`;
     $('sb-engine-dot').className = `status-dot ${allOk ? 'open' : 'checking'}`;
@@ -369,7 +399,7 @@
     return `${prefix} · ${tool.activeVersion || '待安装'}`;
   }
 
-  function renderToolTile(tool) {
+  function renderToolTile(tool, allowDrag = true) {
     const running = Boolean(tool.process && tool.process.running);
     const upd = hasUpdateAvailable(tool);
     let pillHtml = '';
@@ -385,12 +415,12 @@
     const cls = ['tool-tile', running ? 'is-running' : '', !tool.ready ? 'is-missing' : ''].filter(Boolean).join(' ');
 
     return `
-      <div class="${cls}" role="button" tabindex="0" data-launch="${esc(tool.id)}" data-tool-tile="${esc(tool.id)}" title="点击打开 ${esc(tool.name)} 独立窗口（右键可配置路径与版本）">
+      <div class="${cls}" role="button" tabindex="0" ${allowDrag ? 'draggable="true"' : ''} data-launch="${esc(tool.id)}" data-tool-tile="${esc(tool.id)}" data-group="${esc(tool.group)}" title="点击打开 ${esc(tool.name)} 独立窗口（拖拽可调整顺序 · 右键或点 ⚙ 管理）">
         <div class="tool-tile-top">
-          ${renderIconFrame(tool.icon)}
+          ${renderIconFrame(tool)}
           <div class="tool-tile-controls">
             ${pillHtml}
-            <button type="button" class="tile-manage-btn" data-manage="${esc(tool.id)}" title="管理 ${esc(tool.name)}（切换版本、路径、停止）" aria-label="管理 ${esc(tool.name)}">
+            <button type="button" class="tile-manage-btn" data-manage="${esc(tool.id)}" title="管理 ${esc(tool.name)}（版本、路径、图标、隐藏）" aria-label="管理 ${esc(tool.name)}">
               <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="2.2"/><path d="M13 8a5 5 0 0 0-.08-.88l1.33-1.04-1.25-2.16-1.57.63a5 5 0 0 0-1.5-.87L9.68 2h-2.5l-.25 1.68a5 5 0 0 0-1.5.87l-1.57-.63L2.6 6.08l1.33 1.04a5 5 0 0 0 0 1.76L2.6 9.92l1.25 2.16 1.57-.63a5 5 0 0 0 1.5.87L7.18 14h2.5l.25-1.68a5 5 0 0 0 1.5-.87l1.57.63 1.25-2.16-1.33-1.04c.05-.29.08-.58.08-.88z"/></svg>
             </button>
           </div>
@@ -417,7 +447,7 @@
           <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="10" y1="4.5" x2="10" y2="15.5"/><line x1="4.5" y1="10" x2="15.5" y2="10"/></svg>
         </div>
         <strong>添加自定义工具</strong>
-        <small>收入任意 .exe / .lnk / 脚本<br>统一图标启动</small>
+        <small>自动提取真实应用图标<br>支持 .exe / .lnk / 脚本</small>
       </div>
     `;
   }
@@ -428,21 +458,81 @@
     return hay.includes(q);
   }
 
+  function bindTileDragAndDrop(container) {
+    const tiles = [...container.querySelectorAll('[data-tool-tile][draggable="true"]')];
+    tiles.forEach((tile) => {
+      const tid = tile.dataset.toolTile;
+      const grp = tile.dataset.group;
+
+      tile.addEventListener('dragstart', (e) => {
+        state.dragInfo = { id: tid, group: grp };
+        tile.classList.add('is-dragging');
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('text/plain', tid);
+        }
+      });
+
+      tile.addEventListener('dragover', (e) => {
+        if (!state.dragInfo || state.dragInfo.group !== grp || state.dragInfo.id === tid) return;
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+        tile.classList.add('is-drop-target');
+      });
+
+      tile.addEventListener('dragleave', () => {
+        tile.classList.remove('is-drop-target');
+      });
+
+      tile.addEventListener('drop', async (e) => {
+        tile.classList.remove('is-drop-target');
+        if (!state.dragInfo || state.dragInfo.group !== grp || state.dragInfo.id === tid) return;
+        e.preventDefault();
+        const fromId = state.dragInfo.id;
+        const rect = tile.getBoundingClientRect();
+        const insertAfter = e.clientX > rect.left + rect.width / 2;
+        const groupIds = state.tools.filter((t) => t.group === grp).map((t) => t.id);
+        const withoutFrom = groupIds.filter((x) => x !== fromId);
+        let idx = withoutFrom.indexOf(tid);
+        if (idx === -1) return;
+        if (insertAfter) idx += 1;
+        withoutFrom.splice(idx, 0, fromId);
+        state.dragInfo = null;
+        state.lastDragEndAt = Date.now();
+        try {
+          const res = await api('reorder_tools', grp, withoutFrom);
+          applyStatePayload(res);
+          setFeedback('已保存新的卡片排列顺序');
+        } catch (err) {
+          notify(err.message);
+        }
+      });
+
+      tile.addEventListener('dragend', () => {
+        tile.classList.remove('is-dragging');
+        container.querySelectorAll('.is-drop-target').forEach((el) => el.classList.remove('is-drop-target'));
+        state.dragInfo = null;
+        state.lastDragEndAt = Date.now();
+      });
+    });
+  }
+
   function renderToolbox() {
     const q = state.searchQuery.trim().toLowerCase();
     const filter = state.activeFilter;
+    const allowDrag = !q && filter !== 'running';
 
     const headings = {
-      all: ['组学工具箱', '点击工具图标直接打开独立桌面窗口 · 右键或点右上角 ⚙ 可管理版本与本地路径'],
+      all: ['组学工具箱', '点击图标直接打开独立桌面窗口 · 拖拽卡片可排序 · 右键或点 ⚙ 可管理版本与隐藏'],
       pass: ['PASS 自研套件', '你的自研蛋白质组学桌面工具 · 支持 GitHub 托管更新、本机目录与源码开发态自由切换'],
-      external: ['外部组学软件', '常用第三方桌面质谱与生信软件 · 集中启动，不再满桌面找快捷方式'],
+      external: ['外部组学软件', '常用第三方桌面质谱与生信软件 · 集中启动，右键或点 ⚙ 可隐藏不需要的软件'],
       running: ['运行中窗口', '当前通过 PASS Studio 启动且正在运行的独立窗口 · 点击图标可直接前置窗口'],
     };
     const [hTitle, hSub] = headings[filter] || headings.all;
     $('toolbox-heading').textContent = hTitle;
     $('toolbox-subtitle').textContent = hSub;
 
-    let visible = state.tools.filter((t) => matchesSearch(t, q));
+    let visible = state.tools.filter((t) => (filter === 'running' ? true : !t.hidden) && matchesSearch(t, q));
     if (filter === 'pass') visible = visible.filter((t) => t.group === 'pass');
     else if (filter === 'external') visible = visible.filter((t) => t.group === 'external' || t.group === 'custom');
     else if (filter === 'running') visible = visible.filter((t) => t.process && t.process.running);
@@ -462,8 +552,8 @@
       } else {
         container.innerHTML = `
           <div class="empty-box">
-            <strong>没有匹配「${esc(state.searchQuery)}」的工具</strong>
-            <p>可以尝试其他关键词，或点击右上角「+ 添加工具」加入新软件。</p>
+            <strong>${q ? `没有匹配「${esc(state.searchQuery)}」的工具` : '当前分类暂无显示的工具'}</strong>
+            <p>${q ? '可以尝试其他关键词，或点击右上角「+ 添加工具」加入新软件。' : '如果之前隐藏了工具，可在左侧「工具箱布局」中一键恢复。'}</p>
           </div>`;
       }
     } else if (filter === 'all' && !q) {
@@ -471,30 +561,33 @@
       const extTools = visible.filter((t) => t.group === 'external');
       const customTools = visible.filter((t) => t.group === 'custom');
 
-      let html = `
-        <div class="section-bar">
-          <h2>PASS 自研套件 <span class="section-count">${passTools.length}</span></h2>
-          <span>点击即开独立窗口 · 支持版本回滚与源码态切换</span>
-        </div>
-        <div class="toolbox-grid">${passTools.map(renderToolTile).join('')}</div>
-
-        <div class="section-bar">
-          <h2>常用外部组学软件 <span class="section-count">${extTools.length}</span></h2>
-          <span>自动探测本机安装位置 · 可随时点击右上角「+ 添加工具」扩充</span>
-        </div>
-        <div class="toolbox-grid">
-          ${extTools.map(renderToolTile).join('')}
-        </div>
-      `;
-
+      let html = '';
+      if (passTools.length) {
+        html += `
+          <div class="section-bar">
+            <h2>PASS 自研套件 <span class="section-count">${passTools.length}</span></h2>
+            <span>点击即开独立窗口 · 拖拽排序 · 支持版本回滚与源码态切换</span>
+          </div>
+          <div class="toolbox-grid">${passTools.map((t) => renderToolTile(t, true)).join('')}</div>
+        `;
+      }
+      if (extTools.length) {
+        html += `
+          <div class="section-bar">
+            <h2>常用外部组学软件 <span class="section-count">${extTools.length}</span></h2>
+            <span>自动探测本机安装位置 · 拖拽排序 · 可随时点击「+ 添加工具」扩充</span>
+          </div>
+          <div class="toolbox-grid">${extTools.map((t) => renderToolTile(t, true)).join('')}</div>
+        `;
+      }
       if (customTools.length) {
         html += `
           <div class="section-bar">
             <h2>自定义工具 <span class="section-count">${customTools.length}</span></h2>
-            <span>你手动添加到工具箱的独立软件</span>
+            <span>自动提取应用真实图标 · 拖拽排序</span>
           </div>
           <div class="toolbox-grid">
-            ${customTools.map(renderToolTile).join('')}
+            ${customTools.map((t) => renderToolTile(t, true)).join('')}
             ${renderAddCustomTile()}
           </div>
         `;
@@ -504,17 +597,17 @@
       const showAdd = filter === 'external' && !q;
       container.innerHTML = `
         <div class="toolbox-grid">
-          ${visible.map(renderToolTile).join('')}
+          ${visible.map((t) => renderToolTile(t, allowDrag)).join('')}
           ${showAdd ? renderAddCustomTile() : ''}
         </div>
       `;
     }
 
-    // Bind tile clicks, keyboard activation, right-click contextmenu, and gear clicks
     container.querySelectorAll('[data-tool-tile]').forEach((tile) => {
       const tid = tile.dataset.toolTile;
       tile.addEventListener('click', (e) => {
         if (e.target.closest('[data-manage]')) return;
+        if (Date.now() - state.lastDragEndAt < 250) return;
         launchTool(tid, false);
       });
       tile.addEventListener('keydown', (e) => {
@@ -537,6 +630,10 @@
       });
     });
 
+    if (allowDrag) {
+      bindTileDragAndDrop(container);
+    }
+
     const addTile = $('tile-add-custom');
     if (addTile) {
       addTile.addEventListener('click', openAddToolModal);
@@ -548,7 +645,6 @@
       });
     }
 
-    // Shared Engines bottom strip
     const readyCount = state.engines.filter((e) => e.ready).length;
     $('toolbox-engine-count').textContent = `${readyCount}/${state.engines.length}`;
     $('toolbox-engines').innerHTML = state.engines.map((eng) => `
@@ -628,7 +724,6 @@
       return;
     }
 
-    // If user is currently editing an input inside modal during background polling, only refresh live logs & status bar
     const activeEl = document.activeElement;
     const editingInModal = !forceFull && activeEl && $('tool-modal-scrim').contains(activeEl) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeEl.tagName);
     if (editingInModal) {
@@ -640,7 +735,7 @@
       return;
     }
 
-    const iconProps = iconFrameProps(tool.icon);
+    const iconProps = iconFrameProps(tool);
     const iconEl = $('tm-icon');
     iconEl.className = `tool-icon-frame tool-icon-sm ${iconProps.cls}`;
     iconEl.innerHTML = iconProps.html;
@@ -749,6 +844,21 @@
       `;
     }
 
+    // Icon customization row
+    bodyHtml += `
+      <div class="modal-section">
+        <div class="modal-section-head">
+          <h3>卡片图标</h3>
+          <span>${tool.customIconDataUri ? '已使用提取/自定义图标' : '使用内置默认图标'}</span>
+        </div>
+        <div class="icon-actions-row">
+          <button type="button" id="tm-icon-extract">从程序重新提取图标</button>
+          <button type="button" id="tm-icon-pick">选择图片 (.png / .ico)…</button>
+          ${tool.customIconDataUri ? '<button type="button" class="quiet-button" id="tm-icon-reset">恢复默认图标</button>' : ''}
+        </div>
+      </div>
+    `;
+
     if (tool.process) {
       const p = tool.process;
       const logText = (p.logs || []).join('\n') || '（暂无标准输出）';
@@ -769,16 +879,17 @@
 
     $('tm-body').innerHTML = bodyHtml;
 
-    // Footer buttons
     $('tm-footer').innerHTML = `
-      ${isCustom ? '<button type="button" class="danger-btn" id="tm-remove-custom">从工具箱移除</button>' : '<span></span>'}
+      <div class="modal-footer-left">
+        <button type="button" id="tm-toggle-hide">${tool.hidden ? '恢复显示' : '在工具箱中隐藏'}</button>
+        ${isCustom ? '<button type="button" class="danger-btn" id="tm-remove-custom">移除</button>' : ''}
+      </div>
       <div class="modal-footer-right">
         <button type="button" id="tm-save-paths">保存配置</button>
         <button type="button" class="primary" id="tm-done">完成</button>
       </div>
     `;
 
-    // Bind modal interactions
     $('tm-launch').addEventListener('click', () => launchTool(tool.id, false));
     if ($('tm-launch-new')) $('tm-launch-new').addEventListener('click', () => launchTool(tool.id, true));
     if ($('tm-stop')) $('tm-stop').addEventListener('click', () => stopTool(tool.id));
@@ -789,6 +900,42 @@
       $('tm-go-updates').addEventListener('click', () => {
         closeToolModal();
         switchToUpdates();
+      });
+    }
+
+    // Icon actions
+    $('tm-icon-extract').addEventListener('click', async () => {
+      try {
+        const res = await api('refresh_tool_icon', tool.id, '');
+        applyStatePayload(res);
+        renderToolModal(true);
+        setFeedback(`已重新提取 ${tool.name} 的应用图标`);
+      } catch (err) {
+        notify(err.message);
+      }
+    });
+    $('tm-icon-pick').addEventListener('click', async () => {
+      try {
+        const chosen = await api('browse_studio_path', 'image', '');
+        if (!chosen.value) return;
+        const res = await api('refresh_tool_icon', tool.id, chosen.value);
+        applyStatePayload(res);
+        renderToolModal(true);
+        setFeedback(`已更新 ${tool.name} 的自定义图标`);
+      } catch (err) {
+        notify(err.message);
+      }
+    });
+    if ($('tm-icon-reset')) {
+      $('tm-icon-reset').addEventListener('click', async () => {
+        try {
+          const res = await api('refresh_tool_icon', tool.id, '__reset__');
+          applyStatePayload(res);
+          renderToolModal(true);
+          setFeedback(`已恢复 ${tool.name} 的默认图标`);
+        } catch (err) {
+          notify(err.message);
+        }
       });
     }
 
@@ -845,6 +992,20 @@
         }
       });
     }
+
+    $('tm-toggle-hide').addEventListener('click', async () => {
+      try {
+        const nextHidden = !tool.hidden;
+        const res = await api('set_tool_hidden', tool.id, nextHidden);
+        closeToolModal();
+        applyStatePayload(res);
+        setFeedback(nextHidden
+          ? `已隐藏 ${tool.name}（可在「工具箱布局」随时恢复）`
+          : `已恢复显示 ${tool.name}`);
+      } catch (err) {
+        notify(err.message);
+      }
+    });
 
     $('tm-save-paths').addEventListener('click', async () => {
       try {
@@ -915,30 +1076,38 @@
       });
       closeAddToolModal();
       applyStatePayload(res);
-      setFeedback('已将自定义工具添加到工具箱');
+      setFeedback(res.iconExtracted
+        ? '已添加自定义工具，并自动提取了真实应用图标'
+        : '已将自定义工具添加到工具箱');
     } catch (err) {
       $('add-error').textContent = err.message;
       $('add-error').hidden = false;
     }
   }
 
-  // --- Updates & Version Center ---
-  async function checkUpdates(toolId = '') {
+  // --- Updates & Version Center (PASS Studio Self-Update + 4 Sub-Tools) ---
+  async function checkUpdates(toolId = '', silent = false) {
     if (state.checkingUpdates) return;
     state.checkingUpdates = true;
-    setBusy(true);
-    notify('');
-    setFeedback(toolId ? '正在检查该工具 GitHub 更新…' : '正在检查全部 PASS 仓库 Release…');
+    if (!silent) {
+      setBusy(true);
+      notify('');
+      setFeedback(toolId ? '正在检查 GitHub 更新…' : '正在检查 PASS Studio 与全部套件 Release…');
+    }
     try {
       const res = await api('check_updates', toolId);
       applyStatePayload(res);
-      const updCount = state.tools.filter(hasUpdateAvailable).length;
-      setFeedback(updCount > 0 ? `检查完成：发现 ${updCount} 个可更新版本` : '检查完成：所有已安装工具均为最新或已同步状态');
+      const updCount = state.tools.filter(hasUpdateAvailable).length + (hasSelfUpdateAvailable() ? 1 : 0);
+      if (!silent) {
+        setFeedback(updCount > 0 ? `检查完成：发现 ${updCount} 个可更新版本` : '检查完成：工作台与已安装套件均为最新或已同步状态');
+      } else if (updCount > 0) {
+        setFeedback(`后台检测到 ${updCount} 个新版本，可在「更新与版本中心」升级`);
+      }
     } catch (err) {
-      notify(err.message);
+      if (!silent) notify(err.message);
     } finally {
       state.checkingUpdates = false;
-      setBusy(false);
+      if (!silent) setBusy(false);
     }
   }
 
@@ -953,7 +1122,119 @@
     }
   }
 
+  async function installSelfUpdate(tag) {
+    notify('');
+    try {
+      const res = await api('install_self_update', tag);
+      applyStatePayload(res);
+      setFeedback(`正在下载 PASS Studio ${tag} 并校验 SHA-256…`);
+    } catch (err) {
+      notify(err.message);
+    }
+  }
+
+  async function applySelfUpdate() {
+    notify('');
+    try {
+      const res = await api('apply_self_update');
+      if (res.restarting) {
+        setFeedback('正在退出当前窗口并启动新版本 PASS Studio…');
+      } else if (res.message) {
+        notify(res.message, true);
+      }
+    } catch (err) {
+      notify(err.message);
+    }
+  }
+
+  function renderSelfUpdateCard() {
+    const su = state.selfUpdate || {};
+    const rem = su.remote;
+    const task = su.installTask;
+    const latest = latestReleaseOf(su);
+    const hasNew = hasSelfUpdateAvailable();
+    const logoSrc = document.querySelector('.brand-logo')?.getAttribute('src') || '';
+
+    let statusText = '点击「检查」获取 PASS Studio 最新 GitHub Release';
+    if (rem) {
+      if (!rem.ok) {
+        statusText = `检查失败：${rem.error || '网络错误'}`;
+      } else if (!latest) {
+        statusText = '仓库暂未发布 GitHub Release';
+      } else {
+        const assetText = latest.asset
+          ? `${latest.asset.name} (${formatBytes(latest.asset.size)})${latest.shaAsset ? ' · 含 SHA-256 校验' : ''}`
+          : '无 Windows 可执行附件';
+        statusText = `最新 Release：${latest.tag} · ${(latest.publishedAt || '').slice(0, 10)} · ${assetText}`;
+      }
+    }
+
+    let taskHtml = '';
+    const busy = Boolean(task && ['downloading', 'verifying', 'installing'].includes(task.state));
+    if (busy) {
+      taskHtml = `
+        <div>
+          <div style="display:flex;justify-content:space-between;font-size:.8rem;margin-bottom:6px">
+            <span>${esc(task.message)}</span>
+            <span>${Math.round(task.percent || 0)}%</span>
+          </div>
+          <div class="update-progress-track"><div class="update-progress-fill" style="width:${Math.min(100, Math.max(4, task.percent || 0))}%"></div></div>
+        </div>`;
+    } else if (task && task.state === 'ready') {
+      taskHtml = `<div class="form-hint" style="color:var(--success);font-weight:560">✓ ${esc(task.message)}</div>`;
+    } else if (task && task.state === 'error') {
+      taskHtml = `<div class="start-error">${esc(task.error)}</div>`;
+    }
+
+    const canDownload = Boolean(latest && latest.asset) && !busy && !(task && task.state === 'ready' && task.tag === latest.tag);
+    const canApply = Boolean(task && task.state === 'ready');
+
+    $('self-update-slot').innerHTML = `
+      <article class="update-card self-card">
+        <div class="update-card-head">
+          <div class="update-card-left">
+            <div class="tool-icon-frame tool-icon-sm is-fullbleed">
+              ${logoSrc ? `<img src="${logoSrc}" alt="PASS Studio">` : ''}
+            </div>
+            <div class="update-card-title">
+              <div class="update-card-title-row">
+                <strong>PASS Studio（本工具箱）</strong>
+                <span class="tool-cat-chip">工作台自更新</span>
+                <span class="sidebar-badge ${hasNew ? 'accent' : 'success'}">当前 v${esc(su.currentVersion || state.version)}</span>
+              </div>
+              <small>${esc(su.repo || 'DianaQWQ/PASS-Studio')}</small>
+            </div>
+          </div>
+          <div class="heading-actions">
+            <button type="button" id="self-upd-check">检查</button>
+            ${canApply ? `<button type="button" class="primary" id="self-upd-apply">${su.frozen ? `立即重启升级至 ${esc(task.tag)}` : '打开已校验升级包'}</button>` : ''}
+            ${canDownload ? `<button type="button" class="${hasNew ? 'primary' : ''}" id="self-upd-dl" data-tag="${esc(latest.tag)}">${hasNew ? `下载升级 ${esc(latest.tag)}` : `重新下载 ${esc(latest.tag)}`}</button>` : ''}
+            ${latest && latest.htmlUrl ? `<button type="button" data-open-url="${esc(latest.htmlUrl)}">Release 页面</button>` : ''}
+          </div>
+        </div>
+        <div class="update-card-body">
+          <div class="form-hint" style="${rem && !rem.ok ? 'color:var(--danger)' : ''}">${esc(statusText)}</div>
+          ${taskHtml}
+          ${latest && latest.body ? `<div class="release-notes">${esc(latest.body)}</div>` : ''}
+        </div>
+      </article>
+    `;
+
+    $('self-upd-check').addEventListener('click', () => checkUpdates('pass-studio'));
+    if ($('self-upd-dl')) {
+      $('self-upd-dl').addEventListener('click', (e) => installSelfUpdate(e.currentTarget.dataset.tag));
+    }
+    if ($('self-upd-apply')) {
+      $('self-upd-apply').addEventListener('click', applySelfUpdate);
+    }
+    $('self-update-slot').querySelectorAll('[data-open-url]').forEach((btn) => {
+      btn.addEventListener('click', () => api('open_url', btn.dataset.openUrl).catch((e) => notify(e.message)));
+    });
+  }
+
   function renderUpdates() {
+    renderSelfUpdateCard();
+
     const repoTools = state.tools.filter((t) => Boolean(t.repo));
     const list = $('updates-list');
 
@@ -1001,7 +1282,7 @@
         <article class="update-card">
           <div class="update-card-head">
             <div class="update-card-left">
-              ${renderIconFrame(tool.icon, 'tool-icon-sm')}
+              ${renderIconFrame(tool, 'tool-icon-sm')}
               <div class="update-card-title">
                 <div class="update-card-title-row">
                   <strong>${esc(tool.name)}</strong>
@@ -1046,6 +1327,7 @@
     $('settings').hidden = false;
     switchSettingsTab(tab);
     renderEnginesSettings();
+    renderLayoutSettings();
     renderGitHubSettings();
     syncAppearanceControls();
   }
@@ -1062,6 +1344,50 @@
       p.hidden = p.dataset.spanel !== tab;
     });
     $('engines-rescan').hidden = tab !== 'engines';
+  }
+
+  function renderLayoutSettings() {
+    const prefs = state.prefs || {};
+    $('pref-auto-check').checked = Boolean(prefs.autoCheckUpdates);
+    const lastStr = prefs.lastUpdateCheck ? `上次检查：${prefs.lastUpdateCheck.replace('T', ' ').slice(0, 16)}` : '尚未执行过后台检查';
+    $('auto-check-desc').textContent = `每 12 小时在后台自动检查 PASS Studio 与自研套件的 GitHub 新版本（${lastStr}）。`;
+
+    $('reset-order-btn').disabled = !prefs.hasCustomOrder;
+    $('order-status-desc').textContent = prefs.hasCustomOrder
+      ? '已保存你的自定义拖拽顺序，随时可点击右侧恢复默认排序。'
+      : '当前使用默认排列顺序；在工具箱主页直接拖拽任意卡片即可自由排序。';
+
+    const hiddenTools = state.tools.filter((t) => t.hidden);
+    $('restore-all-hidden-btn').hidden = hiddenTools.length < 2;
+    const box = $('hidden-tools-box');
+    if (!hiddenTools.length) {
+      box.innerHTML = '<div class="form-hint">当前所有工具均已显示在工具箱中。如需隐藏不常用的软件，点击其卡片右上角 ⚙ 即可隐藏。</div>';
+    } else {
+      box.innerHTML = `<div class="hidden-tools-list">${hiddenTools.map((t) => `
+        <div class="hidden-tool-row">
+          <div class="hidden-tool-left">
+            ${renderIconFrame(t, 'tool-icon-sm')}
+            <div>
+              <strong>${esc(t.name)}</strong>
+              <small>${esc(t.category || '工具')} · ${esc(t.tagline || '')}</small>
+            </div>
+          </div>
+          <button type="button" data-restore-tool="${esc(t.id)}">恢复显示</button>
+        </div>
+      `).join('')}</div>`;
+      box.querySelectorAll('[data-restore-tool]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          try {
+            const res = await api('set_tool_hidden', btn.dataset.restoreTool, false);
+            applyStatePayload(res);
+            renderLayoutSettings();
+            setFeedback('已恢复显示该工具');
+          } catch (err) {
+            notify(err.message);
+          }
+        });
+      });
+    }
   }
 
   function renderEnginesSettings() {
@@ -1131,8 +1457,10 @@
     }
   }
 
-  // --- Polling when any process or install task is active ---
+  // --- Polling when any process or install task (incl. self-update) is active ---
   function needsPolling() {
+    const selfTask = state.selfUpdate && state.selfUpdate.installTask;
+    if (selfTask && ['downloading', 'verifying', 'installing'].includes(selfTask.state)) return true;
     return state.tools.some((t) =>
       (t.process && t.process.running) ||
       (t.installTask && ['downloading', 'verifying', 'installing'].includes(t.installTask.state))
@@ -1162,6 +1490,7 @@
     else renderUpdates();
     if (!$('settings').hidden) {
       renderEnginesSettings();
+      renderLayoutSettings();
       renderGitHubSettings();
     }
   }
@@ -1171,7 +1500,7 @@
     const handle = $('sidebar-resize');
     const shell = $('workbench-shell');
     let startX = 0;
-    let startW = 248;
+    let startW = 236;
 
     handle.addEventListener('pointerdown', (e) => {
       startX = e.clientX;
@@ -1196,7 +1525,6 @@
 
   // --- Wire Static Controls ---
   function bindEvents() {
-    // Sidebar filters
     document.querySelectorAll('.sidebar-link[data-filter]').forEach((btn) => {
       btn.addEventListener('click', () => switchToToolbox(btn.dataset.filter));
     });
@@ -1209,6 +1537,7 @@
     });
     $('nav-updates').addEventListener('click', switchToUpdates);
     $('nav-engines').addEventListener('click', () => openSettings('engines'));
+    $('nav-layout').addEventListener('click', () => openSettings('layout'));
     $('nav-appearance').addEventListener('click', () => openSettings('appearance'));
     $('sidebar-engine-status').addEventListener('click', () => openSettings('engines'));
     $('open-settings-btn').addEventListener('click', () => openSettings('engines'));
@@ -1227,7 +1556,6 @@
       applyAppearance(true);
     });
 
-    // Header actions
     $('header-add-tool').addEventListener('click', openAddToolModal);
     $('header-check-updates').addEventListener('click', async () => {
       await checkUpdates('');
@@ -1235,7 +1563,6 @@
     });
     $('notification-close').addEventListener('click', () => notify(''));
 
-    // Search box
     const searchInput = $('tool-search');
     searchInput.addEventListener('input', () => {
       state.searchQuery = searchInput.value;
@@ -1252,22 +1579,18 @@
       searchInput.focus();
     });
 
-    // Updates view buttons
     $('updates-check-all').addEventListener('click', () => checkUpdates(''));
     $('updates-auth-btn').addEventListener('click', () => openSettings('github'));
 
-    // Status bar buttons
     $('sb-running').addEventListener('click', () => switchToToolbox('running'));
     $('sb-engines').addEventListener('click', () => openSettings('engines'));
     $('sb-auth').addEventListener('click', () => openSettings('github'));
 
-    // Tool Manage Modal close
     $('tm-close').addEventListener('click', closeToolModal);
     $('tool-modal-scrim').addEventListener('click', (e) => {
       if (e.target === $('tool-modal-scrim')) closeToolModal();
     });
 
-    // Add Custom Tool Modal
     $('add-tool-close').addEventListener('click', closeAddToolModal);
     $('add-cancel').addEventListener('click', closeAddToolModal);
     $('add-tool-scrim').addEventListener('click', (e) => {
@@ -1306,6 +1629,35 @@
     });
     $('about-open-home').addEventListener('click', () => {
       if (state.home) api('open_folder', state.home).catch((e) => notify(e.message));
+    });
+
+    // Layout & Auto-Check preferences
+    $('pref-auto-check').addEventListener('change', async (e) => {
+      try {
+        const res = await api('set_preferences', { autoCheckUpdates: e.target.checked });
+        applyStatePayload(res);
+        setFeedback(e.target.checked ? '已开启启动后台自动检查更新' : '已关闭后台自动检查更新');
+      } catch (err) {
+        notify(err.message);
+      }
+    });
+    $('reset-order-btn').addEventListener('click', async () => {
+      try {
+        const res = await api('reset_tool_order');
+        applyStatePayload(res);
+        setFeedback('已恢复默认卡片排列顺序');
+      } catch (err) {
+        notify(err.message);
+      }
+    });
+    $('restore-all-hidden-btn').addEventListener('click', async () => {
+      try {
+        const res = await api('restore_all_hidden_tools');
+        applyStatePayload(res);
+        setFeedback('已恢复显示全部隐藏的工具');
+      } catch (err) {
+        notify(err.message);
+      }
     });
 
     // GitHub PAT controls
@@ -1400,7 +1752,6 @@
       if (state.appearance.mode === 'system') applyAppearance(false);
     });
 
-    // Global Keyboard Shortcuts
     window.addEventListener('keydown', (e) => {
       const inInput = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName || '');
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
@@ -1432,18 +1783,29 @@
     initSidebarResize();
   }
 
+  function shouldRunAutoCheck() {
+    const p = state.prefs || {};
+    if (!p.autoCheckUpdates || p.previewMode) return false;
+    if (!p.lastUpdateCheck) return true;
+    const prev = Date.parse(p.lastUpdateCheck);
+    if (Number.isNaN(prev)) return true;
+    return (Date.now() - prev) > 12 * 3600 * 1000;
+  }
+
   // --- Boot ---
   async function boot() {
     populatePresetSelects();
     bindEvents();
     try {
       const init = await api('studio_initialize');
-      state.version = init.version || '0.2.0';
+      state.version = init.version || '0.3.0';
       state.home = init.home || '';
       state.appearance = T.normalizeAppearance(init.appearance || {});
       state.engines = init.engines || [];
       state.tools = init.tools || [];
       state.auth = init.auth || state.auth;
+      state.selfUpdate = init.selfUpdate || state.selfUpdate;
+      state.prefs = init.prefs || state.prefs;
 
       $('about-version').textContent = `PASS Studio v${state.version}`;
       $('about-home').textContent = state.home;
@@ -1451,7 +1813,12 @@
       applyAppearance(false);
       renderAll();
       ensurePolling();
-      setFeedback(`就绪 · 共载入 ${state.tools.length} 个组学工具，点击图标即开独立窗口`);
+      const visCount = state.tools.filter((t) => !t.hidden).length;
+      setFeedback(`就绪 · 共载入 ${visCount} 个组学工具，点击图标即开独立窗口`);
+
+      if (shouldRunAutoCheck()) {
+        setTimeout(() => checkUpdates('', true), 2200);
+      }
     } catch (err) {
       notify(`初始化失败：${err.message}`);
     }

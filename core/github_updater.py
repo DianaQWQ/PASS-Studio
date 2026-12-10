@@ -19,7 +19,15 @@ from pathlib import Path
 from .catalog import find_entry_in_dir, match_release_asset
 
 
-USER_AGENT = 'PASS-Studio/0.2.0'
+USER_AGENT = 'PASS-Studio/0.3.0'
+
+SELF_SPEC: dict = {
+    'id': 'pass-studio',
+    'name': 'PASS Studio',
+    'repo': 'DianaQWQ/PASS-Studio',
+    'private': False,
+    'assetPatterns': ['*PASS*Studio*.exe', '*PASS*Studio*.zip'],
+}
 
 
 class _DATA_BLOB(ctypes.Structure):
@@ -321,3 +329,151 @@ def switch_local_version(local_dir_str: str, version: str) -> dict:
     tmp_cur.write_text(version + '\n', encoding='utf-8')
     tmp_cur.replace(cur)
     return {'version': version}
+
+
+def download_self_update(home: Path, release: dict, on_progress=None) -> dict:
+    """Download & SHA-256 verify a PASS Studio Release executable into <home>/self-updates/<tag>/."""
+    asset = release.get('asset')
+    if not asset:
+        raise ValueError(f'{release.get("tag")} 未附带可下载的 Windows 可执行文件。')
+    token, _ = resolve_token(home)
+    tag = release['tag']
+    if not tag or any(ch in tag for ch in ('/', '\\', '..')):
+        raise ValueError(f'非法版本标签：{tag}')
+
+    updates_root = home / 'self-updates'
+    updates_root.mkdir(parents=True, exist_ok=True)
+    target_dir = updates_root / tag
+
+    with tempfile.TemporaryDirectory(prefix='pass-self-', dir=updates_root) as tmp:
+        tmp_path = Path(tmp)
+        dl_file = tmp_path / asset['name']
+
+        if on_progress:
+            on_progress('downloading', 0, f'正在下载 {asset["name"]}…')
+        total = int(asset.get('size') or 0)
+        received = 0
+        hasher = hashlib.sha256()
+        with _api_request(asset['apiUrl'], token=token, accept='application/octet-stream', timeout=60) as resp:
+            if not total:
+                total = int(resp.headers.get('Content-Length') or 0)
+            with dl_file.open('wb') as out:
+                while True:
+                    chunk = resp.read(262144)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+                    hasher.update(chunk)
+                    received += len(chunk)
+                    if on_progress:
+                        pct = min(99, int(received * 100 / total)) if total > 0 else 0
+                        on_progress('downloading', pct, f'正在下载 {asset["name"]} ({received / 1048576:.1f} MB)…')
+        actual_sha = hasher.hexdigest()
+
+        sha_asset = release.get('shaAsset')
+        if sha_asset:
+            if on_progress:
+                on_progress('verifying', 99, '正在校验 SHA-256…')
+            with _api_request(sha_asset['apiUrl'], token=token, accept='application/octet-stream', timeout=20) as resp:
+                sha_text = resp.read().decode('utf-8', errors='replace')
+            expected_sha = _parse_expected_sha256(sha_text, asset['name'])
+            if expected_sha and expected_sha != actual_sha:
+                raise ValueError(f'SHA-256 校验失败！预期 {expected_sha[:12]}…，实际 {actual_sha[:12]}…')
+
+        if on_progress:
+            on_progress('installing', 99, '正在校验并准备升级包…')
+        stage_dir = tmp_path / 'staged'
+        stage_dir.mkdir()
+        if dl_file.suffix.lower() == '.zip':
+            _safe_extract_zip(dl_file, stage_dir)
+            exe_hits = sorted(stage_dir.rglob('*.exe'))
+            if not exe_hits:
+                raise ValueError('压缩包中未找到 PASS Studio 可执行文件。')
+            staged_name = str(exe_hits[0].relative_to(stage_dir))
+        else:
+            shutil.copy2(dl_file, stage_dir / dl_file.name)
+            staged_name = dl_file.name
+
+        if target_dir.exists():
+            shutil.rmtree(target_dir)
+        shutil.move(str(stage_dir), str(target_dir))
+
+    final_exe = (target_dir / staged_name).resolve()
+    return {
+        'tag': tag,
+        'path': str(final_exe),
+        'sha256': actual_sha,
+        'asset': asset['name'],
+        'frozen': bool(getattr(sys, 'frozen', False)),
+    }
+
+
+_PS_SELF_SWAP = r"""
+$oldPid = [int]$env:PASS_OLD_PID
+$oldExe = $env:PASS_OLD_EXE
+$srcExe = $env:PASS_NEW_SRC
+$dstExe = $env:PASS_NEW_DST
+$bakDir = $env:PASS_BACKUP_DIR
+
+for ($i = 0; $i -lt 60; $i++) {
+    if (-not (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) { break }
+    Start-Sleep -Milliseconds 250
+}
+try {
+    if ($bakDir) { New-Item -ItemType Directory -Path $bakDir -Force | Out-Null }
+    if (Test-Path -LiteralPath $oldExe) {
+        Copy-Item -LiteralPath $oldExe -Destination (Join-Path $bakDir (Split-Path $oldExe -Leaf)) -Force -ErrorAction SilentlyContinue
+    }
+    Copy-Item -LiteralPath $srcExe -Destination $dstExe -Force
+    if (($oldExe.ToLower() -ne $dstExe.ToLower()) -and (Test-Path -LiteralPath $oldExe)) {
+        Remove-Item -LiteralPath $oldExe -Force -ErrorAction SilentlyContinue
+    }
+    Start-Process -FilePath $dstExe
+} catch {
+    Start-Process -FilePath $srcExe
+}
+"""
+
+
+def apply_self_update_and_restart(home: Path, staged_exe_str: str, tag: str) -> dict:
+    """Apply a verified PASS Studio self-update. In frozen .exe mode, swaps & relaunches cleanly."""
+    staged = Path(staged_exe_str).expanduser().resolve()
+    if not staged.is_file() or staged.suffix.lower() != '.exe':
+        raise ValueError(f'找不到已下载的升级程序：{staged}')
+
+    if not getattr(sys, 'frozen', False):
+        os.startfile(staged.parent)
+        return {
+            'restarting': False,
+            'target': str(staged),
+            'message': f'当前为开发源码运行态，已打开新版本所在目录：{staged.parent}',
+        }
+
+    if sys.platform != 'win32':
+        raise ValueError('自更新替换仅支持 Windows 桌面版。')
+
+    cur_exe = Path(sys.executable).resolve()
+    versioned_cur = bool(re.search(r'v?\d+\.\d+', cur_exe.stem, re.IGNORECASE))
+    clean_tag = tag if tag.lower().startswith('v') else f'v{tag}'
+    dst_exe = (cur_exe.parent / f'PASS Studio {clean_tag}.exe') if versioned_cur else cur_exe
+
+    ps = shutil.which('powershell.exe') or shutil.which('powershell')
+    if not ps:
+        os.startfile(staged)
+        return {'restarting': True, 'target': str(staged)}
+
+    env = os.environ.copy()
+    env['PASS_OLD_PID'] = str(os.getpid())
+    env['PASS_OLD_EXE'] = str(cur_exe)
+    env['PASS_NEW_SRC'] = str(staged)
+    env['PASS_NEW_DST'] = str(dst_exe)
+    env['PASS_BACKUP_DIR'] = str((home / 'self-updates' / 'backup').resolve())
+
+    flags = subprocess.CREATE_NO_WINDOW | getattr(subprocess, 'DETACHED_PROCESS', 0x00000008)
+    subprocess.Popen(
+        [ps, '-NoProfile', '-NonInteractive', '-Command', _PS_SELF_SWAP],
+        env=env,
+        close_fds=True,
+        creationflags=flags,
+    )
+    return {'restarting': True, 'target': str(dst_exe)}
