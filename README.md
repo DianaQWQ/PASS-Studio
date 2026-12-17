@@ -4,7 +4,7 @@ ProSearch PASS 是独立的 Windows 质谱搜库工作台。此版本提供 Frag
 
 ## 启动与运行
 
-1. 双击 `dist/ProSearch PASS v0.4.7.exe`。进入左侧「运行设置」选择已配置的 FragPipe 安装目录及需要指定的组件路径。
+1. 双击 `dist/ProSearch PASS v0.4.8.exe`。进入左侧「运行设置」选择已配置的 FragPipe 安装目录及需要指定的组件路径。
 2. 在「搜库流程」选择「多肽组学（DDA）」或自定义预设，再核对蛋白 FASTA。可在 FASTA 下方输入或浏览结果目录，也可在左侧「最近任务」旁选择，两处使用同一个目录。「自选 FragPipe 工作流」可直接选 `.workflow`，并使用它自带的 FASTA 路径。
 3. 点「添加样品」导入 FragPipe `.fp-manifest` 样本清单、添加质谱文件或添加 Bruker `.d`。手动添加时采用预设的默认采集类型，导入清单时沿用清单中的标注。
 4. 首页「运行资源」可填写 CPU 线程数和内存上限。修改会保存到本机设置，下次启动时沿用。
@@ -38,7 +38,7 @@ python desktop.py run --help
 $frontend = (Resolve-Path -LiteralPath '.\frontend').Path + ':frontend'
 $workflows = (Resolve-Path -LiteralPath '.\workflows').Path + ':workflows'
 $icon = (Resolve-Path -LiteralPath '.\assets\prosearch-pass.ico').Path
-python -m PyInstaller --onefile --windowed --name 'ProSearch PASS v0.4.7' --icon $icon --add-data $frontend --add-data $workflows --distpath '.\dist' --workpath '.\.work\build-ui' --specpath '.\.work' '.\desktop.py'
+python -m PyInstaller --onefile --windowed --name 'ProSearch PASS v0.4.8' --icon $icon --add-data $frontend --add-data $workflows --distpath '.\dist' --workpath '.\.work\build-ui' --specpath '.\.work' '.\desktop.py'
 ```
 
 MaxQuant 是下一阶段的独立接入项。

@@ -11,7 +11,7 @@ from tempfile import NamedTemporaryFile
 
 
 PRM_COLUMNS = (
-    'M/Z', 'Charge', 'Isolation Width [m/z]', 'RT [s]', 'RT Range [s]',
+    'Mass [m/z]', 'Charge', 'Isolation Width [m/z]', 'RT [s]', 'RT Range [s]',
     'Start IM [1/K0]', 'End IM [1/K0]', 'CE [eV]', 'External ID', 'Gene', 'Description',
 )
 GENE_COLUMN = PRM_COLUMNS.index('Gene')

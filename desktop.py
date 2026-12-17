@@ -24,7 +24,7 @@ from prosearch import (APP_NAME, DATA_TYPES, DEFAULT_PRESET, FragPipeProcess, Jo
 from recycle_bin import recycle
 
 
-VERSION = '0.4.7'
+VERSION = '0.4.8'
 ROOT = Path(__file__).resolve().parent
 FRONTEND = ROOT / 'frontend'
 PATH_FIELDS = {
