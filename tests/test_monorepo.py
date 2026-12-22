@@ -34,6 +34,16 @@ class MonorepoTests(unittest.TestCase):
         asset, _ = match_release_asset([{'name': 'PASS.Studio.exe'}], ['*PRM*PASS*.zip'], allow_fallback=False)
         self.assertIsNone(asset)
 
+    def test_imported_release_order_uses_version(self):
+        releases = [release('PrmWorkbench/v1.5.0', 'PRM-PASS-v1.5.0.zip'),
+                    release('PrmWorkbench/v1.6.7', 'PRM-PASS-v1.6.7.zip')]
+        with patch('core.github_updater.resolve_token', return_value=('', 'none')), \
+             patch('core.github_updater._api_request') as request, \
+             patch('core.github_updater.json.loads', return_value=releases):
+            request.return_value.__enter__.return_value.read.return_value = b'[]'
+            result = fetch_module_releases(Path('.'), SPEC_BY_ID['prm-pass'], limit=1)
+        self.assertEqual(result['releases'][0]['tag'], 'v1.6.7')
+
 
 if __name__ == '__main__':
     unittest.main()

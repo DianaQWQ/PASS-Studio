@@ -156,7 +156,7 @@ def fetch_module_releases(home: Path, spec: dict, limit: int = 6) -> dict:
     raw = []
     try:
         page = 1
-        while len(raw) < limit:
+        while True:
             url = f'https://api.github.com/repos/{spec["repo"]}/releases?per_page=100&page={page}'
             with _api_request(url, token=token, timeout=12) as resp:
                 batch = json.loads(resp.read().decode('utf-8'))
@@ -216,6 +216,10 @@ def fetch_module_releases(home: Path, spec: dict, limit: int = 6) -> dict:
                 'apiUrl': sha_asset['url'],
             } if sha_asset else None,
         })
+    # Imported releases have new publication timestamps even when their versions
+    # are older. Order by the actual component version before taking the limit.
+    releases.sort(key=lambda item: (tuple(int(part) for part in re.findall(r'\d+', item['tag'])),
+                                    item['publishedAt']), reverse=True)
     return {'ok': True, 'error': '', 'releases': releases[:limit]}
 
 
