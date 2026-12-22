@@ -2,6 +2,47 @@
 
 蛋白质组学统一桌面工具箱（Cage-Style Omics Desktop Toolbox）——便携单目录收纳所有自研插件与统一共享 Python 3.12 运行时，**工作站只需拷入单个 `PASS Studio.exe` 即可按需一键安装、SHA-256 校验、版本回滚与独立窗口启动**。
 
+## 统一源码仓库
+
+从此仓库克隆一次即可获取本体及四个组件。组件是普通 Git 目录，原始提交历史、分支和标签均保留。
+
+```text
+PASS-Studio/
+├── studio.py                     # Studio 入口
+├── core/、frontend/、assets/      # Studio 公共服务与界面
+├── plugins/
+│   ├── ProSearch-PASS/
+│   ├── PrmWorkbench/
+│   ├── ProMS-PASS/
+│   └── ParquetConverter/
+└── scripts/release_tool.py       # 统一 Windows 打包与发布
+```
+
+```powershell
+git clone https://github.com/DianaQWQ/PASS-Studio.git
+cd PASS-Studio
+git lfs pull
+python studio.py
+```
+
+各组件开发环境和专用依赖请见其目录下的 README：[ProSearch PASS](plugins/ProSearch-PASS/README.md)、[PRM PASS](plugins/PrmWorkbench/README.md)、[ProMS PASS](plugins/ProMS-PASS/README.md)、[Parquet 转换器](plugins/ParquetConverter/README.md)。所有组件的源码开发目录自动相对于仓库根目录定位。
+
+统一 GitHub Release 使用独立版本标签：Studio 为 `vX.Y.Z`，组件分别为 `ProSearch-PASS/vX.Y.Z`、`PrmWorkbench/vX.Y.Z`、`ProMS-PASS/vX.Y.Z` 和 `ParquetConverter/vX.Y.Z`。历史组件版本保留原始标签对应的提交；旧 release 可继续作为兼容下载来源。新的组件发布不占用 Studio 的最新版本。
+
+统一打包入口示例：
+
+```powershell
+python scripts/release_tool.py pass-studio v0.5.0
+python scripts/release_tool.py prosearch-pass v0.4.9
+python scripts/release_tool.py prm-pass v1.6.7
+python scripts/release_tool.py parquet-converter v1.0.1
+python scripts/release_tool.py proms-pass v2026.11.27.2 --proms-package <已验证的便携包目录>
+```
+
+本体、搜库组件使用指定 Python 环境中的 PyInstaller（可通过 `--python` 指定）；ProMS PASS 继续使用其锁定的独立 Windows 构建流程。添加 `--publish` 将制品与 SHA-256 上传到统一仓库。
+
+完整便携套装可使用 `scripts/bundle_suite.py` 将已构建的 Studio、四个组件发布资产与共享 Python 3.12 目录打包为单一 ZIP。运行 `python scripts/bundle_suite.py --help` 查看所需输入。解压后即可通过 Studio 入口启动已安装的各组件。
+
 ## 工作站极简部署（便携单目录模式）
 
 1. 在工作站新建任意目录，例如 `D:\PASS\`，仅拷入一个 [PASS Studio v0.4.0.exe](https://github.com/DianaQWQ/PASS-Studio/releases/latest) 并双击运行。

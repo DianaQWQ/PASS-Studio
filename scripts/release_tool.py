@@ -22,7 +22,10 @@ import zipfile
 from pathlib import Path
 
 
-DEFAULT_PYINSTALLER_PYTHON = Path(r'D:\ProSearch-PASS\.work\ui-env\Scripts\python.exe')
+ROOT = Path(__file__).resolve().parents[1]
+PLUGINS = ROOT / 'plugins'
+REPO = 'DianaQWQ/PASS-Studio'
+DEFAULT_PYINSTALLER_PYTHON = Path(sys.executable)
 
 SKIP_DIRS = {
     '.git', '.work', '.venv', 'node_modules', '__pycache__',
@@ -144,6 +147,8 @@ def publish_github_release(
     if not gh:
         raise RuntimeError('未找到 GitHub CLI (gh)，请先安装并登录 gh auth login。')
     cmd = [gh, 'release', 'create', tag, *(str(a) for a in assets), '--repo', repo, '--title', title]
+    if '/' in tag:
+        cmd.append('--latest=false')
     if notes_file and notes_file.is_file():
         cmd.extend(['--notes-file', str(notes_file)])
     elif notes:
@@ -155,18 +160,21 @@ def publish_github_release(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description='Build, checksum, and publish PASS suite Windows releases.')
-    parser.add_argument('tool', choices=['pass-studio', 'prosearch-pass', 'prm-pass', 'parquet-converter'])
+    parser.add_argument('tool', choices=['pass-studio', 'prosearch-pass', 'prm-pass', 'proms-pass', 'parquet-converter'])
     parser.add_argument('version', help='Version tag, e.g. v0.3.0 or 1.6.6')
     parser.add_argument('--publish', action='store_true', help='Upload artifact + .sha256 to GitHub Releases via gh')
     parser.add_argument('--notes-file', type=Path, help='Optional Markdown release notes file')
     parser.add_argument('--python', type=Path, default=DEFAULT_PYINSTALLER_PYTHON, help='Python env with PyInstaller')
+    parser.add_argument('--proms-package', type=Path, help='Validated ProMS PASS folder produced by its portable build')
     args = parser.parse_args()
 
     tag = normalize_tag(args.version)
+    repo = REPO
+    release_dir = ROOT / '.work' / 'releases'
 
     if args.tool == 'pass-studio':
-        root = Path(r'D:\PASS-Studio')
-        repo = 'DianaQWQ/PASS-Studio'
+        root = ROOT
+        release_tag = tag
         title = f'PASS Studio {tag}'
         asset = build_pyinstaller_onefile(
             args.python, 'PASS Studio', tag, root,
@@ -174,8 +182,8 @@ def main() -> int:
             [(root / 'frontend', 'frontend')],
         )
     elif args.tool == 'prosearch-pass':
-        root = Path(r'D:\ProSearch-PASS')
-        repo = 'DianaQWQ/ProSearch-PASS'
+        root = PLUGINS / 'ProSearch-PASS'
+        release_tag = f'ProSearch-PASS/{tag}'
         title = f'ProSearch PASS {tag}'
         asset = build_pyinstaller_onefile(
             args.python, 'ProSearch PASS', tag, root,
@@ -183,16 +191,26 @@ def main() -> int:
             [(root / 'frontend', 'frontend'), (root / 'workflows', 'workflows')],
         )
     elif args.tool == 'prm-pass':
-        root = Path(r'D:\skyline\PrmWorkbench')
-        repo = 'DianaQWQ/PrmWorkbench'
+        root = PLUGINS / 'PrmWorkbench'
+        release_tag = f'PrmWorkbench/{tag}'
         title = f'PRM PASS {tag}'
-        out_zip = Path(r'D:\PASS-Studio\.work\releases') / f'PRM-PASS-{tag}-win64-portable.zip'
+        out_zip = release_dir / f'PRM-PASS-{tag}-win64-portable.zip'
         asset = build_portable_zip(root, out_zip, f'PRM-PASS-{tag}', extra_skip_dirs={'frontend_src', 'launcher'})
+    elif args.tool == 'proms-pass':
+        root = PLUGINS / 'ProMS-PASS'
+        release_tag = f'ProMS-PASS/{tag}'
+        title = f'ProMS PASS {tag}'
+        if args.proms_package is None:
+            parser.error('--proms-package must point to the validated portable build folder')
+        release_dir.mkdir(parents=True, exist_ok=True)
+        asset = release_dir / f'ProMS-PASS-{tag}-win64-portable.zip'
+        run_cmd([str(args.python), str(root / 'packaging' / 'make_portable_zip.py'),
+                 '--package', str(args.proms_package.resolve()), '--output', str(asset)], cwd=root)
     else:
-        root = Path(r'D:\skyline\ParquetConverter')
-        repo = 'DianaQWQ/ParquetConverter'
+        root = PLUGINS / 'ParquetConverter'
+        release_tag = f'ParquetConverter/{tag}'
         title = f'Parquet Converter {tag}'
-        out_zip = Path(r'D:\PASS-Studio\.work\releases') / f'ParquetConverter-{tag}-win64-portable.zip'
+        out_zip = release_dir / f'ParquetConverter-{tag}-win64-portable.zip'
         asset = build_portable_zip(root, out_zip, f'ParquetConverter-{tag}')
 
     sidecar = write_sha256_sidecar(asset)
@@ -200,10 +218,10 @@ def main() -> int:
     print(f'SHA-256: {sidecar.read_text(encoding="ascii").strip()}')
 
     if args.publish:
-        publish_github_release(repo, tag, title, [asset, sidecar], notes_file=args.notes_file)
+        publish_github_release(repo, release_tag, title, [asset, sidecar], notes_file=args.notes_file)
     else:
         print(f'\nDry-run build complete. To publish to GitHub:\n'
-              f'  gh release create {tag} "{asset}" "{sidecar}" --repo {repo} --title "{title}" --generate-notes')
+              f'  gh release create {release_tag} "{asset}" "{sidecar}" --repo {repo} --title "{title}" --generate-notes')
     return 0
 
 

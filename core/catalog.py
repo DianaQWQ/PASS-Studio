@@ -5,7 +5,15 @@ import json
 import os
 import re
 import shutil
+import sys
 from pathlib import Path
+
+SUITE_REPO = 'DianaQWQ/PASS-Studio'
+SOURCE_PLUGINS = Path(__file__).resolve().parent.parent / 'plugins'
+
+
+def _plugin_source(name: str) -> str:
+    return '' if getattr(sys, 'frozen', False) else str(SOURCE_PLUGINS / name)
 
 
 def _find_first_file(candidates: list[Path]) -> str:
@@ -86,13 +94,15 @@ BUILTIN_TOOLS: list[dict] = [
         'category': '上游搜库',
         'tagline': 'FragPipe 24.0 质谱搜库工作台 · 内置多肽组学流程',
         'icon': 'prosearch-pass',
-        'repo': 'DianaQWQ/ProSearch-PASS',
+        'repo': SUITE_REPO,
+        'releasePrefix': 'ProSearch-PASS/',
+        'legacyRepo': 'DianaQWQ/ProSearch-PASS',
         'private': False,
         'kind': 'pass',
         'assetPatterns': ['*ProSearch*PASS*.exe', '*ProSearch*PASS*.zip'],
         'entryGlobs': ['ProSearch*PASS*.exe', '*ProSearch*.exe'],
-        'defaultLocalDir': r'D:\ProSearch-PASS',
-        'defaultDevDir': r'D:\ProSearch-PASS',
+        'defaultLocalDir': _plugin_source('ProSearch-PASS'),
+        'defaultDevDir': _plugin_source('ProSearch-PASS'),
         'devEntry': 'desktop.py',
         'devPythonCandidates': [r'.work\ui-env\Scripts\pythonw.exe', r'.work\ui-env\Scripts\python.exe', r'.venv\Scripts\pythonw.exe'],
     },
@@ -103,14 +113,16 @@ BUILTIN_TOOLS: list[dict] = [
         'category': '靶向定量',
         'tagline': 'Bruker prm-PASEF 靶向定量与 Skyline 峰积分复核',
         'icon': 'prm-pass',
-        'repo': 'DianaQWQ/PrmWorkbench',
-        'private': True,
+        'repo': SUITE_REPO,
+        'releasePrefix': 'PrmWorkbench/',
+        'legacyRepo': 'DianaQWQ/PrmWorkbench',
+        'private': False,
         'kind': 'pass',
         'usesSharedPython': True,
         'assetPatterns': ['*PRM*PASS*.zip', '*PRM*PASS*.exe', '*PrmWorkbench*.zip', '*PrmWorkbench*.exe'],
         'entryGlobs': ['PRM-PASS*.exe', 'PRM PASS*.exe', '*PRM*.exe'],
-        'defaultLocalDir': r'D:\skyline\PrmWorkbench',
-        'defaultDevDir': r'D:\skyline\PrmWorkbench',
+        'defaultLocalDir': _plugin_source('PrmWorkbench'),
+        'defaultDevDir': _plugin_source('PrmWorkbench'),
         'devEntry': 'desktop.py',
         'devPythonCandidates': [r'.venv\Scripts\pythonw.exe', r'.venv\Scripts\python.exe'],
     },
@@ -121,13 +133,15 @@ BUILTIN_TOOLS: list[dict] = [
         'category': '下游分析',
         'tagline': '蛋白组与乙酰化组预处理、差异统计与科研绘图',
         'icon': 'svg:proms',
-        'repo': 'DianaQWQ/ProMS-PASS',
-        'private': True,
+        'repo': SUITE_REPO,
+        'releasePrefix': 'ProMS-PASS/',
+        'legacyRepo': 'DianaQWQ/ProMS-PASS',
+        'private': False,
         'kind': 'pass',
         'assetPatterns': ['*ProMS*PASS*portable*.zip', '*ProMS*PASS*.zip', '*ProMS*PASS*.exe'],
         'entryGlobs': ['ProMS PASS/ProMS PASS*.exe', 'ProMS PASS*.exe', 'ProMS-PASS*.exe'],
-        'defaultLocalDir': r'D:\ProMS PASS',
-        'defaultDevDir': r'D:\ProMS PASS\workspace',
+        'defaultLocalDir': _plugin_source('ProMS-PASS'),
+        'defaultDevDir': _plugin_source('ProMS-PASS'),
         'devModule': 'app.desktop',
         'devPythonCandidates': [r'.venv\Scripts\pythonw.exe', r'.venv\Scripts\python.exe'],
     },
@@ -138,14 +152,16 @@ BUILTIN_TOOLS: list[dict] = [
         'category': '格式转换',
         'tagline': '将 DIA-NN / FragPipe 的 Parquet 报告一键转为 Excel',
         'icon': 'svg:parquet',
-        'repo': 'DianaQWQ/ParquetConverter',
-        'private': True,
+        'repo': SUITE_REPO,
+        'releasePrefix': 'ParquetConverter/',
+        'legacyRepo': 'DianaQWQ/ParquetConverter',
+        'private': False,
         'kind': 'pass',
         'usesSharedPython': True,
         'assetPatterns': ['*Parquet*.zip', '*Parquet*.exe'],
         'entryGlobs': ['*Parquet*.exe', '启动转换器.cmd'],
-        'defaultLocalDir': r'D:\skyline\ParquetConverter',
-        'defaultDevDir': r'D:\skyline\ParquetConverter',
+        'defaultLocalDir': _plugin_source('ParquetConverter'),
+        'defaultDevDir': _plugin_source('ParquetConverter'),
         'devEntry': 'desktop.py',
         'devPythonCandidates': [r'.venv\Scripts\pythonw.exe'],
         'preferPython312Gui': True,
@@ -389,7 +405,7 @@ def detect_dev_installation(spec: dict, dev_dir_str: str) -> dict:
     }
 
 
-def match_release_asset(assets: list[dict], patterns: list[str]) -> tuple[dict | None, dict | None]:
+def match_release_asset(assets: list[dict], patterns: list[str], *, allow_fallback: bool = True) -> tuple[dict | None, dict | None]:
     chosen = None
     for pat in patterns:
         pat_low = pat.lower()
@@ -403,7 +419,7 @@ def match_release_asset(assets: list[dict], patterns: list[str]) -> tuple[dict |
                 break
         if chosen:
             break
-    if not chosen:
+    if not chosen and allow_fallback:
         for ext in ('.zip', '.exe'):
             for asset in assets:
                 if asset.get('name', '').lower().endswith(ext):

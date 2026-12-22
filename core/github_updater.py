@@ -152,10 +152,28 @@ def get_auth_status(home: Path) -> dict:
 
 def fetch_module_releases(home: Path, spec: dict, limit: int = 6) -> dict:
     token, _ = resolve_token(home)
-    url = f'https://api.github.com/repos/{spec["repo"]}/releases?per_page={limit}'
+    prefix = spec.get('releasePrefix', '')
+    raw = []
     try:
-        with _api_request(url, token=token, timeout=12) as resp:
-            raw = json.loads(resp.read().decode('utf-8'))
+        page = 1
+        while len(raw) < limit:
+            url = f'https://api.github.com/repos/{spec["repo"]}/releases?per_page=100&page={page}'
+            with _api_request(url, token=token, timeout=12) as resp:
+                batch = json.loads(resp.read().decode('utf-8'))
+            for release in batch:
+                tag = release.get('tag_name', '')
+                if prefix and not tag.startswith(prefix):
+                    continue
+                if not prefix and '/' in tag:
+                    continue
+                if release.get('draft'):
+                    continue
+                asset, _ = match_release_asset(release.get('assets', []), spec['assetPatterns'], allow_fallback=False)
+                if asset:
+                    raw.append(release)
+            if len(batch) < 100:
+                break
+            page += 1
     except urllib.error.HTTPError as exc:
         if exc.code == 404 and spec.get('private'):
             return {'ok': False, 'error': '私有仓库需要 GitHub 认证（请确认 gh 登录或配置 Token）', 'releases': []}
@@ -163,13 +181,25 @@ def fetch_module_releases(home: Path, spec: dict, limit: int = 6) -> dict:
     except Exception as exc:
         return {'ok': False, 'error': f'无法连接 GitHub：{exc}', 'releases': []}
 
+    # Existing installations can still retrieve their original releases while
+    # new releases are published exclusively in the unified repository.
+    if len(raw) < limit and spec.get('legacyRepo'):
+        try:
+            url = f'https://api.github.com/repos/{spec["legacyRepo"]}/releases?per_page=100'
+            with _api_request(url, token=token, timeout=12) as resp:
+                legacy = json.loads(resp.read().decode('utf-8'))
+            tags = {r.get('tag_name', '').removeprefix(prefix) for r in raw}
+            raw.extend(r for r in legacy if not r.get('draft') and r.get('tag_name') not in tags)
+        except (OSError, ValueError):
+            pass
+
     releases = []
     for rel in raw:
-        if rel.get('draft'):
+        asset, sha_asset = match_release_asset(rel.get('assets', []), spec['assetPatterns'], allow_fallback=False)
+        if not asset:
             continue
-        asset, sha_asset = match_release_asset(rel.get('assets', []), spec['assetPatterns'])
         releases.append({
-            'tag': rel.get('tag_name', ''),
+            'tag': rel.get('tag_name', '').removeprefix(prefix),
             'name': rel.get('name') or rel.get('tag_name', ''),
             'publishedAt': rel.get('published_at', ''),
             'htmlUrl': rel.get('html_url', ''),
@@ -186,7 +216,7 @@ def fetch_module_releases(home: Path, spec: dict, limit: int = 6) -> dict:
                 'apiUrl': sha_asset['url'],
             } if sha_asset else None,
         })
-    return {'ok': True, 'error': '', 'releases': releases}
+    return {'ok': True, 'error': '', 'releases': releases[:limit]}
 
 
 def _parse_expected_sha256(text: str, filename: str) -> str:

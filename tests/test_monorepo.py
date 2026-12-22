@@ -1,0 +1,39 @@
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from core.catalog import SPEC_BY_ID, detect_dev_installation, match_release_asset
+from core.github_updater import SELF_SPEC, fetch_module_releases
+
+
+def release(tag, asset_name):
+    return {'tag_name': tag, 'assets': [{'name': asset_name, 'url': 'https://example.com/asset'}]}
+
+
+class MonorepoTests(unittest.TestCase):
+    def test_source_directories(self):
+        for tool_id in ('prosearch-pass', 'prm-pass', 'proms-pass', 'parquet-converter'):
+            with self.subTest(tool=tool_id):
+                spec = SPEC_BY_ID[tool_id]
+                self.assertTrue(detect_dev_installation(spec, spec['defaultDevDir'])['found'])
+
+    def test_releases_are_isolated_by_tool(self):
+        releases = [release('v0.5.0', 'PASS.Studio.v0.5.0.exe'),
+                    release('PrmWorkbench/v1.6.7', 'PRM-PASS-v1.6.7.zip'),
+                    release('ParquetConverter/v1.0.1', 'ParquetConverter-v1.0.1.zip')]
+        with patch('core.github_updater.resolve_token', return_value=('', 'none')), \
+             patch('core.github_updater._api_request') as request, \
+             patch('core.github_updater.json.loads', side_effect=[releases, releases]):
+            request.return_value.__enter__.return_value.read.return_value = b'[]'
+            studio = fetch_module_releases(Path('.'), SELF_SPEC, limit=1)
+            prm = fetch_module_releases(Path('.'), SPEC_BY_ID['prm-pass'], limit=1)
+        self.assertEqual([r['tag'] for r in studio['releases']], ['v0.5.0'])
+        self.assertEqual([r['tag'] for r in prm['releases']], ['v1.6.7'])
+
+    def test_unrelated_asset_is_not_used(self):
+        asset, _ = match_release_asset([{'name': 'PASS.Studio.exe'}], ['*PRM*PASS*.zip'], allow_fallback=False)
+        self.assertIsNone(asset)
+
+
+if __name__ == '__main__':
+    unittest.main()
