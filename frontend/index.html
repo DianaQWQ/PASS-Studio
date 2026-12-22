@@ -26,6 +26,15 @@
 
           <div class="sidebar-scroll">
             <nav class="sidebar-navigation" aria-label="工具分类">
+              <button class="sidebar-link" id="nav-ai">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 3.5Q2 2 4 2H12Q14 2 14 4V10Q14 12 12 12H7L3 14V12Q2 12 2 10Z"/><path d="M5 6H11M5 9H9"/></svg>
+                <span>AI 助手</span>
+              </button>
+              <div id="ai-history" hidden>
+                <button class="sidebar-link" id="ai-new">＋　新建对话</button>
+                <div class="sidebar-section-label">最近对话</div>
+                <div id="ai-list"></div>
+              </div>
               <div class="sidebar-section-label">工具箱</div>
               <button type="button" class="sidebar-link selected" data-filter="all">
                 <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="2" y="2" width="5" height="5" rx="1.2"/><rect x="9" y="2" width="5" height="5" rx="1.2"/><rect x="2" y="9" width="5" height="5" rx="1.2"/><rect x="9" y="9" width="5" height="5" rx="1.2"/></svg>
@@ -119,6 +128,72 @@
         </div>
 
         <div class="view-stage">
+          <section id="view-ai" hidden>
+            <div id="ai-toolbar">
+              <button id="ai-connect" title="连接设置">Strata · 连接设置</button>
+              <button id="ai-power" disabled>检测中…</button>
+              <button id="ai-root" title="添加历史或当前项目的任务目录">＋ 任务目录</button>
+              <button id="ai-plan">创建分析任务</button>
+              <button id="ai-replay-history">历史分析任务</button>
+              <button id="ai-fresh">＋ 新对话</button>
+            </div>
+            <div id="ai-release" hidden>
+              <span>释放后，使用本机 18501 端口的其他对话也会断开。</span>
+              <button id="ai-confirm">确认释放</button><button id="ai-cancel">取消</button>
+            </div>
+            <div id="ai-settings" hidden>
+              <label>127.0.0.1 <input id="ai-port" type="number" min="1024" max="65535" value="18501" aria-label="Strata 端口"></label>
+              <input id="ai-key" type="password" placeholder="API 密钥（可选，仅本次）" autocomplete="off">
+              <button id="ai-test">检测模型</button>
+            </div>
+            <div id="ai-scroll">
+              <div id="ai-run-panel" hidden>
+                <div class="ai-run-head"><strong>创建分析任务</strong><button id="ai-run-close">关闭</button></div>
+                <div id="ai-history-select" hidden>
+                  <select id="ai-run-list" aria-label="历史分析任务"></select>
+                  <button id="ai-load-history">载入复现方案</button>
+                </div>
+                <label>业务模块 <select id="ai-module"><option value="protein">ProMS · 蛋白组预处理与火山图</option></select></label>
+                <div id="ai-extra-fields" hidden></div>
+                <div id="ai-protein-fields">
+                <div class="ai-run-field"><button data-input="input">选择标准蛋白组 XLSX</button><span id="ai-path-input">未选择</span></div>
+                <div class="ai-run-field"><button data-input="design">选择样本设计 CSV</button><span id="ai-path-design">未选择</span></div>
+                <div class="ai-run-field"><button data-input="preset">选择 ProMS 预设 JSON</button><span id="ai-path-preset">未选择</span></div>
+                <label>处理组 <input id="ai-case" placeholder="留空使用预设"></label>
+                <label>对照组 <input id="ai-control" placeholder="留空使用预设"></label>
+                <label><input type="checkbox" id="ai-volcano"> 同时生成火山图</label>
+                </div>
+                <div><button id="ai-prepare">校验并生成方案</button></div>
+                <pre id="ai-plan-summary" hidden></pre>
+                <div><button id="ai-execute" hidden>确认并执行</button><button id="ai-open-run" hidden>打开结果目录</button><button id="ai-replay" hidden>原样复现</button></div>
+                <div id="ai-run-state" role="status"></div>
+              </div>
+              <div id="ai-welcome">
+                <h1>想了解哪个任务？</h1>
+                <div id="ai-examples">
+                  <button data-ref="config">检查共享引擎配置</button>
+                  <button data-ref="search">解释搜库参数</button>
+                  <button data-ref="proms">如何查看差异分析结果？</button>
+                </div>
+              </div>
+              <div id="ai-feed" aria-live="polite"></div>
+            </div>
+            <div id="ai-bottom">
+              <div id="ai-notice" role="status"></div>
+              <div id="ai-box">
+                <div id="ai-tags"></div>
+                <textarea id="ai-input" rows="3" maxlength="2500" placeholder="询问 PASS，输入 @ 引用资料…" aria-label="提问"></textarea>
+                <div id="ai-controls">
+                  <button id="ai-add">@ 引用资料</button>
+                  <button id="ai-file">＋ 文件</button>
+                  <select id="ai-model" aria-label="模型"></select>
+                  <button id="ai-send" title="发送">↑</button>
+                </div>
+                <div id="ai-menu" hidden></div>
+              </div>
+              <div id="ai-hint">Enter 发送　 Shift + Enter 换行　 ·　 对话保存在本机</div>
+            </div>
+          </section>
           <!-- VIEW 1: ICON-GRID TOOLBOX -->
           <section class="scroll-view hero-bg" id="view-toolbox">
             <div class="toolbox-header">
@@ -181,7 +256,7 @@
       <div class="status-spacer">
         <span class="status-feedback" id="sb-feedback">就绪 · 点击图标启动独立窗口</span>
         <span class="status-divider"></span>
-        <span id="sb-version">v0.5.0</span>
+        <span id="sb-version">v0.6.0</span>
       </div>
     </footer>
   </div>
@@ -480,7 +555,7 @@
             <p>蛋白质组学桌面工具箱 —— 集中收纳自研与常用组学桌面软件，点击图标即开独立窗口，统一管理版本更新与共享引擎。</p>
           </div>
           <div class="settings-card">
-            <div class="settings-row"><div class="settings-row-copy"><strong>当前版本</strong><small id="about-version">PASS Studio v0.5.0</small></div></div>
+            <div class="settings-row"><div class="settings-row-copy"><strong>当前版本</strong><small id="about-version">PASS Studio v0.6.0</small></div></div>
             <div class="settings-row"><div class="settings-row-copy"><strong id="about-mode-title">套件根目录</strong><small id="about-home" class="mono-val"></small></div><button type="button" id="about-open-home">打开目录</button></div>
             <div class="settings-row"><div class="settings-row-copy"><strong>插件存放目录</strong><small id="about-plugins" class="mono-val"></small></div><button type="button" id="about-open-plugins">打开插件目录</button></div>
             <div class="settings-row"><div class="settings-row-copy"><strong>数据安全原则</strong><small>PASS Studio 仅负责统一启动、版本管理与环境变量注入，不会移动或修改各工具原有数据目录与分析结果。</small></div></div>

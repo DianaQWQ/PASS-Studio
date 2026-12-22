@@ -6,12 +6,15 @@ import ctypes
 import json
 import os
 import re
+import subprocess
 import sys
 import threading
 import time
 from datetime import datetime
 from pathlib import Path
 
+from core.assistant import Assistant, connect
+from core.business import Business
 from core.catalog import (
     BUILTIN_TOOLS,
     SPEC_BY_ID,
@@ -37,7 +40,7 @@ from core.runtime import inspect_shared_python, install_shared_python
 
 
 APP_NAME = 'PASS Studio'
-VERSION = '0.5.0'
+VERSION = '0.6.0'
 ROOT = Path(__file__).resolve().parent
 FRONTEND = ROOT / 'frontend'
 ICONS_DIR = FRONTEND / 'icons'
@@ -137,7 +140,10 @@ def _apply_dwm_chrome(window, payload: dict) -> None:
             return
         dwmapi = ctypes.windll.dwmapi
         dark = 1 if payload.get('variant') == 'dark' else 0
-        dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 20, ctypes.byref(ctypes.c_int(dark)), 4)
+        window_handle = ctypes.c_void_p(hwnd)
+        native_theme = ctypes.c_int(dark)
+        if dwmapi.DwmSetWindowAttribute(window_handle, 20, ctypes.byref(native_theme), 4) != 0:
+            dwmapi.DwmSetWindowAttribute(window_handle, 19, ctypes.byref(native_theme), 4)
         dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 33, ctypes.byref(ctypes.c_int(2)), 4)
         caption = _hex_to_colorref(payload.get('background'))
         if caption is not None:
@@ -148,24 +154,35 @@ def _apply_dwm_chrome(window, payload: dict) -> None:
         border = _hex_to_colorref(payload.get('border'))
         if border is not None:
             dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), 34, ctypes.byref(ctypes.c_uint32(border)), 4)
+        # Windows 10 does not support explicit caption colors and can retain the old frame until repainted.
+        ctypes.windll.user32.SetWindowPos(window_handle, None, 0, 0, 0, 0, 0x0037)
     except Exception:
         pass
 
 
-def _initial_background(config_dir: Path) -> str:
+def _initial_chrome(config_dir: Path) -> dict:
+    mode = 'light'
+    theme = {}
     try:
         data = json.loads((config_dir / 'appearance.json').read_text(encoding='utf-8-sig'))
         if isinstance(data, dict):
             mode = data.get('mode', 'light')
-            if mode == 'dark':
-                s = (data.get('darkTheme') or {}).get('surface')
-                return s if isinstance(s, str) and s.startswith('#') else '#181818'
-            if mode == 'light':
-                s = (data.get('lightTheme') or {}).get('surface')
-                return s if isinstance(s, str) and s.startswith('#') else '#ffffff'
+            if mode == 'system' and sys.platform == 'win32':
+                import winreg
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\Microsoft\Windows\CurrentVersion\Themes\Personalize') as key:
+                    mode = 'light' if winreg.QueryValueEx(key, 'AppsUseLightTheme')[0] else 'dark'
+            saved_theme = data.get('darkTheme' if mode == 'dark' else 'lightTheme')
+            if isinstance(saved_theme, dict):
+                theme = saved_theme
     except (OSError, ValueError, TypeError):
         pass
-    return '#ffffff'
+    dark = mode == 'dark'
+    surface = theme.get('surface')
+    return {
+        'variant': 'dark' if dark else 'light',
+        'background': surface if _hex_to_colorref(surface) is not None else ('#181818' if dark else '#ffffff'),
+        'foreground': theme.get('ink'),
+    }
 
 
 def _clean_spec(spec: dict) -> dict:
@@ -185,20 +202,204 @@ class StudioApi:
     ):
         self._suite_root = suite_root
         self._config_dir = config_dir
+        self._assistant = Assistant(config_dir)
+        self._model_lock = threading.Lock()
         self._plugins_dir = plugins_dir
         self._is_portable = is_portable
         self._preview_mode = preview_mode
         self._ignore_dev_defaults = ignore_dev_defaults
         self._window = None
-        self._last_chrome: dict = {}
-        self._theme_variant = 'light'
+        self._last_chrome = _initial_chrome(config_dir)
+        self._theme_variant = self._last_chrome['variant']
         self._studio_cfg = self._load_studio_config()
         self._launcher = ToolboxLauncher(self._suite_root, self._config_dir, self._plugins_dir)
+        self._business = Business(config_dir, suite_root, self.studio_state)
+        self._assistant.business = self._business
         self._release_cache: dict[str, dict] = {}
         self._install_tasks: dict[str, dict] = {}
         self._self_release_cache: dict | None = None
         self._self_install_task: dict | None = None
         self._runtime_task: dict | None = None
+
+    def _strata(self, *args):
+        control = self._find_companion('Strata/control')
+        result = subprocess.run(
+            [str(control / 'python' / 'python.exe'), str(control / 'strata.py'), 'launch', *args],
+            cwd=control, env={**os.environ, 'PYTHONUTF8': '1'},
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            encoding='utf-8', errors='replace', timeout=480,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        if result.returncode:
+            raise ValueError(result.stdout.strip()[-500:] or 'Strata 操作失败。')
+        return result.stdout
+
+    def _find_companion(self, relative):
+        for root in (self._suite_root, *self._suite_root.parents, ROOT, *ROOT.parents):
+            candidate = root / relative
+            if candidate.is_dir():
+                return candidate
+        raise ValueError(f'未找到本地配套目录：{relative}')
+
+    def ai_power(self, action):
+        if action not in ('load', 'release'):
+            return {'error': '不支持的模型操作。'}
+        if not self._model_lock.acquire(blocking=False):
+            return {'error': '模型操作进行中。'}
+        try:
+            if not self._assistant.job['done']:
+                return {'error': '请先停止当前生成。'}
+            status = self._strata('--status')
+            active = 'ultra-16k: ready at http://127.0.0.1:18501' in status.splitlines()
+            if action == 'release':
+                if not active:
+                    return {'error': '未找到受管的 Ultra 16K 实例，已跳过释放。'}
+                self._strata('--preset', 'ultra-16k', '--stop')
+            elif not active:
+                models = self._find_companion('Model')
+                if not (models / 'models' / 'qwen4-35b-a3b' / 'Qwen4-35B-A3B-Ultra.strata').is_file():
+                    return {'error': '未找到本机 Qwen4 Ultra 模型文件。'}
+                self._strata('--model', 'Ultra', '--family', 'qwen4-35b-a3b',
+                             '--data-dir', str(models), '--context', '16k', '--vision', 'off',
+                             '--thinking', 'off', '--tune', 'skip', '--port', '18501',
+                             '--access', 'local', '--no-tui', '--parallel', '1', '--mtp', 'off')
+            return {'ok': True}
+        except subprocess.TimeoutExpired:
+            return {'error': '等待 Strata 超时，请重新检测连接。'}
+        except (OSError, ValueError, IndexError) as exc:
+            return {'error': str(exc)}
+        finally:
+            self._model_lock.release()
+
+    def ai_models(self, port, key):
+        try:
+            with connect(port, key, '/v1/models') as res:
+                return {'models': [item['id'] for item in json.load(res)['data']]}
+        except (ValueError, KeyError, OSError, TypeError) as exc:
+            return {'error': str(exc)}
+
+    def ai_attach(self):
+        import webview
+        chosen = self._window.create_file_dialog(
+            webview.FileDialog.OPEN, allow_multiple=False,
+            file_types=('任务、日志与文本 (*.json;*.log;*.md;*.txt;*.csv;*.tsv)',))
+        if not chosen:
+            return {}
+        try:
+            return self._assistant.attach(Path(chosen if isinstance(chosen, str) else chosen[0]))
+        except (OSError, ValueError, AttributeError) as exc:
+            return {'error': str(exc)}
+
+    def ai_add_root(self):
+        import webview
+        chosen = self._window.create_file_dialog(webview.FileDialog.FOLDER)
+        if not chosen:
+            return {}
+        try:
+            path = Path(chosen if isinstance(chosen, str) else chosen[0])
+            self._business.add_root(path)
+            return {'path': str(path)}
+        except (OSError, ValueError, KeyError) as exc:
+            return {'error': str(exc)}
+
+    def ai_pick_input(self, kind):
+        import webview
+        formats = {'input': '蛋白组表格 (*.xlsx)', 'design': '样本设计 (*.csv)', 'preset': '分析预设 (*.json)'}
+        if kind not in formats:
+            return {'error': '未知文件类型'}
+        initial = Path(os.environ.get('LOCALAPPDATA', str(self._config_dir))) / 'ProMS PASS Portable' / 'presets'
+        options = {'allow_multiple': False, 'file_types': (formats[kind],)}
+        if kind == 'preset' and initial.is_dir():
+            options['directory'] = str(initial)
+        chosen = self._window.create_file_dialog(webview.FileDialog.OPEN, **options)
+        return {'path': (chosen if isinstance(chosen, str) else chosen[0])} if chosen else {}
+
+    def ai_module_schemas(self):
+        from core.workflows import schemas
+        return schemas()
+
+    def ai_pick_module_file(self, mode, key):
+        import webview
+        from core.workflows import MODES
+        field = next((f for f in MODES.get(mode, ('', [], []))[1] if f['key'] == key), None)
+        if not field:
+            return {'error': '未知模块输入'}
+        if field['ext'] == 'folder':
+            chosen = self._window.create_file_dialog(webview.FileDialog.FOLDER)
+        else:
+            pattern = ';'.join('*' + ext for ext in field['ext'].split('|'))
+            chosen = self._window.create_file_dialog(webview.FileDialog.OPEN, allow_multiple=False,
+                                                    file_types=(f"{field['label']} ({pattern})",))
+        return {'path': (chosen if isinstance(chosen, str) else chosen[0])} if chosen else {}
+
+    def ai_prepare_module(self, mode, files, options):
+        try:
+            return self._business.prepare_module(mode, files, options)
+        except (OSError, KeyError, TypeError, ValueError) as exc:
+            return {'error': str(exc)}
+
+    def ai_prepare_run(self, files, case, control, volcano):
+        try:
+            return self._business.prepare(files, case, control, volcano)
+        except (OSError, KeyError, TypeError, ValueError) as exc:
+            return {'error': str(exc)}
+
+    def ai_execute_run(self, identity):
+        try:
+            return self._business.execute(identity)
+        except (OSError, KeyError, ValueError) as exc:
+            return {'error': str(exc)}
+
+    def ai_replay_run(self, identity):
+        try:
+            return self._business.replay(identity)
+        except (OSError, KeyError, ValueError) as exc:
+            return {'error': str(exc)}
+
+    def ai_run_history(self):
+        results = []
+        for path in self._business.run_root.glob('*/ai-run.json'):
+            try:
+                item = json.loads(path.read_text(encoding='utf8'))
+                results.append({k:item[k] for k in ('id','title','status','created_at') if k in item})
+            except (OSError, ValueError):
+                continue
+        return sorted(results, key=lambda item:item.get('created_at',''), reverse=True)
+
+    def ai_run_status(self, identity):
+        try:
+            return self._business.run_status(identity)
+        except (OSError, ValueError) as exc:
+            return {'error': str(exc)}
+
+    def ai_open_run(self, identity):
+        try:
+            self._business.run_status(identity)
+            os.startfile(str(self._business.run_root / identity))
+            return {'ok': True}
+        except (OSError, ValueError) as exc:
+            return {'error': str(exc)}
+
+    def ai_start(self, port, key, model, messages, selected):
+        if not self._model_lock.acquire(blocking=False):
+            return {'error': '请等待模型操作完成。'}
+        try:
+            return self._assistant.start(port, key, model, messages, selected)
+        finally:
+            self._model_lock.release()
+
+    def ai_poll(self):
+        return self._assistant.job.copy()
+
+    def ai_stop(self):
+        self._assistant.cancel.set()
+
+    def ai_history(self):
+        path = self._config_dir / 'ai-history.json'
+        return json.loads(path.read_text(encoding='utf8')) if path.exists() else {}
+
+    def ai_save(self, data):
+        write_json(self._config_dir / 'ai-history.json', data)
 
     def _load_studio_config(self) -> dict:
         detected = auto_detect_engines()
@@ -868,9 +1069,20 @@ class StudioApi:
             _apply_dwm_chrome(self._window, payload)
         return {}
 
-    def _on_shown(self):
+    def _on_shown(self, *_):
         if self._last_chrome:
             _apply_dwm_chrome(self._window, self._last_chrome)
+
+    def _before_show(self):
+        if sys.platform == 'win32':
+            native = self._window.native
+            # Studio follows its own appearance setting. The WinForms backend otherwise
+            # reapplies the Windows shell theme, which can differ from the app theme.
+            from Microsoft.Win32 import SystemEvents
+            SystemEvents.UserPreferenceChanged -= native.on_system_theme_changed
+            native.Activated += self._on_shown
+            native.Deactivate += self._on_shown
+        self._on_shown()
 
     def browse_studio_path(self, kind: str, initial: str = '', file_types=None) -> dict:
         import webview
@@ -936,6 +1148,8 @@ def frontend_html() -> str:
     style = (FRONTEND / 'style.css').read_text(encoding='utf-8')
     theme_js = (FRONTEND / 'theme.js').read_text(encoding='utf-8')
     studio_js = (FRONTEND / 'studio.js').read_text(encoding='utf-8')
+    style += (FRONTEND / 'assistant.css').read_text(encoding='utf-8')
+    studio_js = (FRONTEND / 'assistant.js').read_text(encoding='utf-8') + '\n' + studio_js
     logo = _logo_data_uri()
     icons_script = f'<script>window.__TOOL_ICONS__ = {_icons_map_json()};</script>'
     html = (
@@ -979,8 +1193,10 @@ def main() -> int:
         height=780,
         min_size=(820, 560),
         text_select=True,
-        background_color=_initial_background(config_dir),
+        background_color=api._last_chrome['background'],
+        shadow=sys.platform != 'win32',
     )
+    api._window.events.before_show += api._before_show
     api._window.events.shown += api._on_shown
     webview.start(
         gui='edgechromium',

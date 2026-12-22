@@ -20,10 +20,10 @@ from inputs import (canonical, inspect_sample, read_prm_schedule, read_targets, 
                     select_products, targets_from_schedule)
 import label_free
 import oxt
-from integration_algorithms import (ALGORITHMS, ALGORITHM_LEVELS, DEFAULT_ALGORITHM, algorithm_ids,
+from integration_algorithms import (ALGORITHMS, ALGORITHM_LEVELS, DEFAULT_ALGORITHM, LABEL_FREE_MS2_ALGORITHM6, algorithm_ids,
                                     label_free_preview_settings, oxt_preview_settings,
                                     plot_algorithms, prepare_template, write_boundaries)
-from peak_grid import PEAK_GRIDS, render_peak_grid_for_run
+from peak_grid import PEAK_GRIDS, peak_grid_is_current, render_peak_grid_for_run, prepare_run_peak_grids, safe_target_tag
 from quantitation_settings import apply_skyline_settings, below_min_points, exceeds_max_ppm
 from ratio_plot import AREA_PLOT, RATIO_PLOT, render_area_plot, render_ratio_plot
 from recycle_bin import recycle
@@ -432,7 +432,12 @@ class Workbench:
             quantitation=quantitation, executable=executable, root=root,
         )
 
-    def _prepare_run_folder(self, state, rt_file):
+    def _prepare_run_folder(self, state, rt_file, project_name=""):
+        if not isinstance(project_name, str):
+            raise ValueError("项目名称必须为文本")
+        project_name = project_name.strip()
+        if len(project_name) > 100 or any(ord(char) < 32 for char in project_name):
+            raise ValueError("项目名称最多 100 个字符，且不能包含换行等控制字符")
         samples = state["samples"]
         groups = state["groups"]
         selected = state["selected"]
@@ -451,7 +456,7 @@ class Workbench:
         location_file = self.run_locations / f"{run_id}.json" if root != self.runs else None
         workflow = "oxt" if fixed_oxt else "label_free" if is_label_free else "ms2"
         job = dict(
-            id=run_id, status="running", stage="检查 Skyline 版本", total=len(samples),
+            id=run_id, project_name=project_name, status="running", stage="检查 Skyline 版本", total=len(samples),
             completed=0, projects=[], commands=[], samples=samples, error="",
             progress_steps=0, progress_active=0.0,
             workflow=workflow, output_folder=str(folder),
@@ -499,7 +504,7 @@ class Workbench:
             write_json(folder / "run.json", job)
             if location_file is not None:
                 self.run_locations.mkdir(exist_ok=True)
-                write_json(location_file, {"folder": str(folder)})
+                write_json(location_file, {"folder": str(folder), "project_name": project_name})
         except Exception as error:
             shutil.rmtree(folder, ignore_errors=True)
             if location_file is not None:
@@ -529,7 +534,8 @@ class Workbench:
 
     def start(self, paths, target_file, choices, output_dir="", algorithm_id=None, rt_file="",
               ion_ranks=None, ms1_extraction=None, ms2_ppm=None, template_id=None, sample_inputs=None,
-              ms2_extraction=None, ion_mobility=None, qc=None, integrate_all=None, rt_filter=None):
+              ms2_extraction=None, ion_mobility=None, qc=None, integrate_all=None, rt_filter=None,
+              project_name=""):
         self._ensure_idle()
         state = self._validate_start_plan(
             paths, target_file, choices, output_dir, algorithm_id, rt_file,
@@ -537,7 +543,7 @@ class Workbench:
             ms2_extraction=ms2_extraction, ion_mobility=ion_mobility, qc=qc,
             integrate_all=integrate_all, rt_filter=rt_filter,
         )
-        folder, location_file, job, groups, selected, targets = self._prepare_run_folder(state, rt_file)
+        folder, location_file, job, groups, selected, targets = self._prepare_run_folder(state, rt_file, project_name)
         return self._launch_job(
             folder, location_file, job, state["executable"], groups, selected, targets, state["algorithms"],
         )
@@ -682,16 +688,16 @@ class Workbench:
                     image["area_plot"] = AREA_PLOT
                 except (OSError, RuntimeError, ValueError) as error:
                     image["ratio_plot_error"] = str(error)
-                grids = {}
-                for lvl, grid_name in PEAK_GRIDS.items():
-                    if (folder / lvl / "chromatograms.tsv").is_file():
-                        try:
-                            render_peak_grid_for_run(self.job, folder, lvl, folder / grid_name, quant_rows=all_quant)
-                            grids[lvl] = grid_name
-                        except (OSError, RuntimeError, ValueError) as error:
-                            image.setdefault("peak_grid_error", str(error))
-                if grids:
-                    image["peak_grids"] = grids
+                def report_plot_progress(done, total, level, target_id):
+                    if self.cancelled.is_set():
+                        raise InterruptedError()
+                    detail = f" · {level.upper()} {target_id or '总览'}" if level else ""
+                    self._update(folder, stage=f"预生成积分峰形图缓存 {done}/{total}{detail}")
+
+                image.update(prepare_run_peak_grids(self.job, folder, folder, all_quant,
+                                                    progress=report_plot_progress))
+                if image["peak_grid_cache"]["errors"]:
+                    image["peak_grid_error"] = "；".join(image["peak_grid_cache"]["errors"])
                 self._advance(folder)
             if self.cancelled.is_set():
                 raise InterruptedError()
@@ -933,7 +939,7 @@ class Workbench:
             raw = Path(sample["path"])
             sources.setdefault(raw.parent, []).append(raw.name)
 
-        def run_level(level):
+        def run_level(level, reference_future=None):
             started = time.monotonic()
             try:
                 if self.cancelled.is_set():
@@ -941,7 +947,7 @@ class Workbench:
                 self._update(folder, level=level, status="running", stage="准备 Skyline 工程")
                 result = self._group_label_free_level(
                     folder, executable, level, template, targets, algorithms[level],
-                    quantitation, sources, replicates,
+                    quantitation, sources, replicates, reference_future=reference_future,
                 )
                 if self.cancelled.is_set():
                     raise InterruptedError()
@@ -957,7 +963,11 @@ class Workbench:
 
         self._update(folder, stage="MS1 (M) 和 MS2 (Top-N) 并行分析")
         with ThreadPoolExecutor(max_workers=len(ALGORITHM_LEVELS)) as workers:
-            futures = {level: workers.submit(run_level, level) for level in ALGORITHM_LEVELS}
+            follows_ms1 = algorithms["ms2"] is ALGORITHMS[LABEL_FREE_MS2_ALGORITHM6]
+            ms1_future = workers.submit(run_level, "ms1")
+            futures = {"ms1": ms1_future, "ms2": workers.submit(
+                run_level, "ms2", ms1_future if follows_ms1 else None,
+            )}
             done, _ = wait(futures.values(), return_when=FIRST_EXCEPTION)
             errors = [future.exception() for future in done]
             failure = next((error for error in errors if error and not isinstance(error, InterruptedError)), None)
@@ -985,7 +995,7 @@ class Workbench:
         )
 
     def _group_label_free_level(self, folder, executable, level, template, targets, algorithm,
-                                quantitation, sources, replicates):
+                                quantitation, sources, replicates, *, reference_future=None):
         dest = folder / level
         dest.mkdir()
         settings = dest / "template.sky"
@@ -1054,10 +1064,19 @@ class Workbench:
         option = "--chromatogram-precursors" if level == "ms1" else "--chromatogram-products"
         self._call(folder, executable, f"--in={document}", f"--chromatogram-file={xic}", option,
                    cwd=dest, level=level)
-        smooth = algorithm is ALGORITHMS[f"custom2_smooth_{level}"]
+        ms1_reference = None
+        if reference_future is not None:
+            self._update(folder, level=level, stage="等待 MS1 积分边界")
+            ms1_reference = reference_future.result()
+            if self.cancelled.is_set():
+                raise InterruptedError()
+            self._update(folder, level=level, stage="同步 MS1 积分边界")
+        smooth = algorithm.label_free_only or algorithm is ALGORITHMS[f"custom2_smooth_{level}"]
         preset, picks, bound_sequences = label_free.plan_level_boundaries(
             level, xic, targets, replicates, smooth=smooth,
+            algorithm_id=self.job["integration_algorithms"][level]["id"],
             rt_search_half_width_s=rt_search_hw, rt_filter=rt_filter,
+            ms1_reference=ms1_reference,
         )
         write_json(dest / "integration-preset.json", preset)
         bounds = dest / "integration-boundaries.tsv"
@@ -1075,6 +1094,8 @@ class Workbench:
         measurements, rows = label_free.read_skyline_report(
             report, targets, replicates, route, selected_ranks=selected_ranks,
         )
+        if reference_future is not None:
+            label_free.record_ms2_reference_offsets(picks, measurements)
         write_json(dest / "integration-review.json", picks)
         ensure_tiled_view(document)
         self._advance(folder, level=level)
@@ -1152,7 +1173,11 @@ class Workbench:
                 item = read_json(folder / "run.json")
             except (OSError, ValueError):
                 if run_id in custom_ids:
-                    entries.append(dict(id=run_id, status="unavailable", projects=[], completed=0, total=0,
+                    try:
+                        project_name = read_json(self.run_locations / f"{run_id}.json").get("project_name", "")
+                    except (OSError, ValueError):
+                        project_name = ""
+                    entries.append(dict(id=run_id, project_name=project_name, status="unavailable", projects=[], completed=0, total=0,
                                         stage="结果目录不可用", output_folder=str(folder),
                                         error=f"无法读取任务记录，请检查结果目录 {folder}"))
                 continue
@@ -1223,10 +1248,7 @@ class Workbench:
 
     @staticmethod
     def _safe_target_tag(target_id):
-        cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", str(target_id).strip()).strip("._")
-        if not cleaned:
-            raise ValueError("靶标编号无效")
-        return cleaned
+        return safe_target_tag(target_id)
 
     def ensure_ratio_plot(self, run_id, target_id=None):
         folder = self.run_folder(run_id)
@@ -1265,10 +1287,10 @@ class Workbench:
                 cache_dir = folder / "plot-cache"
                 cache_dir.mkdir(exist_ok=True)
                 plot = cache_dir / f"peak-{level}-{tag}.png"
-                if not plot.is_file():
+                if not peak_grid_is_current(plot, workflow):
                     render_peak_grid_for_run(run, folder, level, plot, target_id=target_id)
                 return plot
             plot = folder / PEAK_GRIDS[level]
-            if not plot.is_file():
+            if not peak_grid_is_current(plot, workflow):
                 render_peak_grid_for_run(run, folder, level, plot)
         return plot

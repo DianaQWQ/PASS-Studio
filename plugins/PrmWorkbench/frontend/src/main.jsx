@@ -1,7 +1,6 @@
-import React, {useEffect, useRef, useState} from 'react';
+import React, {useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {version} from '../package.json';
-import RatioReview from './RatioReview';
 import './style.css';
 
 const labels = {
@@ -361,7 +360,7 @@ function Table({rows, columns, empty = '暂无数据', columnLabels = {}, routeL
           ? {light: '轻标', heavy: '重标'}[value] || value : value;
         const tone = key === 'status' ? (value === '齐全' ? 'valid' : 'error') : '';
         const classes = [numericColumns.has(key) ? 'numeric' : '', key === 'sequence' ? 'sequence' : '',
-          key === 'qc' && value?.includes('待复核') ? 'warning' : '', tone].filter(Boolean).join(' ');
+          key === 'qc' && value?.includes('待复核') ? 'warning' : '', value === '手动删除' ? 'manual-deletion' : '', tone].filter(Boolean).join(' ');
         return <td key={key} title={String(value ?? '')} className={classes}>
           {numericColumns.has(key) && value != null && value !== '' && Number.isFinite(Number(value))
             ? Number(Number(value).toPrecision(8)).toString() : display}
@@ -508,7 +507,7 @@ function QuantitationFields({template: manualTemplate, form, change, integration
         <span>{level.toUpperCase()} 积分边界算法</span>
         <select value={algorithmIds[level]} disabled={controlsDisabled}
           onChange={e => field('algorithmIds', {...algorithmIds, [level]: e.target.value})}>
-          {integrationAlgorithms.filter(item => item.level === level)
+          {integrationAlgorithms.filter(item => item.level === level && (!item.label_free_only || labelFreeOptions))
             .map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
         </select>
       </label>)}
@@ -683,10 +682,24 @@ function LabelFreeRunSettings({settings, template, targets, algorithms, ms1Ext, 
           <div><dt>离子淌度过滤</dt><dd>{imLabel}</dd></div>
           <div><dt>提取 RT 范围</dt><dd>{rtFilterLabel(rtFilter, {template, hasSchedule: targets.length > 0})}</dd></div>
           <div><dt>质控阈值</dt><dd>{qcSummaryText(qcPayload, {isOxt: false})}</dd></div>
-          <div><dt>MS1 边界规则</dt><dd>{smoothMs1 && ms1Smoothing
+          <div><dt>MS1 边界规则</dt><dd>{algorithms.ms1 === 'custom8_preset_rt_ms1'
+            ? '直接选择峰顶最接近采集预设 RT 的候选峰，积分窗口不超过 14 秒；相邻双峰以谷底定界并标记待复核。'
+            : algorithms.ms1 === 'custom7_rt_corrected_ms1'
+            ? '直接选择峰顶最接近采集预设 RT 的候选峰，积分窗口不超过 10 秒；相邻双峰以谷底定界并标记待复核。'
+            : algorithms.ms1 === 'custom5_smooth_ms1'
+            ? '积分窗口不超过 10 秒。孤立单峰优先选原始色谱支持的峰脚；相邻双峰以谷底定界。'
+            : algorithms.ms1 === 'custom4_smooth_ms1'
+            ? '优先 8 秒。孤立单峰有原始峰脚支持时可扩至 10 秒；相邻双峰以谷底定界。'
+            : algorithms.ms1 === 'custom3_smooth_ms1'
+            ? '按批次 RT 选择候选峰，峰间谷底定界，积分窗口不超过 8 秒。'
+            : smoothMs1 && ms1Smoothing
             ? `对 M 峰做 ${ms1Smoothing.points} 点 Savitzky–Golay 平滑，降至净峰高 ${ms1Smoothing.baseline_return_fraction * 100}% 以内定界，并启用 ≤${Math.round((ms1Smoothing.max_snap_fraction || 0.03) * 100)}% 峰脚贴靠防过冲；未回基线时取低谷并标待复核。`
             : '按原始色谱寻找峰脚，单点回升用后续低信号确认。'}至少 {ms1Rules.minimum_scans} 个采样点。</dd></div>
-          <div><dt>MS2 边界规则</dt><dd>{smoothMs2 && ms2Smoothing
+          <div><dt>MS2 边界规则</dt><dd>{algorithms.ms2 === 'custom6_follow_ms1_ms2'
+            ? '同一靶标、同一针沿用 MS1 保存的积分起止 RT，全部入选碎片共同积分；MS1 无有效窗口时 MS2 留空。'
+            : algorithms.ms2 === 'custom5_smooth_ms2'
+            ? '使用入选碎片的合成色谱，积分窗口不超过 10 秒。孤立峰核对原始峰脚，相邻峰在谷底定界。'
+            : smoothMs2 && ms2Smoothing
             ? `筛选共洗脱且非近同质 (≥0.025 Da) 的前 ${ionRanks.ms2_top || 6} 碎片合成色谱，${ms2Smoothing.points} 点 SG 平滑 + ≤${Math.round((ms2Smoothing.max_snap_fraction || 0.03) * 100)}% 峰脚贴靠定界。`
             : '合并入选碎片色谱按原始峰脚规则定界。'}至少 {windowRules.minimum_scans} 个采样点。</dd></div>
           <div><dt>复核提示</dt><dd>边界净信号超过阈值（MS1 {ms1Rules.preferred_max_edge_fraction * 100}%，MS2 {windowRules.preferred_max_edge_fraction * 100}%），或边界移动 {review.boundary_perturbation_scans} 点后面积变化超过 {review.maximum_neighbor_ratio_change * 100}%。</dd></div>
@@ -792,49 +805,153 @@ const PLOT_PAD = 16;
 const PLOT_MIN_SCALE = 0.5;
 const PLOT_MAX_SCALE = 14;
 
-let reviewSync = Promise.resolve();
-function syncRatioReview(id, revision, open = false) {
-  const request = reviewSync.then(() => call('sync_ratio_review', id, revision, open));
-  reviewSync = request.catch(() => {});
-  return request;
-}
-
-function RatioPlot({id, status, updated, revision, action, isLabelFree = false,
+function RatioPlot({id, status, updated, revision, isLabelFree = false,
   kind = 'plot', peakLevel = 'ms1', onChangePeakLevel,
   targets = [], targetId = '', onChangeTarget, onExportPlot, waitingTargets = false}) {
   const [source, setSource] = useState('');
   const [error, setError] = useState('');
   const [imgSize, setImgSize] = useState({w: 0, h: 0});
   const [viewSize, setViewSize] = useState({w: 0, h: 0});
-  const [view, setView] = useState({scale: 1, x: 0, y: 0});
+  const [viewScale, setViewScale] = useState(1);
   const [dragging, setDragging] = useState(false);
   const viewportRef = useRef(null);
   const imgRef = useRef(null);
+  const canvasRef = useRef(null);
+  const tilesRef = useRef(new Map());
+  const tileSourceRef = useRef(null);
   const dragRef = useRef(null);
   const initializedRef = useRef(false);
   const metricsRef = useRef({imgSize: {w: 0, h: 0}, viewSize: {w: 0, h: 0}, fitScale: 1});
+  const viewRef = useRef({scale: 1, x: 0, y: 0});
+  const frameRef = useRef(null);
   const isPeaks = kind === 'peaks';
+
+  const paintTiles = (scale, x, y) => {
+    const canvas = canvasRef.current;
+    const tileSource = tileSourceRef.current;
+    if (!canvas || !tileSource) return;
+    const {viewSize: vp, fitScale: base} = metricsRef.current;
+    if (!vp.w || !vp.h) return;
+    const pixelRatio = Math.min(2, window.devicePixelRatio || 1);
+    const width = Math.round(vp.w * pixelRatio), height = Math.round(vp.h * pixelRatio);
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+    ctx.clearRect(0, 0, vp.w, vp.h);
+    const imageScale = base * scale;
+    const {levels, tileSize, url} = tileSource;
+    const level = Math.max(0, Math.min(levels.length - 1, Math.round(Math.log2(1 / (imageScale * pixelRatio)))));
+    const cache = tilesRef.current;
+    const loadTile = (index, col, row) => {
+      const key = `${index}-${col}-${row}`;
+      let tile = cache.get(key);
+      if (!tile) {
+        tile = new Image();
+        tile.decoding = 'async';
+        tile.onload = () => {
+          if (tileSourceRef.current === tileSource && frameRef.current === null)
+            frameRef.current = requestAnimationFrame(paintView);
+        };
+        tile.src = `${url}${key}.png`;
+      } else cache.delete(key);
+      cache.set(key, tile);
+      return tile.complete && tile.naturalWidth ? tile : null;
+    };
+    const imageWidth = tileSource.width * imageScale, imageHeight = tileSource.height * imageScale;
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(x, y, imageWidth, imageHeight);
+    const preview = loadTile(levels.length - 1, 0, 0);
+    if (preview) ctx.drawImage(preview, x, y, imageWidth, imageHeight);
+    // Preserve already loaded detail during continuous zoom while the new
+    // resolution arrives, rather than falling back to the tiny overview.
+    const fallback = [];
+    for (const [key, tile] of cache) {
+      const [index, col, row] = key.split('-').map(Number);
+      if (index === level || index === levels.length - 1 || !tile.complete || !tile.naturalWidth) continue;
+      const scaleX = imageWidth / levels[index].width, scaleY = imageHeight / levels[index].height;
+      const tx = x + col * tileSize * scaleX, ty = y + row * tileSize * scaleY;
+      const tw = tile.naturalWidth * scaleX, th = tile.naturalHeight * scaleY;
+      if (tx >= vp.w || ty >= vp.h || tx + tw <= 0 || ty + th <= 0) continue;
+      fallback.push({index, tile, tx, ty, tw, th});
+    }
+    fallback.sort((a, b) => b.index - a.index);
+    for (const {tile, tx, ty, tw, th} of fallback) ctx.drawImage(tile, tx, ty, tw, th);
+    const {width: lw, height: lh} = levels[level];
+    const sx = imageWidth / lw, sy = imageHeight / lh;
+    const minCol = Math.max(0, Math.floor(-x / (tileSize * sx)));
+    const maxCol = Math.min(Math.ceil(lw / tileSize) - 1, Math.floor((vp.w - x) / (tileSize * sx)));
+    const minRow = Math.max(0, Math.floor(-y / (tileSize * sy)));
+    const maxRow = Math.min(Math.ceil(lh / tileSize) - 1, Math.floor((vp.h - y) / (tileSize * sy)));
+    for (let row = minRow; row <= maxRow; row++) {
+      for (let col = minCol; col <= maxCol; col++) {
+        const tile = loadTile(level, col, row);
+        if (!tile) continue;
+        const tx = x + col * tileSize * sx, ty = y + row * tileSize * sy;
+        ctx.drawImage(tile, tx, ty, tile.naturalWidth * sx, tile.naturalHeight * sy);
+      }
+    }
+    while (cache.size > 96) cache.delete(cache.keys().next().value);
+  };
+
+  const paintView = () => {
+    frameRef.current = null;
+    const {scale, x, y} = viewRef.current;
+    const image = imgRef.current;
+    if (canvasRef.current) {
+      paintTiles(scale, x, y);
+    } else if (image) {
+      const imageScale = metricsRef.current.fitScale * scale;
+      image.style.transform = `translate3d(${x}px, ${y}px, 0) scale(${imageScale})`;
+    }
+    setViewScale(scale);
+  };
+
+  const updateView = updater => {
+    const previous = viewRef.current;
+    const next = typeof updater === 'function' ? updater(previous) : updater;
+    if (next.scale === previous.scale && next.x === previous.x && next.y === previous.y) return;
+    viewRef.current = next;
+    // Keep all input deltas, but paint at most once per display frame.
+    if (frameRef.current === null) frameRef.current = requestAnimationFrame(paintView);
+  };
+
+  const cancelPaint = () => {
+    if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
+    frameRef.current = null;
+  };
 
   useEffect(() => {
     if (status !== 'complete' || waitingTargets) return;
     let active = true;
     initializedRef.current = false;
+    tileSourceRef.current = null;
+    tilesRef.current.clear();
     setSource('');
     setError('');
     setImgSize({w: 0, h: 0});
-    setView({scale: 1, x: 0, y: 0});
+    cancelPaint();
+    viewRef.current = {scale: 1, x: 0, y: 0};
+    dragRef.current = null;
+    setViewScale(1);
+    setDragging(false);
     const req = isPeaks
       ? call('peak_grid', id, peakLevel, updated, revision, targetId || null)
       : call('ratio_plot', id, updated, revision, targetId || null);
     req.then(data => {
       if (active) {
+        if (isPeaks) {
+          tileSourceRef.current = data;
+          setImgSize({w: data.width, h: data.height});
+        }
         setSource(data);
-        syncRatioReview(id, revision).catch(() => {});
       }
     })
       .catch(e => { if (active) setError(e.message || String(e)); });
     return () => { active = false; };
   }, [id, status, updated, revision, isPeaks, peakLevel, targetId, waitingTargets]);
+
+  useLayoutEffect(() => () => cancelPaint(), []);
 
   useEffect(() => {
     const node = viewportRef.current;
@@ -893,12 +1010,12 @@ function RatioPlot({id, status, updated, revision, action, isLabelFree = false,
     const rh = img.h * base * clampedScale;
     const rawX = alignLeft && rw > vp.w - PLOT_PAD * 2 ? PLOT_PAD : (vp.w - rw) / 2;
     const rawY = alignTop && rh > vp.h - PLOT_PAD * 2 ? PLOT_PAD : (vp.h - rh) / 2;
-    setView({scale: clampedScale, ...clampPos(rawX, rawY, clampedScale)});
+    updateView({scale: clampedScale, ...clampPos(rawX, rawY, clampedScale)});
   };
 
   const zoomAt = (nextScale, anchorX, anchorY) => {
     const clampedScale = Math.min(PLOT_MAX_SCALE, Math.max(PLOT_MIN_SCALE, nextScale));
-    setView(prev => {
+    updateView(prev => {
       const ratio = clampedScale / prev.scale;
       const nx = anchorX - (anchorX - prev.x) * ratio;
       const ny = anchorY - (anchorY - prev.y) * ratio;
@@ -910,7 +1027,7 @@ function RatioPlot({id, status, updated, revision, action, isLabelFree = false,
     ? Math.min(PLOT_MAX_SCALE, Math.max(1, Math.max(1, viewSize.w - PLOT_PAD * 2) / (imgSize.w * fitScale)))
     : 1;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!ready) return;
     const rw = imgSize.w * fitScale;
     const rh = imgSize.h * fitScale;
@@ -920,15 +1037,18 @@ function RatioPlot({id, status, updated, revision, action, isLabelFree = false,
         const s = fitWidthScale;
         const sw = imgSize.w * fitScale * s;
         const rawX = (viewSize.w - sw) / 2;
-        setView({scale: s, ...clampPos(rawX, PLOT_PAD, s)});
+        viewRef.current = {scale: s, ...clampPos(rawX, PLOT_PAD, s)};
       } else {
-        setView({scale: 1, x: (viewSize.w - rw) / 2, y: (viewSize.h - rh) / 2});
+        viewRef.current = {scale: 1, x: (viewSize.w - rw) / 2, y: (viewSize.h - rh) / 2};
       }
-      return;
+    } else {
+      const prev = viewRef.current;
+      viewRef.current = Math.abs(prev.scale - 1) < 0.001
+        ? {scale: 1, x: (viewSize.w - rw) / 2, y: (viewSize.h - rh) / 2}
+        : {scale: prev.scale, ...clampPos(prev.x, prev.y, prev.scale)};
     }
-    setView(prev => (Math.abs(prev.scale - 1) < 0.001
-      ? {scale: 1, x: (viewSize.w - rw) / 2, y: (viewSize.h - rh) / 2}
-      : {scale: prev.scale, ...clampPos(prev.x, prev.y, prev.scale)}));
+    cancelPaint();
+    paintView();
   }, [ready, imgSize.w, imgSize.h, viewSize.w, viewSize.h, fitScale, fitWidthScale]);
 
   useEffect(() => {
@@ -941,14 +1061,14 @@ function RatioPlot({id, status, updated, revision, action, isLabelFree = false,
       if (event.shiftKey || (Math.abs(event.deltaX) > Math.abs(event.deltaY) && !event.ctrlKey)) {
         const dx = event.shiftKey && !event.deltaX ? -event.deltaY : -event.deltaX;
         const dy = event.shiftKey ? 0 : -event.deltaY;
-        setView(prev => ({scale: prev.scale, ...clampPos(prev.x + dx, prev.y + dy, prev.scale, metrics)}));
+        updateView(prev => ({scale: prev.scale, ...clampPos(prev.x + dx, prev.y + dy, prev.scale, metrics)}));
         return;
       }
       const rect = node.getBoundingClientRect();
       const anchorX = event.clientX - rect.left;
       const anchorY = event.clientY - rect.top;
       const factor = Math.max(0.75, Math.min(1.35, Math.exp(-event.deltaY * 0.0018)));
-      setView(prev => {
+      updateView(prev => {
         const nextScale = Math.min(PLOT_MAX_SCALE, Math.max(PLOT_MIN_SCALE, prev.scale * factor));
         const ratio = nextScale / prev.scale;
         const nx = anchorX - (anchorX - prev.x) * ratio;
@@ -973,8 +1093,8 @@ function RatioPlot({id, status, updated, revision, action, isLabelFree = false,
       pointerId: event.pointerId,
       startX: event.clientX,
       startY: event.clientY,
-      originX: view.x,
-      originY: view.y,
+      originX: viewRef.current.x,
+      originY: viewRef.current.y,
     };
     setDragging(true);
   };
@@ -984,7 +1104,7 @@ function RatioPlot({id, status, updated, revision, action, isLabelFree = false,
     if (!drag || drag.pointerId !== event.pointerId) return;
     const dx = event.clientX - drag.startX;
     const dy = event.clientY - drag.startY;
-    setView(prev => ({scale: prev.scale, ...clampPos(drag.originX + dx, drag.originY + dy, prev.scale)}));
+    updateView(prev => ({scale: prev.scale, ...clampPos(drag.originX + dx, drag.originY + dy, prev.scale)}));
   };
 
   const endDrag = event => {
@@ -999,7 +1119,7 @@ function RatioPlot({id, status, updated, revision, action, isLabelFree = false,
 
   const onDoubleClick = event => {
     if (!ready) return;
-    if (Math.abs(view.scale - 1) > 0.05) {
+    if (Math.abs(viewRef.current.scale - 1) > 0.05) {
       centerAt(1);
       return;
     }
@@ -1012,22 +1132,22 @@ function RatioPlot({id, status, updated, revision, action, isLabelFree = false,
     const step = event.shiftKey ? 160 : 80;
     if (event.key === 'ArrowLeft') {
       event.preventDefault();
-      setView(prev => ({scale: prev.scale, ...clampPos(prev.x + step, prev.y, prev.scale)}));
+      updateView(prev => ({scale: prev.scale, ...clampPos(prev.x + step, prev.y, prev.scale)}));
     } else if (event.key === 'ArrowRight') {
       event.preventDefault();
-      setView(prev => ({scale: prev.scale, ...clampPos(prev.x - step, prev.y, prev.scale)}));
+      updateView(prev => ({scale: prev.scale, ...clampPos(prev.x - step, prev.y, prev.scale)}));
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
-      setView(prev => ({scale: prev.scale, ...clampPos(prev.x, prev.y + step, prev.scale)}));
+      updateView(prev => ({scale: prev.scale, ...clampPos(prev.x, prev.y + step, prev.scale)}));
     } else if (event.key === 'ArrowDown') {
       event.preventDefault();
-      setView(prev => ({scale: prev.scale, ...clampPos(prev.x, prev.y - step, prev.scale)}));
+      updateView(prev => ({scale: prev.scale, ...clampPos(prev.x, prev.y - step, prev.scale)}));
     } else if (event.key === '+' || event.key === '=') {
       event.preventDefault();
-      zoomAt(view.scale * 1.25, viewSize.w / 2, viewSize.h / 2);
+      zoomAt(viewRef.current.scale * 1.25, viewSize.w / 2, viewSize.h / 2);
     } else if (event.key === '-' || event.key === '_') {
       event.preventDefault();
-      zoomAt(view.scale / 1.25, viewSize.w / 2, viewSize.h / 2);
+      zoomAt(viewRef.current.scale / 1.25, viewSize.w / 2, viewSize.h / 2);
     } else if (event.key === '0') {
       event.preventDefault();
       centerAt(1);
@@ -1074,21 +1194,18 @@ function RatioPlot({id, status, updated, revision, action, isLabelFree = false,
     {(levelSwitcher || targetSwitcher) && <div className="command-bar plot-toolbar">{levelSwitcher}{targetSwitcher}</div>}
     <p className="empty" role="status">{waitingTargets ? '正在载入靶标列表…' : `正在生成/读取${plotName}…`}</p>
   </div>;
-  const renderedWidth = ready ? imgSize.w * fitScale * view.scale : undefined;
-  const renderedHeight = ready ? imgSize.h * fitScale * view.scale : undefined;
   return <div className="result-plot-viewer">
     <div className="command-bar plot-toolbar" role="toolbar" aria-label={`${plotName}视图控制`}>
       {levelSwitcher}
       {targetSwitcher}
-      <button type="button" onClick={() => action(() => syncRatioReview(id, revision, true))}>复核数据…</button>
       {onExportPlot && <button type="button" disabled={!ready} onClick={onExportPlot}>
         {targetId ? '导出当前前体图…' : isPeaks ? '导出峰形图…' : '导出面积图…'}
       </button>}
-      <button type="button" disabled={!ready || view.scale <= PLOT_MIN_SCALE + 0.01}
-        aria-label="缩小" onClick={() => zoomAt(view.scale / 1.25, viewSize.w / 2, viewSize.h / 2)}>−</button>
-      <span className="plot-zoom-value" aria-live="polite">{Math.round(view.scale * 100)}%</span>
-      <button type="button" disabled={!ready || view.scale >= PLOT_MAX_SCALE - 0.01}
-        aria-label="放大" onClick={() => zoomAt(view.scale * 1.25, viewSize.w / 2, viewSize.h / 2)}>+</button>
+      <button type="button" disabled={!ready || viewScale <= PLOT_MIN_SCALE + 0.01}
+        aria-label="缩小" onClick={() => zoomAt(viewRef.current.scale / 1.25, viewSize.w / 2, viewSize.h / 2)}>−</button>
+      <span className="plot-zoom-value">{Math.round(viewScale * 100)}%</span>
+      <button type="button" disabled={!ready || viewScale >= PLOT_MAX_SCALE - 0.01}
+        aria-label="放大" onClick={() => zoomAt(viewRef.current.scale * 1.25, viewSize.w / 2, viewSize.h / 2)}>+</button>
       <button type="button" disabled={!ready} onClick={() => centerAt(1)}>适应窗口</button>
       {fitWidthScale > 1.05 && <button type="button" disabled={!ready}
         onClick={() => centerAt(fitWidthScale, {alignTop: true})}>铺满宽度</button>}
@@ -1102,14 +1219,14 @@ function RatioPlot({id, status, updated, revision, action, isLabelFree = false,
       onPointerDown={onPointerDown} onPointerMove={onPointerMove}
       onPointerUp={endDrag} onPointerCancel={endDrag}
       onDoubleClick={onDoubleClick} onKeyDown={onKeyDown}>
-      <img ref={imgRef} src={source} alt={isPeaks ? `${peakLevel.toUpperCase()} 各靶标积分峰形与边界总览` : isLabelFree ? '各目标前体的 MS1 (M) 和 MS2 碎片净峰面积' : '各样本的 MS1 和 MS2 轻标／重标峰面积比'} draggable={false}
+      {isPeaks ? <canvas ref={canvasRef} className="plot-tile-canvas" role="img"
+        aria-label={`${peakLevel.toUpperCase()} 各靶标积分峰形与边界总览`} /> : <img ref={imgRef} src={source} alt={isLabelFree ? '各目标前体的 MS1 (M) 和 MS2 碎片净峰面积' : '各样本的 MS1 和 MS2 轻标／重标峰面积比'} draggable={false} decoding="async"
         style={ready ? {
-          width: `${renderedWidth}px`,
-          height: `${renderedHeight}px`,
-          transform: `translate3d(${view.x}px, ${view.y}px, 0)`,
+          width: `${imgSize.w}px`,
+          height: `${imgSize.h}px`,
         } : {visibility: 'hidden'}}
         onLoad={e => setImgSize({w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight})}
-        onError={() => setError(`无法显示此任务的${plotName}。`)} />
+        onError={() => setError(`无法显示此任务的${plotName}。`)} />}
     </div>
   </div>;
 }
@@ -1122,7 +1239,7 @@ const comparisonColumns = {
 const lfComparisonColumns = {
   target_id: '靶标', sample: '样品', level: '级别', before: '原净面积', after: '更新后净面积',
   delta: '面积变化', pct: '变化 (%)', oldBounds: '原积分区间 (min)', newBounds: '更新后积分区间 (min)',
-  ions: '入选离子',
+  ions: '入选离子', status: '积分状态',
 };
 const shownNumber = (value, digits = 8) => value == null || value === '' ? '—' : String(+Number(value).toPrecision(digits));
 
@@ -1154,6 +1271,7 @@ function IntegrationComparison({update, showPlot, isLabelFree = false}) {
       oldBounds: singleBounds(row, 'before'),
       newBounds: singleBounds(row, 'after'),
       ions: row.after_ions || row.before_ions || '—',
+      status: row.after_status || '—',
     }))
     : (update?.rows || []).map(row => ({
       sample: row.sample,
@@ -1179,6 +1297,112 @@ function IntegrationComparison({update, showPlot, isLabelFree = false}) {
       </div>
     </> : <p className="empty">在 Skyline 保存积分边界后，点击右侧对应工程的「更新积分」。</p>}
   </Pane>;
+}
+
+function IntegrationHistory({id, isLabelFree, close, onChanged}) {
+  const ref = useRef(null);
+  const [data, setData] = useState(null);
+  const [revision, setRevision] = useState('');
+  const [chosen, setChosen] = useState([]);
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [allRecords, setAllRecords] = useState(true);
+  const [levelFilter, setLevelFilter] = useState('all');
+  useEffect(() => {
+    const dialog = ref.current;
+    dialog.showModal();
+    let active = true;
+    call('integration_history', id).then(result => {
+      if (active) {
+        setData(result);
+        setRevision(result.records[0]?.revision || '');
+      }
+    }).catch(e => { if (active) setError(e.message || String(e)); });
+    return () => { active = false; dialog.close(); };
+  }, [id]);
+  const records = data?.records || [];
+  const record = records.find(item => item.revision === revision);
+  const rows = record?.rows || [];
+  const matchesLevel = row => levelFilter === 'all' || row.level === levelFilter;
+  const available = (record?.action === 'update' ? rows : []).filter(row => !row.deleted && matchesLevel(row));
+  const encodeKey = row => JSON.stringify(row.key);
+  const chooseRecord = value => { setRevision(value); setChosen([]); setConfirming(false); setAllRecords(false); };
+  const selectRow = (row, checked) => setChosen(previous => checked
+    ? [...previous, encodeKey(row)] : previous.filter(key => key !== encodeKey(row)));
+  const requestDelete = () => { if (chosen.length) setConfirming(true); };
+  const deleteSelected = async () => {
+    setBusy(true); setConfirming(false); setError('');
+    try {
+      const result = await call('delete_integration_changes', id, revision, chosen.map(key => JSON.parse(key)), data.current_revision);
+      setData(result.history); setChosen([]); onChanged(result.update, result.removed);
+    } catch (e) { setError(e.message || String(e)); }
+    finally { setBusy(false); }
+  };
+  const eventLabel = event => `${new Date(event.saved_at).toLocaleString('zh-CN')} · ${event.level} · ${event.action === 'delete'
+    ? `删除 ${event.removed_count} 项修改` : `更新 ${event.rows.length} 项（已删除 ${event.rows.filter(row => row.deleted).length} 项）`}`;
+  const allRows = records.flatMap(event => event.rows.map(row => ({...row, event})));
+  const visibleRows = (allRecords ? allRows : rows.map(row => ({...row, event: record}))).filter(matchesLevel);
+  const countLevel = level => allRows.filter(row => row.event.action === 'update' && row.level === level).length;
+  return <dialog ref={ref} className="integration-history-dialog" aria-labelledby="integration-history-title"
+    onCancel={event => { event.preventDefault(); if (!busy) close(); }}>
+    <header className="history-dialog-header">
+      <h2 id="integration-history-title">积分更新历史</h2>
+      <button type="button" onClick={close} disabled={busy}>关闭</button>
+    </header>
+    <div className="command-bar history-controls">
+      <label>积分级别 <select value={levelFilter} disabled={busy} onChange={event => {
+        setLevelFilter(event.target.value); setChosen([]); setConfirming(false);
+      }}>
+        <option value="all">MS1 ({countLevel('MS1')}) + MS2 ({countLevel('MS2')})</option>
+        <option value="MS1">MS1 ({countLevel('MS1')})</option>
+        <option value="MS2">MS2 ({countLevel('MS2')})</option>
+      </select></label>
+      <label>更新记录 <select value={revision} disabled={!records.length || busy}
+        onChange={event => chooseRecord(event.target.value)}>
+        {!records.length && <option value="">暂无更新记录</option>}
+        {records.map(event => <option key={event.revision} value={event.revision}>{eventLabel(event)}</option>)}
+      </select></label>
+      <label><input type="checkbox" checked={allRecords} disabled={!records.length || busy}
+        onChange={event => {setAllRecords(event.target.checked); setChosen([]); setConfirming(false);}} /> 所有记录</label>
+      {!allRecords && <>
+        <button type="button" disabled={!available.length || busy} onClick={() => setChosen(available.map(encodeKey))}>全选本次修改</button>
+        <button type="button" className="danger" disabled={!chosen.length || busy} onClick={requestDelete}>删除选中修改 ({chosen.length})</button>
+      </>}
+    </div>
+    {confirming && <div className="history-confirm">
+      <span>删除选中的 {chosen.length} 项修改，恢复此前保留的积分数据？</span>
+      <button type="button" onClick={() => setConfirming(false)}>取消</button>
+      <button type="button" className="danger" onClick={deleteSelected}>确认删除</button>
+    </div>}
+    {error && <p className="pane-alert error" role="alert">{error}</p>}
+    <div className="table-scroll history-table" tabIndex={0}>
+      <table><thead><tr>{!allRecords && <th scope="col">选择</th>}{allRecords && <th scope="col">更新时间</th>}
+        {isLabelFree && <th scope="col">靶标</th>}<th scope="col">样品</th><th scope="col">级别</th>
+        <th scope="col">修改前{isLabelFree ? '面积' : '比值'}</th><th scope="col">修改后{isLabelFree ? '面积' : '比值'}</th>
+        <th scope="col">修改前 RT 区间</th><th scope="col">修改后 RT 区间</th><th scope="col">状态</th>
+      </tr></thead><tbody>{visibleRows.map(row => {
+        const deletable = row.event.action === 'update' && !row.deleted;
+        return <tr key={`${row.event.revision}-${encodeKey(row)}`}>
+          {!allRecords && <td><input type="checkbox" aria-label={`选择 ${row.target_id || ''} ${row.sample} ${row.level}`}
+            checked={chosen.includes(encodeKey(row))} disabled={!deletable || busy}
+            onChange={event => selectRow(row, event.target.checked)} /></td>}
+          {allRecords && <td>{new Date(row.event.saved_at).toLocaleString('zh-CN')}</td>}
+          {isLabelFree && <td>{row.target_id}</td>}<td title={row.sample}>{row.sample}</td><td>{row.level}</td>
+          <td className="numeric">{shownNumber(row[isLabelFree ? 'before_area' : 'before_ratio'])}</td>
+          <td className="numeric">{shownNumber(row[isLabelFree ? 'after_area' : 'after_ratio'])}</td>
+          <td>{isLabelFree ? singleBounds(row, 'before') : bounds(row, 'before')}</td>
+          <td>{isLabelFree ? singleBounds(row, 'after') : bounds(row, 'after')}</td>
+          <td className={row.after_status === '手动删除' && !row.deleted && row.event.action === 'update' ? 'manual-deletion' : undefined}>{row.event.action === 'delete' ? '删除后恢复' : row.deleted ? '已删除记录'
+            : row.after_status === '手动删除' ? '手动删除'
+              : row.before_status === '手动删除' ? '恢复肽段' : '已记录'}</td>
+        </tr>;
+      })}</tbody></table>
+      {!visibleRows.length && <p className="empty">{busy || !data ? '正在读取积分历史…' : allRecords
+        ? `暂无${levelFilter === 'all' ? '' : levelFilter + ' '}已同步的积分修改记录。` : '所选版本和级别没有积分数值变化。'}</p>}
+    </div>
+    <p className="muted history-note">MS1 和 MS2 各自在 Skyline 保存后，通过对应工程的「更新积分」同步。选择单次更新记录可删除其中的修改。</p>
+  </dialog>;
 }
 
 function SkylineProject({id, project, showSelected, openGeneric, revision, action, sync, updating, isLabelFree = false}) {
@@ -1231,7 +1455,7 @@ function SkylineProject({id, project, showSelected, openGeneric, revision, actio
       </button>}
       {showSelected && <>
         <button type="button" disabled={!chosen || opening || !!updating} onClick={() => sync(path, chosen.replicate)}>
-          {updating === path ? '更新中…' : '更新积分'}
+          {updating === path ? '更新并缓存图谱…' : '更新积分'}
         </button>
         <button type="button" disabled={!chosen || opening || !!updating} onClick={() => sync(path, chosen.replicate, true)}
           title="读取在 Skyline 中另存的入选离子工程">选择 .sky…</button>
@@ -1259,12 +1483,33 @@ function DeleteDialog({title, description, item, confirmLabel, cancel, confirm})
   </dialog>;
 }
 
+function ReportVersionDialog({project, update, mode, cancel, selectVersion}) {
+  const ref = useRef(null);
+  useEffect(() => {
+    const dialog = ref.current;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+  const opening = mode === 'folder';
+  return <dialog ref={ref} className="report-export-dialog" aria-labelledby="report-export-title"
+    onCancel={event => { event.preventDefault(); cancel(); }}>
+    <h2 id="report-export-title">{opening ? '选择打开结果目录' : '选择导出报告版本'}</h2>
+    <p className="muted">{project} · 最新更新 {new Date(update.saved_at).toLocaleString('zh-CN')}</p>
+    <div className="report-export-options">
+      <button type="button" onClick={() => selectVersion('initial')}>{opening ? '打开初次积分目录' : '导出初次积分 ZIP'}</button>
+      <button type="button" autoFocus className="primary" onClick={() => selectVersion('updated')}>{opening ? '打开最新更新目录' : '导出最新更新 ZIP'}</button>
+    </div>
+    <div className="inline-actions"><button type="button" onClick={cancel}>取消</button></div>
+  </dialog>;
+}
+
 function RunPanel({job, analysisPercent, cancel, results}) {
   const importedLabel = job ? `${job.completed} / ${job.total} 针` : '—';
   return <Pane title="当前运行">
     <div className="pane-body">
       <dl className="properties">
         <div><dt>状态</dt><dd className={job?.status === 'failed' ? 'error' : ''}>{job ? statuses[job.status] : '空闲'}</dd></div>
+        {job?.project_name && <div><dt>项目名称</dt><dd>{job.project_name}</dd></div>}
         <div><dt>{job?.route_progress ? '已完成' : '已导入'}</dt><dd>{importedLabel}</dd></div>
         {job && <div><dt>阶段</dt><dd>{job.stage}</dd></div>}
         {Object.entries(job?.route_progress || {}).map(([level, route]) => <div key={level}>
@@ -1304,6 +1549,7 @@ function LogDock({open, setOpen, log, live}) {
 function App() {
   const [ready, setReady] = useState(Boolean(window.pywebview?.api));
   const [page, setPage] = useState('新建任务');
+  const [projectName, setProjectName] = useState('');
   const [pathsText, setPaths] = useState('');
   const [rtSchedule, setRtSchedule] = useState('');
   const [outputDirectory, setOutputDirectory] = useState('');
@@ -1338,6 +1584,9 @@ function App() {
   const [result, setResult] = useState({rows: [], columns: [], more: false});
   const [offset, setOffset] = useState(0);
   const [savedUpdates, setSavedUpdates] = useState({});
+  const [historyOpen, setHistoryOpen] = useState(null);
+  const [reportExport, setReportExport] = useState(null);
+  const [exportingReport, setExportingReport] = useState(false);
   const [updatingProject, setUpdatingProject] = useState('');
   const [originalView, setOriginalView] = useState(false);
   const [message, setMessage] = useState('');
@@ -1359,7 +1608,13 @@ function App() {
   const hasRatioPlot = isOxtResult || isLabelFreeResult;
   const resultMode = (requestedResultMode === 'plot' || requestedResultMode === 'peaks') && !hasRatioPlot ? 'quant' : requestedResultMode;
   const integrationUpdate = current?.status === 'complete' && hasRatioPlot ? savedUpdates[selected] : null;
-  const useUpdated = !!integrationUpdate && !originalView && resultMode !== 'quant';
+  const useUpdated = !!integrationUpdate && !originalView;
+  const targetVersion = `${selected}-${useUpdated ? integrationUpdate.revision : 'initial'}`;
+  const visiblePeakTargets = runTargets.filter(target => target[`${peakGridLevel}_visible`] !== false);
+  const visibleAreaTargets = runTargets.filter(target => target.ms1_visible !== false || target.ms2_visible !== false);
+  const activePeakTarget = visiblePeakTargets.some(target => target.target_id === peakTarget) ? peakTarget : '';
+  const activeAreaTarget = visibleAreaTargets.some(target => target.target_id === plotTarget) ? plotTarget : '';
+  const peakCache = useUpdated ? integrationUpdate?.peak_grid_cache : current?.peak_grid_cache;
   const activeLog = page === '结果' && current?.id !== job?.id ? historyLog : logs;
   const paths = pathsText.split(/\r?\n/).map(p => p.trim().replace(/^"(.*)"$/, '$1')).filter(Boolean);
   const rtPath = rtSchedule.trim().replace(/^"(.*)"$/, '$1');
@@ -1417,19 +1672,41 @@ function App() {
     try { return await fn(); }
     catch (e) { setError(e.message || String(e)); }
   };
+  const exportReport = async (runId, version, update = null) => action(async () => {
+    setExportingReport(true);
+    try {
+      const path = await call('export', runId, version, update?.revision || null);
+      if (path) setMessage(`${version === 'updated' ? '更新后' : '初次积分'}报告已导出至 ` + path);
+    } finally {
+      setExportingReport(false);
+    }
+  });
+  const chooseReportVersion = (mode = 'export') => action(async () => {
+    const update = hasRatioPlot ? await call('integration_update', selected) : null;
+    if (update) {
+      setReportExport({id: selected, name: current.project_name || selected, update, mode});
+    } else if (mode === 'folder') {
+      await call('open_result', selected, 'folder', false, null);
+    } else {
+      await exportReport(selected, 'initial');
+    }
+  });
   const syncIntegrations = (project, replicate, chooseFile = false) => action(async () => {
     setUpdatingProject(project);
     try {
       const response = await call('refresh_integrations', selected, project, chooseFile, replicate);
       if (!response) return;
       setSavedUpdates(previous => ({...previous, [selected]: response.update}));
+      const cache = response.peak_grid_cache || response.update?.peak_grid_cache;
+      const cacheSummary = cache ? ` 已预生成 ${cache.ready}/${cache.total} 张峰形图缓存。` : '';
       if (response.changed) {
         setOriginalView(false);
         const unit = isLabelFreeResult ? '项' : '针';
         const plotTitle = isLabelFreeResult ? '面积图' : '比值图';
-        setMessage(`已同步 ${response.update.level} 的 ${response.changed} ${unit}积分并生成新${plotTitle}。`);
+        setMessage(`已同步 ${response.update.level} 的 ${response.changed} ${unit}积分并生成新${plotTitle}。${cacheSummary}`);
       } else {
-        setMessage('已保存的 .sky 中没有新的积分改动。');
+        const level = project.replaceAll('\\', '/').startsWith('ms2/') ? 'MS2' : 'MS1';
+        setMessage(`已保存的 ${level} 工程中没有新的积分改动。${cacheSummary}`);
       }
     } finally {
       setUpdatingProject('');
@@ -1538,22 +1815,23 @@ function App() {
     }
     let active = true;
     setTargetsLoadedFor('');
-    call('run_targets', selected).then(list => {
+    call('run_targets', selected, useUpdated, useUpdated ? integrationUpdate.revision : null).then(list => {
       if (!active) return;
       const items = Array.isArray(list) ? list : [];
       setRunTargets(items);
-      setPlotTarget('');
-      setPeakTarget(items.length > 1 && (current.quant_rows || 0) > 48 ? items[0].target_id : '');
-      setTargetsLoadedFor(selected);
+      setPlotTarget(previous => items.some(t => t.target_id === previous) ? previous : '');
+      setPeakTarget(previous => items.some(t => t.target_id === previous) ? previous
+        : items.length > 1 && (current.quant_rows || 0) > 48 ? items.find(t => t.ms1_visible !== false)?.target_id || '' : '');
+      setTargetsLoadedFor(targetVersion);
     }).catch(e => {
       if (active) {
         setRunTargets([]);
-        setTargetsLoadedFor(selected);
+        setTargetsLoadedFor(targetVersion);
         setError(e.message || String(e));
       }
     });
     return () => { active = false; };
-  }, [ready, page, selected, isLabelFreeResult, current?.status, current?.quant_rows]);
+  }, [ready, page, selected, isLabelFreeResult, current?.status, current?.quant_rows, targetVersion]);
   useEffect(() => {
     if (!ready || page !== '结果' || !hasRatioPlot || current?.status !== 'complete') return;
     let active = true;
@@ -1664,7 +1942,7 @@ function App() {
       const next = await call('start', paths, '', manualTemplate.id, output,
         options.algorithms, rtPath, options.ion_ranks, options.ms1_extraction, options.ms2_ppm,
         null, options.ms2_extraction, options.ion_mobility, options.qc,
-        options.integrate_all, options.rt_filter);
+        options.integrate_all, options.rt_filter, projectName.trim());
       setLogs(''); setJob(next); setShowLog(true);
     }
     finally { setStarting(false); }
@@ -1682,6 +1960,21 @@ function App() {
   });
 
   return <div className="shell">
+    {reportExport && <ReportVersionDialog project={reportExport.name} update={reportExport.update} mode={reportExport.mode}
+      cancel={() => setReportExport(null)} selectVersion={version => {
+        const {id, update, mode} = reportExport;
+        setReportExport(null);
+        if (mode === 'folder') {
+          action(() => call('open_result', id, 'folder', version === 'updated', version === 'updated' ? update.revision : null));
+        } else {
+          exportReport(id, version, update);
+        }
+      }} />}
+    {historyOpen && <IntegrationHistory id={historyOpen.id} isLabelFree={historyOpen.isLabelFree}
+      close={() => setHistoryOpen(null)} onChanged={(update, removed) => {
+        setSavedUpdates(previous => ({...previous, [historyOpen.id]: update}));
+        setOriginalView(false); setMessage(`已删除 ${removed} 项积分修改并更新结果。`);
+      }} />}
     {deleteTarget && <DeleteDialog title="删除这次运行结果？" item={deleteTarget.output_folder}
       description="此结果目录和对应的 Skyline 查看副本将移入回收站。" confirmLabel="移入回收站"
       cancel={() => setDeleteTarget(null)} confirm={() => deleteResult(deleteTarget)} />}
@@ -1735,6 +2028,12 @@ function App() {
                 </select>
                 <button type="button" onClick={importPreset} disabled={controlsDisabled}>从文件导入…</button>
               </div>
+              <div className="mode-row">
+                <label htmlFor="project-name">项目名称（可选）</label>
+                <input id="project-name" type="text" maxLength={100} value={projectName}
+                  onChange={event => setProjectName(event.target.value)} placeholder="例如 CSF · PRM 验证批次"
+                  disabled={!ready || running || starting} />
+              </div>
               <PathField name="Bruker .d 文件夹" value={pathsText} change={setPaths}
                 pick={() => pick('samples', setPaths)} multi disabled={!ready || running || starting} />
               <PathField name="采集预设 CSV" value={rtSchedule} change={setRtSchedule}
@@ -1763,8 +2062,8 @@ function App() {
               <button className="primary" type="button" onClick={start} disabled={!canStart}>
                 <span className="play" aria-hidden="true" />开始批量定量
               </button>
-              <button type="button" disabled={running || starting || (!pathsText && !rtSchedule && !outputDirectory)}
-                onClick={() => { setPaths(''); setRtSchedule(''); setOutputDirectory(''); setError(''); }}>清空输入</button>
+              <button type="button" disabled={running || starting || (!projectName && !pathsText && !rtSchedule && !outputDirectory)}
+                onClick={() => { setProjectName(''); setPaths(''); setRtSchedule(''); setOutputDirectory(''); setError(''); }}>清空输入</button>
               {checking && <span className="muted" role="status">正在检查输入…</span>}
             </div>
           </Pane>
@@ -1922,26 +2221,27 @@ function App() {
                 <select value={selected} onChange={e => setSelected(e.target.value)} disabled={!history.length}>
                   {!history.length && <option value="">暂无运行记录</option>}
                   {history.map(h => <option key={h.id} value={h.id}>
-                    {h.id} · {statuses[h.status]}{h.status !== 'unavailable' && ` · ${h.completed}/${h.total} 针`}
+                    {h.project_name ? `${h.project_name} · ` : ''}{h.id} · {statuses[h.status]}{h.status !== 'unavailable' && ` · ${h.completed}/${h.total} 针`}
                   </option>)}
                 </select>
               </label>
-              <button type="button" disabled={!current || deleting}
-                onClick={() => action(() => call('open_result', selected, 'folder'))}>打开结果目录</button>
+              <button type="button" disabled={!current || deleting || !!updatingProject}
+                onClick={() => chooseReportVersion('folder')}>打开结果目录</button>
+              {hasRatioPlot && <button type="button" disabled={current.status !== 'complete' || deleting || !!updatingProject}
+                onClick={() => setHistoryOpen({id: selected, isLabelFree: isLabelFreeResult})}>更新历史…</button>}
               <button type="button" disabled={!canDelete || deleting || !!updatingProject}
                 onClick={() => setDeleteTarget(current)}>{deleting ? '正在删除…' : '删除结果…'}</button>
-              <button type="button" disabled={current?.status !== 'complete' || deleting} onClick={() => action(async () => {
-                const path = await call('export', selected); if (path) setMessage('报告已导出至 ' + path);
-              })}>导出报告…</button>
+              <button type="button" disabled={current?.status !== 'complete' || deleting || !!updatingProject || exportingReport}
+                onClick={() => chooseReportVersion('export')}>{exportingReport ? '正在导出…' : '导出报告…'}</button>
               {hasRatioPlot && <button type="button" disabled={current.status !== 'complete' || deleting}
                 onClick={() => action(async () => {
-                  const targetArg = isLabelFreeResult && resultMode === 'plot' ? (plotTarget || null) : null;
+                  const targetArg = isLabelFreeResult && resultMode === 'plot' ? (activeAreaTarget || null) : null;
                   const path = await call('export_ratio_plot', selected, !!integrationUpdate && (resultMode !== 'plot' || useUpdated), targetArg);
                   if (path) setMessage(`${isLabelFreeResult ? '面积图' : '比值图'}已导出至 ` + path);
                 })}>导出{isLabelFreeResult ? '面积图' : '比值图'}…</button>}
               {hasRatioPlot && <button type="button" disabled={current.status !== 'complete' || deleting}
                 onClick={() => action(async () => {
-                  const targetArg = isLabelFreeResult && resultMode === 'peaks' ? (peakTarget || null) : null;
+                  const targetArg = isLabelFreeResult && resultMode === 'peaks' ? (activePeakTarget || null) : null;
                   const path = await call('export_peak_grid', selected, peakGridLevel, !!integrationUpdate && (resultMode !== 'peaks' || useUpdated), targetArg);
                   if (path) setMessage(`${peakGridLevel.toUpperCase()} 积分峰形图已导出至 ` + path);
                 })}>导出峰形图…</button>}
@@ -1960,7 +2260,7 @@ function App() {
                   aria-controls="result-grid" onClick={() => setResultMode(key)}>{label}</button>)}
             </div>
             <div className="result-grid" id="result-grid" role="tabpanel" aria-labelledby={'result-tab-' + resultMode}>
-              {integrationUpdate && resultMode !== 'quant' && <div className="command-bar revision-view"
+              {integrationUpdate && <div className="command-bar revision-view"
                 role="group" aria-label="积分版本">
                 <button type="button" aria-pressed={originalView} onClick={() => setOriginalView(true)}>初次积分</button>
                 <button type="button" aria-pressed={!originalView} onClick={() => setOriginalView(false)}>更新后</button>
@@ -1969,20 +2269,20 @@ function App() {
                 key={`${selected}-${resultMode}-${useUpdated ? integrationUpdate.revision : 'initial'}`}
                 id={selected} status={current.status} updated={useUpdated} isLabelFree={isLabelFreeResult}
                 kind={resultMode} peakLevel={peakGridLevel} onChangePeakLevel={setPeakGridLevel}
-                targets={runTargets}
-                targetId={resultMode === 'peaks' ? peakTarget : plotTarget}
+                targets={resultMode === 'peaks' ? visiblePeakTargets : visibleAreaTargets}
+                targetId={resultMode === 'peaks' ? activePeakTarget : activeAreaTarget}
                 onChangeTarget={resultMode === 'peaks' ? setPeakTarget : setPlotTarget}
-                waitingTargets={isLabelFreeResult && current.status === 'complete' && resultMode === 'peaks' && (current.quant_rows || 0) > 48 && targetsLoadedFor !== selected}
+                waitingTargets={isLabelFreeResult && current.status === 'complete' && targetsLoadedFor !== targetVersion}
                 onExportPlot={() => action(async () => {
                   if (resultMode === 'peaks') {
-                    const path = await call('export_peak_grid', selected, peakGridLevel, useUpdated, peakTarget || null);
+                    const path = await call('export_peak_grid', selected, peakGridLevel, useUpdated, activePeakTarget || null);
                     if (path) setMessage(`${peakGridLevel.toUpperCase()} 积分峰形图已导出至 ` + path);
                   } else {
-                    const path = await call('export_ratio_plot', selected, useUpdated, isLabelFreeResult ? (plotTarget || null) : null);
+                    const path = await call('export_ratio_plot', selected, useUpdated, isLabelFreeResult ? (activeAreaTarget || null) : null);
                     if (path) setMessage(`${isLabelFreeResult ? '面积图' : '比值图'}已导出至 ` + path);
                   }
                 })}
-                revision={useUpdated ? integrationUpdate.revision : null} action={action} /> : <>
+                revision={useUpdated ? integrationUpdate.revision : null} /> : <>
                 <Table rows={current?.status === 'complete' ? result.rows : []} columns={orderedColumns}
                   columnLabels={customColumns} routeLabels={routeLabels}
                   empty={current?.status === 'complete' ? '正在读取结果…' : '此运行暂无定量结果。'} />
@@ -2005,6 +2305,7 @@ function App() {
           <Pane title="运行详情">
             {current ? <div className="pane-body">
               <dl className="properties">
+                {current.project_name && <div><dt>项目名称</dt><dd>{current.project_name}</dd></div>}
                 <div><dt>运行编号</dt><dd>{current.id}</dd></div>
                 <div><dt>分析模式</dt><dd>{isLabelFreeResult ? '无重标（直接输出面积）' : isOxtResult ? '重标（轻/重比值）' : '通用 MS2'}</dd></div>
                 <div><dt>状态</dt><dd>{statuses[current.status]}</dd></div>
@@ -2012,6 +2313,7 @@ function App() {
                   <div><dt>已导入</dt><dd>{current.completed} / {current.total} 针</dd></div>}
                 {current.target_count != null && <div><dt>目标前体</dt><dd>{current.target_count} 个</dd></div>}
                 <div><dt>阶段</dt><dd>{current.stage}</dd></div>
+                {peakCache && <div><dt>峰形图缓存</dt><dd>{peakCache.ready} / {peakCache.total} 张{peakCache.errors?.length ? ` · ${peakCache.errors.length} 张待补齐` : ' · 已就绪'}</dd></div>}
                 <IntegrationMethods run={current} />
                 {hasRatioPlot && resultQuantitation && ionLevels.map(([level, type]) => <div key={level}>
                   <dt>{level.toUpperCase()} 定量{type}</dt><dd>{ionSelectionLabel(level, resultQuantitation, current.workflow)}</dd>
@@ -2073,4 +2375,4 @@ function App() {
 }
 
 const root = document.getElementById('root');
-createRoot(root).render(root.dataset.view === 'ratio-review' ? <RatioReview /> : <App />);
+createRoot(root).render(<App />);

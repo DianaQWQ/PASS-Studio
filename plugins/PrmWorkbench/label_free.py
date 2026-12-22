@@ -8,7 +8,11 @@ from statistics import median
 import xml.etree.ElementTree as ET
 
 from inputs import canonical, rt_bounds, theoretical_label_free
-from integration_algorithms import custom_preset
+from integration_algorithms import (ALGORITHMS, LABEL_FREE_MS1_ALGORITHM3,
+                                    LABEL_FREE_MS1_ALGORITHM4, LABEL_FREE_MS1_ALGORITHM5,
+                                    LABEL_FREE_MS1_ALGORITHM7, LABEL_FREE_MS1_ALGORITHM8,
+                                    LABEL_FREE_MS2_ALGORITHM5, LABEL_FREE_MS2_ALGORITHM6,
+                                    custom_preset)
 from ms1_boundaries import (SMOOTH_LABEL_FREE_MS1_RULES, SMOOTH_LABEL_FREE_MS2_RULES,
                             _adaptive_baseline, _apex, _baseline, label_window, savitzky_golay,
                             smoothed_label_window)
@@ -21,8 +25,45 @@ VIEW = ROOT / "label_free.skyr"
 REPORT_NAME = "PrmWorkbench LabelFree"
 PROJECTS = {"ms1": "ms1/automatic.sky", "ms2_auto": "ms2/automatic.sky"}
 ISOBARIC_TOLERANCE_DA = 0.025
+MANUAL_DELETION = "手动删除"
+
+
+def manually_deleted(row, level):
+    return row.get(f"{level}_integration_status") == MANUAL_DELETION
+
+
+def visible_target_ids(rows, level=None):
+    """Targets with at least one retained sample in the requested plot route(s)."""
+    levels = (level,) if level else ("ms1", "ms2")
+    return {row.get("target_id") or f"{row.get('sequence', '')}_z{row.get('charge', '')}"
+            for row in rows if any(not manually_deleted(row, lvl) for lvl in levels)}
+
+
+def deleted_document_targets(document, targets):
+    """Detect missing precursors from the Skyline target tree, independently of peak signal."""
+    by_id = {target["target_id"]: (canonical(target["sequence"]), int(target["charge"])) for target in targets}
+    found = set()
+    anonymous = set()
+    for group in ET.parse(document).getroot():
+        group_id = group.get("label_name") or group.get("name")
+        for peptide in group.findall("peptide"):
+            sequence = canonical(peptide.get("modified_sequence") or peptide.get("sequence") or "")
+            for precursor in peptide.findall("precursor"):
+                key = (canonical(precursor.get("modified_sequence") or sequence), int(precursor.get("charge", "0")))
+                if group_id in by_id:
+                    if by_id[group_id] == key:
+                        found.add(group_id)
+                else:
+                    anonymous.add(key)
+    return {tid for tid, key in by_id.items() if tid not in found and key not in anonymous}
 
 REVIEW_LABELS = {
+    "no_single_peak_window": "没有满足积分宽度和采样点数限制的单峰窗口",
+    "adjacent_peak": "相邻双峰，已在谷底限制边界，需复核目标峰",
+    "expanded_window_edge_cuts_peak": "允许窗口内的边界仍有明显信号，需复核峰尾",
+    "window_edge_cuts_peak": "8 秒内的边界仍有明显信号，需复核峰尾",
+    "window10_edge_cuts_peak": "10 秒内的边界仍有明显信号，需复核峰尾",
+    "window14_edge_cuts_peak": "14 秒内的边界仍有明显信号，需复核峰尾",
     "missing_xic": "定量离子色谱缺失",
     "insufficient_scans_for_smoothing": "色谱点不足，无法进行 9 点平滑",
     "missing_rt_search_region": "预期 RT 附近缺少采样",
@@ -34,6 +75,13 @@ REVIEW_LABELS = {
     "area_sensitive_to_boundary": "峰面积对边界敏感",
     "insufficient_fragments": "可用碎片数不足",
     "incompatible_scan_grids": "扫描时间无法对齐",
+    "ms1_boundary_missing": "MS1 无有效积分边界，MS2 无同步窗口",
+    "ms1_boundary_needs_review": "沿用待复核的 MS1 积分边界",
+    "ms2_reference_window_uncovered": "MS2 色谱未完全覆盖 MS1 积分窗口",
+    "ms2_reference_window_insufficient_scans": "MS1 积分窗口内 MS2 采样点数不足",
+    "ms2_reference_boundary_shift": "Skyline 实际 MS2 边界偏离 MS1 超过一个采样周期",
+    "ms2_reference_boundary_unavailable": "Skyline 未返回 MS2 同步积分边界",
+    "rt_drift_limited_anchors": "RT 校正缺少足够独立锚点，需复核候选峰",
 }
 
 REPORT_COLUMNS = [
@@ -481,7 +529,128 @@ def label_free_preset(level, *, rt_center=0.0, rt_window=None, smooth=True, rt_s
     return preset
 
 
-def propose_target_window(level, traces, target, *, smooth=True, rt_search_half_width_s=18, rt_filter=None):
+ALGORITHM3_RULES = dict(max_width_s=8.0, minimum_valley_drop=0.30,
+                        minimum_peak_separation_scans=3, minimum_relative_height=0.35)
+
+
+ALGORITHM4_RULES = ALGORITHM3_RULES | dict(isolated_max_width_s=10.0, peak_foot_fraction=0.05)
+ALGORITHM5_RULES = ALGORITHM3_RULES | dict(max_width_s=10.0, peak_foot_fraction=0.05)
+ALGORITHM8_RULES = ALGORITHM5_RULES | dict(max_width_s=14.0)
+ALGORITHM5_MS2_RULES = ALGORITHM5_RULES | dict(minimum_peak_separation_s=1.2)
+
+
+def _bounded_single_peak_window(times, raw, signal, search, limits, reference, preset, rules, *, level):
+    if not search:
+        return dict(status="no_window", reasons=["missing_rt_search_region"], boundaries_min=None)
+
+    independent = preset[f"independent_{level}"]
+    minimum_scans = independent["minimum_scans"]
+    low, high = limits
+    baseline = max(0.0, sorted(signal[i] for i in search)[len(search) // 10])
+    strongest = max(signal[i] for i in search) - baseline
+    candidates = [
+        i for i in search if 0 < i < len(signal) - 1 and strongest > 0
+        and signal[i] - baseline >= rules["minimum_relative_height"] * strongest
+        and signal[i - 1] < signal[i] >= signal[i + 1]
+    ]
+    # Consider neighbors in RT order and collapse shallow shoulders into one peak.
+    peaks, valleys = [], []
+    for peak in candidates:
+        if not peaks:
+            peaks.append(peak)
+            continue
+        previous = peaks[-1]
+        valley = min(range(previous, peak + 1), key=signal.__getitem__)
+        lower_height = min(signal[previous], signal[peak]) - baseline
+        if (peak - previous >= rules["minimum_peak_separation_scans"]
+                and times[peak] - times[previous] >= rules.get("minimum_peak_separation_s", 0.0)
+                and min(signal[previous], signal[peak]) - signal[valley] >=
+                rules["minimum_valley_drop"] * lower_height):
+            peaks.append(peak)
+            valleys.append(valley)
+        elif signal[peak] > signal[previous]:
+            peaks[-1] = peak
+
+    if not peaks:
+        return dict(status="no_window", reasons=["no_single_peak_window"], boundaries_min=None)
+
+    # Select the closest candidate to the reference RT and retain alternatives for review.
+    peak = min(peaks, key=lambda i: (abs(times[i] - reference), -signal[i]))
+    position = peaks.index(peak)
+    max_width = rules["max_width_s"]
+    left_valley = valleys[position - 1] if position else None
+    right_valley = valleys[position] if position < len(valleys) else None
+
+    # A recognized separation valley is a valid edge even when still above baseline.
+    # Prefer low-signal edges and the widest window when otherwise tied.
+    def edge_fraction(i):
+        return max(0.0, signal[i] - baseline) / (signal[peak] - baseline)
+
+    def edge_cost(i, valley):
+        return 0.0 if i == valley else edge_fraction(i)
+
+    def candidate_windows(width):
+        left = max(bisect_left(times, max(low, times[peak] - width)), left_valley or 0)
+        right = min(bisect_right(times, min(high, times[peak] + width)) - 1,
+                    right_valley if right_valley is not None else len(times) - 1)
+        return (
+            (start, end) for start in range(left, peak)
+            for end in range(max(peak + 1, start + minimum_scans - 1), right + 1)
+            if times[end] - times[start] <= width
+        )
+
+    bounds = min(candidate_windows(max_width), default=None, key=lambda pair: (
+        edge_cost(pair[0], left_valley) + edge_cost(pair[1], right_valley),
+        times[pair[0]] - times[pair[1]],
+    ))
+    edge_limit = independent["preferred_max_edge_fraction"]
+    expanded_width = rules.get("isolated_max_width_s")
+    foot_fraction = rules.get("peak_foot_fraction")
+    if foot_fraction is not None and not valleys and (
+            expanded_width is None or bounds is None or max(map(edge_fraction, bounds)) > edge_limit):
+        # Prefer a window with two peak feet supported by the untransformed XIC.
+        raw_baseline = max(0.0, sorted(raw[i] for i in search)[len(search) // 10])
+        raw_height = max(raw[i] for i in in_range(times, times[peak] - max_width / 2,
+                                                 times[peak] + max_width / 2)) - raw_baseline
+        raw_ceiling = raw_baseline + edge_limit * raw_height
+        feet = (
+            (start, end) for start, end in candidate_windows(expanded_width or max_width)
+            if raw_height > 0
+            and max(edge_fraction(start), edge_fraction(end)) <= foot_fraction
+            and max(raw[start], raw[end]) <= raw_ceiling
+        )
+        bounds = min(feet, default=bounds, key=lambda pair: (
+            times[pair[1]] - times[pair[0]], edge_fraction(pair[0]) + edge_fraction(pair[1]),
+        ))
+
+    diagnostics = dict(apex_min=times[peak] / 60, reference_rt_min=reference / 60,
+                       candidate_apices_min=[times[i] / 60 for i in peaks])
+    if expanded_width is not None:
+        diagnostics["expanded_window"] = bounds is not None and (times[bounds[1]] - times[bounds[0]]) > max_width
+    if bounds is None:
+        return dict(status="no_window", reasons=["no_single_peak_window"], boundaries_min=None, **diagnostics)
+    start, end = bounds
+    reasons = ["adjacent_peak"] if valleys else []
+    if max(edge_cost(start, left_valley), edge_cost(end, right_valley)) > edge_limit:
+        if max_width in (10.0, 14.0):
+            reasons.append(f"window{int(max_width)}_edge_cuts_peak")
+        else:
+            reasons.append("expanded_window_edge_cuts_peak" if expanded_width is not None and not valleys
+                           else "window_edge_cuts_peak")
+    sensitivity = _area_sensitivity(times, raw, start, end, preset["review"]["boundary_perturbation_scans"])
+    if sensitivity is None or sensitivity > preset["review"]["maximum_neighbor_ratio_change"]:
+        reasons.append("area_sensitive_to_boundary")
+    return dict(
+        status="review" if reasons else "passes_screening", reasons=reasons,
+        boundaries_min=[times[start] / 60, times[end] / 60],
+        scans=end - start + 1, width_s=round(times[end] - times[start], 4),
+        edge_fraction=round(max(edge_fraction(start), edge_fraction(end)), 4),
+        **diagnostics,
+    )
+
+
+def propose_target_window(level, traces, target, *, smooth=True, rt_search_half_width_s=18,
+                          rt_filter=None, batch_reference=None, single_peak_rules=None):
     """Propose peak integration boundaries for one label-free target in one replicate."""
     if not traces:
         return dict(status="no_window", reasons=["missing_xic"], boundaries_min=None)
@@ -507,6 +676,10 @@ def propose_target_window(level, traces, target, *, smooth=True, rt_search_half_
     else:
         signal = raw
 
+    if single_peak_rules is not None and level == "ms1":
+        return _bounded_single_peak_window(times, raw, signal, in_range(times, search_low, search_high),
+                                           (low, high), batch_reference, preset, single_peak_rules, level=level)
+
     peak = _apex(times, signal, search_low, search_high)
     if peak is None:
         return dict(status="no_window", reasons=["missing_rt_search_region"], boundaries_min=None)
@@ -530,6 +703,12 @@ def propose_target_window(level, traces, target, *, smooth=True, rt_search_half_
                             if peak is None:
                                 return dict(status="no_window", reasons=["missing_rt_search_region"],
                                             boundaries_min=None)
+
+    if single_peak_rules is not None:
+        pick = _bounded_single_peak_window(times, raw, signal, in_range(times, search_low, search_high),
+                                           (low, high), batch_reference, preset, single_peak_rules, level=level)
+        pick["smoothing_points"] = smoothing_points
+        return pick
 
     used_valley = False
     if smooth:
@@ -576,17 +755,90 @@ def propose_target_window(level, traces, target, *, smooth=True, rt_search_half_
     )
 
 
+def _follow_ms1_window(traces, measurement, ms1_pick, preset):
+    """Use the saved MS1 result boundaries, regardless of the MS2 peak apex."""
+    start, end = measurement.get("start"), measurement.get("end")
+    if (not ms1_pick.get("boundaries_min") or start is None or end is None
+            or not math.isfinite(start) or not math.isfinite(end) or end <= start):
+        return dict(status="no_window", reasons=["ms1_boundary_missing"], boundaries_min=None)
+    reference = [start, end]
+    aligned = _align_composite(traces) if traces else None
+    if aligned is None:
+        return dict(status="no_window",
+                    reasons=["missing_xic" if not traces else "incompatible_scan_grids"],
+                    boundaries_min=None, ms1_boundaries_min=reference)
+    times, raw = aligned
+    low, high = start * 60, end * 60
+    indices = in_range(times, low, high)
+    if len(indices) < 2:
+        return dict(status="no_window", reasons=["ms2_reference_window_insufficient_scans"],
+                    boundaries_min=None, ms1_boundaries_min=reference)
+
+    first, last = indices.start, indices.stop - 1
+    cycle = median(b - a for a, b in zip(times, times[1:]))
+    apex = max(indices, key=raw.__getitem__)
+    reasons = []
+    if ms1_pick.get("status") == "review" or (measurement.get("area") or 0) <= 0:
+        reasons.append("ms1_boundary_needs_review")
+    if low < times[0] - cycle / 2 or high > times[-1] + cycle / 2:
+        reasons.append("ms2_reference_window_uncovered")
+    if len(indices) < preset["independent_ms2"]["minimum_scans"]:
+        reasons.append("ms2_reference_window_insufficient_scans")
+    sensitivity = _area_sensitivity(times, raw, first, last, preset["review"]["boundary_perturbation_scans"])
+    if sensitivity is None or sensitivity > preset["review"]["maximum_neighbor_ratio_change"]:
+        reasons.append("area_sensitive_to_boundary")
+    return dict(status="review" if reasons else "passes_screening", reasons=reasons,
+                boundaries_min=reference, ms1_boundaries_min=reference, width_s=round(high - low, 4),
+                apex_min=times[apex] / 60, scans=len(indices), cycle_s=cycle,
+                area_sensitivity=round(sensitivity, 4) if sensitivity is not None else None)
+
+
+def record_ms2_reference_offsets(picks, measurements):
+    """Record any scan-grid rounding after Skyline applies the requested shared boundaries."""
+    for (replicate, target_id), stats in measurements.items():
+        pick = picks[f"{target_id}|{replicate}"]
+        bounds = pick.get("boundaries_min")
+        actual = [stats.get("start"), stats.get("end")]
+        if not bounds:
+            continue
+        if any(value is None for value in actual):
+            pick["reasons"].append("ms2_reference_boundary_unavailable")
+            pick["status"] = "review"
+            continue
+        offsets = [(value - reference) * 60 for value, reference in zip(actual, bounds)]
+        pick.update(actual_boundaries_min=actual, boundary_offsets_s=[round(value, 5) for value in offsets])
+        if max(map(abs, offsets)) > pick["cycle_s"] + 0.001:
+            pick["reasons"].append("ms2_reference_boundary_shift")
+            pick["status"] = "review"
+
+
 def plan_level_boundaries(level, xic_path, targets, replicates, *, smooth=True,
-                          rt_search_half_width_s=18, rt_filter=None):
+                          rt_search_half_width_s=18, rt_filter=None, algorithm_id=None,
+                          ms1_reference=None):
     """Compute boundaries for every (target_id, replicate) on MS1 or MS2."""
     traces, raw_sequences = read_chromatograms(xic_path)
     picks = {}
     bound_sequences = {}
+    follows_ms1 = algorithm_id == LABEL_FREE_MS2_ALGORITHM6
+    uses_preset_rt = level == "ms1" and algorithm_id in (LABEL_FREE_MS1_ALGORITHM7, LABEL_FREE_MS1_ALGORITHM8)
+    if follows_ms1 and (level != "ms2" or ms1_reference is None):
+        raise ValueError("MS2 算法6需要同批次完成的 MS1 积分结果")
+    preset = label_free_preset(level, rt_center=0.0, rt_window=None, smooth=smooth,
+                               rt_search_half_width_s=rt_search_half_width_s)
+    single_peak_rules = {
+        LABEL_FREE_MS1_ALGORITHM3: ALGORITHM3_RULES,
+        LABEL_FREE_MS1_ALGORITHM4: ALGORITHM4_RULES,
+        LABEL_FREE_MS1_ALGORITHM5: ALGORITHM5_RULES,
+        LABEL_FREE_MS1_ALGORITHM7: ALGORITHM5_RULES,
+        LABEL_FREE_MS1_ALGORITHM8: ALGORITHM8_RULES,
+        LABEL_FREE_MS2_ALGORITHM5: ALGORITHM5_MS2_RULES,
+    }.get(algorithm_id) if algorithm_id in ALGORITHMS and ALGORITHMS[algorithm_id].level == level else None
     for target in targets:
         tid = target["target_id"]
         cseq = canonical(target["sequence"])
         z = target["charge"]
         bound_sequences[tid] = raw_sequences.get((cseq, z), target["sequence"])
+        by_rep = {}
         for rep_name, sample in replicates:
             fname = Path(sample["path"]).name
             items = traces.get((fname, cseq, z), ())
@@ -594,12 +846,44 @@ def plan_level_boundaries(level, xic_path, targets, replicates, *, smooth=True,
                 items = [tr for tr in items if tr["fragment"] == "precursor"]
             else:
                 items = [tr for tr in items if tr["fragment"] != "precursor"]
+            if follows_ms1:
+                key = f"{tid}|{rep_name}"
+                picks[key] = _follow_ms1_window(
+                    items, ms1_reference["measurements"].get((rep_name, tid), {}),
+                    ms1_reference["plan"].get(key, {}), preset,
+                )
+                continue
+            by_rep[rep_name] = items
             picks[f"{tid}|{rep_name}"] = propose_target_window(
                 level, items, target, smooth=smooth,
                 rt_search_half_width_s=rt_search_half_width_s, rt_filter=rt_filter,
+                batch_reference=target["rt"] * 60 if uses_preset_rt else None,
+                single_peak_rules=single_peak_rules if uses_preset_rt else None,
             )
-    preset = label_free_preset(level, rt_center=0.0, rt_window=None, smooth=smooth,
-                               rt_search_half_width_s=rt_search_half_width_s)
+        if single_peak_rules is not None and not uses_preset_rt:
+            anchors = [picks[f"{tid}|{name}"]["apex_min"] for name in by_rep
+                       if picks[f"{tid}|{name}"].get("boundaries_min") is not None]
+            reference = 60 * (median(anchors) if len(anchors) >= 3 else target["rt"])
+            for name, items in by_rep.items():
+                picks[f"{tid}|{name}"] = propose_target_window(
+                    level, items, target, smooth=True, rt_search_half_width_s=rt_search_half_width_s,
+                    rt_filter=rt_filter, batch_reference=reference, single_peak_rules=single_peak_rules,
+                )
+    if follows_ms1:
+        preset.update(name=ALGORITHMS[algorithm_id].name,
+                      algorithm6=dict(boundary_source="ms1_skyline_result", missing_reference="no_window"))
+    elif single_peak_rules is not None:
+        rules_key = {
+            LABEL_FREE_MS1_ALGORITHM3: "algorithm3",
+            LABEL_FREE_MS1_ALGORITHM4: "algorithm4",
+            LABEL_FREE_MS1_ALGORITHM5: "algorithm5",
+            LABEL_FREE_MS1_ALGORITHM7: "algorithm7",
+            LABEL_FREE_MS1_ALGORITHM8: "algorithm8",
+            LABEL_FREE_MS2_ALGORITHM5: "algorithm5",
+        }[algorithm_id]
+        preset.update(name=ALGORITHMS[algorithm_id].name, **{rules_key: single_peak_rules.copy()})
+        if uses_preset_rt:
+            preset[rules_key]["reference_rt_source"] = "acquisition_preset"
     return preset, picks, bound_sequences
 
 

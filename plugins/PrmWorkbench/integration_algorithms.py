@@ -26,6 +26,7 @@ class IntegrationAlgorithm:
     name: str
     plan: Callable | None = None
     level: str | None = None
+    label_free_only: bool = False
 
 
 def prepare_template(source, destination, level, quantitation, *, im_centers=None, expected_rt=None,
@@ -232,12 +233,33 @@ def write_boundaries(path, replicates, picks, *, label=None):
 DEFAULT_ALGORITHM = "skyline"
 ALGORITHM_LEVELS = ("ms1", "ms2")
 DEFAULT_OXT_ALGORITHMS = {level: f"custom2_smooth_{level}" for level in ALGORITHM_LEVELS}
+LABEL_FREE_MS1_ALGORITHM3 = "custom3_smooth_ms1"
+LABEL_FREE_MS1_ALGORITHM4 = "custom4_smooth_ms1"
+LABEL_FREE_MS1_ALGORITHM5 = "custom5_smooth_ms1"
+LABEL_FREE_MS1_ALGORITHM7 = "custom7_rt_corrected_ms1"  # Stable ID for existing saved presets.
+LABEL_FREE_MS1_ALGORITHM8 = "custom8_preset_rt_ms1"
+LABEL_FREE_MS2_ALGORITHM5 = "custom5_smooth_ms2"
+LABEL_FREE_MS2_ALGORITHM6 = "custom6_follow_ms1_ms2"
 ALGORITHMS = {
     DEFAULT_ALGORITHM: IntegrationAlgorithm("Skyline 自动积分"),
     "custom1_ms1": IntegrationAlgorithm("自定义算法1（MS1）", custom_plan, "ms1"),
     "custom2_smooth_ms1": IntegrationAlgorithm("自定义平滑算法2", partial(custom_plan, smooth=True), "ms1"),
+    LABEL_FREE_MS1_ALGORITHM3: IntegrationAlgorithm("自定义平滑算法3（限宽 8 秒）", level="ms1",
+                                                   label_free_only=True),
+    LABEL_FREE_MS1_ALGORITHM4: IntegrationAlgorithm("自定义平滑算法4（单峰弹性限宽）", level="ms1",
+                                                   label_free_only=True),
+    LABEL_FREE_MS1_ALGORITHM5: IntegrationAlgorithm("自定义平滑算法5（限宽 10 秒）", level="ms1",
+                                                   label_free_only=True),
+    LABEL_FREE_MS1_ALGORITHM7: IntegrationAlgorithm("自定义算法7（按采集预设 RT 选峰，限宽 10 秒）", level="ms1",
+                                                   label_free_only=True),
+    LABEL_FREE_MS1_ALGORITHM8: IntegrationAlgorithm("自定义算法8（按采集预设 RT 选峰，限宽 14 秒）", level="ms1",
+                                                   label_free_only=True),
     "custom1_ms2": IntegrationAlgorithm("自定义算法1（MS2）", custom_plan, "ms2"),
     "custom2_smooth_ms2": IntegrationAlgorithm("自定义平滑算法2", partial(custom_plan, smooth=True), "ms2"),
+    LABEL_FREE_MS2_ALGORITHM5: IntegrationAlgorithm("自定义平滑算法5（限宽 10 秒）", level="ms2",
+                                                   label_free_only=True),
+    LABEL_FREE_MS2_ALGORITHM6: IntegrationAlgorithm("自定义算法6（跟随 MS1 积分边界）", level="ms2",
+                                                   label_free_only=True),
 }
 
 
@@ -279,7 +301,8 @@ def algorithm_ids(value, *, paired_template, dual_route=None):
         if is_dual and key == DEFAULT_ALGORITHM:
             key = DEFAULT_OXT_ALGORITHMS[level]
         algorithm = ALGORITHMS.get(key) if isinstance(key, str) else None
-        if algorithm is None or algorithm.level != (level if is_dual else None):
+        if (algorithm is None or algorithm.level != (level if is_dual else None)
+                or (algorithm.label_free_only and (paired_template or not is_dual))):
             raise ValueError(f"{level.upper()} 积分算法不适用于当前模板")
         selected[level] = key
     return selected

@@ -247,7 +247,10 @@ class LabelFreeTests(unittest.TestCase):
                 '<srm_settings format_version="26.1"><settings_summary name="LF">'
                 '<measured_results>'
                 f'<replicate name="WT1"><sample_file id="f1" file_path="{sample_d}" sample_name="WT1" /></replicate>'
-                '</measured_results></settings_summary></srm_settings>'
+                '</measured_results></settings_summary>'
+                f'<peptide_list label_name="T01_z2"><peptide sequence="{seq}">'
+                f'<precursor charge="2" modified_sequence="{seq}" />'
+                '</peptide></peptide_list></srm_settings>'
             )
             for lvl in ("ms1", "ms2"):
                 (folder / lvl / "automatic.sky").write_text(sky_xml, encoding="utf-8")
@@ -498,11 +501,17 @@ class LabelFreeTests(unittest.TestCase):
             self.assertLessEqual(max(gw_all, gh_all), 14500)
             self.assertGreater(gw_one, gh_one)  # 17 samples -> 5x4 landscape grid
 
-            # DesktopApi base64 endpoints accept target_id
+            # Area plots remain base64; chromatograms use the local tiled viewer.
             b64_area = api.ratio_plot(run_id, target_id="T01_z2")
-            b64_peak = api.peak_grid(run_id, "ms1", target_id="T02_z2")
+            tiles = api.peak_grid(run_id, "ms1", target_id="T02_z2")
             self.assertTrue(b64_area.startswith("data:image/png;base64,"))
-            self.assertTrue(b64_peak.startswith("data:image/png;base64,"))
+            self.assertEqual((tiles["width"], tiles["height"]), (gw_one, gh_one))
+            self.assertTrue(tiles["url"].startswith("http://127.0.0.1:"))
+            import urllib.request
+            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(tiles["url"] + "0-0-0.png") as response:
+                self.assertEqual(response.read(8), b"\x89PNG\r\n\x1a\n")
+            api._plot_server.server.shutdown()
+            api._plot_server.server.server_close()
 
             # Report export ZIP includes Skyline .sky / .skyd / .sky.view bundles
             import zipfile

@@ -1,8 +1,8 @@
-# PRM-PASS v1.6.6
+# PRM-PASS v1.7.0
 
-双击 **PRM-PASS-v1.6.6.exe** 启动（原生 Windows 可执行启动程序，无命令行黑窗闪现）。本机启动需要 64 位 Python 3.12、Microsoft Edge WebView2 和可运行的 SkylineCmd。React 界面已构建，pywebview 运行库已放在 `runtime`，日常使用可离线。模板和配置保存在 `data`。
+双击 **PRM-PASS-v1.7.0.exe** 启动（原生 Windows 可执行启动程序，无命令行黑窗闪现）。本机启动需要 64 位 Python 3.12、Microsoft Edge WebView2 和可运行的 SkylineCmd。React 界面已构建，pywebview 运行库已放在 `runtime`，日常使用可离线。模板和配置保存在 `data`。
 
-在命令行运行 `.\PRM-PASS-v1.6.6.exe --check` 可以检查当前界面、SkylineCmd 和绘图依赖。
+在命令行运行 `.\PRM-PASS-v1.7.0.exe --check` 可以检查当前界面、SkylineCmd 和绘图依赖。
 
 维护、复现和迁移说明见 [交接文档](HANDOFF.md)。
 
@@ -48,7 +48,7 @@ OXT 任务包含独立的 `ms1` 和 `ms2` 目录。`run.json` 记录模板版本
 
 ## 从 GitHub 源码启动
 
-在 Windows 安装 64 位 Python 3.12 和 Node.js 24，并在项目目录运行以下命令。构建完成后双击 **PRM-PASS-v1.6.6.exe**。
+在 Windows 安装 64 位 Python 3.12 和 Node.js 24，并在项目目录运行以下命令。构建完成后双击 **PRM-PASS-v1.7.0.exe**。
 
 ```powershell
 python -m pip install -r requirements.txt --target runtime

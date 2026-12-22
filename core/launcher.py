@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from collections import deque
 from datetime import datetime
 from pathlib import Path
@@ -37,6 +38,10 @@ def _process_tree_pids(root_pid: int) -> set[int]:
             ]
 
         kernel32 = ctypes.windll.kernel32
+        kernel32.CreateToolhelp32Snapshot.restype = ctypes.wintypes.HANDLE
+        kernel32.Process32FirstW.argtypes = [ctypes.wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+        kernel32.Process32NextW.argtypes = [ctypes.wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+        kernel32.CloseHandle.argtypes = [ctypes.wintypes.HANDLE]
         snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
         if snap == ctypes.wintypes.HANDLE(-1).value:
             return pids
@@ -62,14 +67,14 @@ def _process_tree_pids(root_pid: int) -> set[int]:
     return pids
 
 
-def _focus_windows_for_pid(pid: int) -> bool:
-    """Bring the top-level visible window of a running process (or its child, e.g. PyInstaller onefile) to the foreground."""
+def _visible_windows_for_pid(pid: int) -> list[int]:
+    """Find titled top-level windows, including those owned by a packaged app's child process."""
     if sys.platform != 'win32' or not pid:
-        return False
+        return []
     user32 = ctypes.windll.user32
     target_pids = _process_tree_pids(pid)
     found: list[int] = []
-    EnumWindowsProc = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.wintypes.HWND, ctypes.wintypes.LPARAM)
+    EnumWindowsProc = ctypes.WINFUNCTYPE(ctypes.wintypes.BOOL, ctypes.wintypes.HWND, ctypes.wintypes.LPARAM)
 
     def _cb(hwnd, _lparam):
         if not user32.IsWindowVisible(hwnd):
@@ -80,13 +85,22 @@ def _focus_windows_for_pid(pid: int) -> bool:
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(proc_id))
         if proc_id.value in target_pids:
             found.append(hwnd)
-            return False
         return True
 
     try:
         user32.EnumWindows(EnumWindowsProc(_cb), 0)
+        return found
+    except OSError:
+        return []
+
+
+def _focus_windows_for_pid(pid: int) -> bool:
+    """Bring the top-level visible window of a running process or its child to the foreground."""
+    try:
+        found = _visible_windows_for_pid(pid)
         if not found:
             return False
+        user32 = ctypes.windll.user32
         hwnd = found[0]
         if user32.IsIconic(hwnd):
             user32.ShowWindow(hwnd, 9)  # SW_RESTORE
@@ -94,6 +108,32 @@ def _focus_windows_for_pid(pid: int) -> bool:
         return True
     except Exception:
         return False
+
+
+def _correct_light_title_bars(proc: subprocess.Popen) -> None:
+    """Correct top-level Windows captions while the launched application is starting."""
+    try:
+        set_attribute = ctypes.windll.dwmapi.DwmSetWindowAttribute
+        set_attribute.argtypes = [
+            ctypes.wintypes.HWND, ctypes.wintypes.DWORD, ctypes.c_void_p, ctypes.wintypes.DWORD,
+        ]
+    except (OSError, AttributeError):
+        return
+
+    light = ctypes.wintypes.BOOL(False)
+    deadline = time.monotonic() + 40
+    first_seen: dict[int, float] = {}
+    while (now := time.monotonic()) < deadline:
+        windows = _visible_windows_for_pid(proc.pid)
+        if not windows and proc.poll() is not None:
+            return
+        for hwnd in windows:
+            if now - first_seen.setdefault(hwnd, now) > 2:
+                continue
+            # Some WebView2 hosts opt into a dark caption after showing their window.
+            if set_attribute(hwnd, 20, ctypes.byref(light), ctypes.sizeof(light)) != 0:
+                set_attribute(hwnd, 19, ctypes.byref(light), ctypes.sizeof(light))
+        time.sleep(0.2 if now < deadline - 33 else 0.5)
 
 
 class ToolboxLauncher:
@@ -268,6 +308,13 @@ class ToolboxLauncher:
                 lines.append(f'[PASS Studio] 窗口进程已退出（退出码 {code}）')
 
         threading.Thread(target=_pump, daemon=True).start()
+        if (
+            sys.platform == 'win32'
+            and theme_variant == 'light'
+            and (spec.get('group') == 'pass' or spec.get('kind') == 'external')
+            and tid != 'prosearch-pass'  # ProSearch already manages its own title bar and theme override.
+        ):
+            threading.Thread(target=_correct_light_title_bars, args=(proc,), daemon=True).start()
         return {'alreadyRunning': False, 'pid': proc.pid, 'label': label}
 
     def stop(self, tool_id: str) -> dict:

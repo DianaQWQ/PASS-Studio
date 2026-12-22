@@ -3,14 +3,18 @@ from collections import defaultdict
 import csv
 import math
 import os
+import re
+import shutil
 from pathlib import Path, PureWindowsPath
 from tempfile import NamedTemporaryFile
+from PIL import Image
 
 from inputs import canonical
 import label_free
 from ms1_boundaries import savitzky_golay
 import oxt
 from peak_rules import in_range
+from plot_tiles import prepare_tiles
 from ratio_plot import (
     _affix_note, _compact_area, meaningful_target_name,
     ordered_samples, short_sample_labels, strip_common_affixes,
@@ -20,6 +24,7 @@ from templates import read_json
 PEAK_GRID_MS1 = "peak-grid-ms1.png"
 PEAK_GRID_MS2 = "peak-grid-ms2.png"
 PEAK_GRIDS = {"ms1": PEAK_GRID_MS1, "ms2": PEAK_GRID_MS2}
+LABEL_FREE_RT_AXIS_VERSION = "centered-shared-width-v1-preset-rt"
 MAX_PLOT_PX = 14000
 
 _short_sample_labels = short_sample_labels
@@ -38,17 +43,23 @@ def _fonts():
     return language, bold
 
 
-def _save_figure(figure, destination, dpi):
+def _save_figure(figure, destination, dpi, *, metadata=None):
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
     try:
         with NamedTemporaryFile(dir=destination.parent, prefix=".grid-", suffix=".tmp", delete=False) as stream:
             temporary = Path(stream.name)
-            figure.savefig(stream, format="png", dpi=dpi)
+            figure.savefig(stream, format="png", dpi=dpi, metadata=metadata)
         temporary.replace(destination)
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
+    # Save the display assets at the same time as the analytical PNG.
+    # Existing plots can also be converted once when first opened.
+    try:
+        prepare_tiles(destination)
+    except (OSError, ValueError):
+        pass
 
 
 def _status_color(status):
@@ -66,6 +77,76 @@ def _float_or_none(value):
         return None
     parsed = float(value)
     return parsed if math.isfinite(parsed) else None
+
+
+def peak_grid_is_current(path, workflow):
+    """Invalidate label-free peak grids rendered before preset RT annotation."""
+    if not path.is_file():
+        return False
+    if workflow != "label_free":
+        return True
+    from PIL import Image
+    try:
+        with Image.open(path) as image:
+            return image.info.get("PRM-PASS RT Axis") == LABEL_FREE_RT_AXIS_VERSION
+    except (OSError, Image.DecompressionBombError):
+        return False
+
+
+def _label_free_rt_ranges(rows, preset_rts=None):
+    """Build one display range per precursor using both routes and all replicates."""
+    ranges = defaultdict(list)
+    expected = defaultdict(list)
+    for row in rows:
+        tid = row["target_id"]
+        for level in ("ms1", "ms2"):
+            start = _float_or_none(row.get(f"{level}_start"))
+            end = _float_or_none(row.get(f"{level}_end"))
+            if start is not None and end is not None and end > start:
+                padding = max((end - start) * 0.65, 0.14)
+                ranges[tid].append((start - padding, end + padding))
+        rt = _float_or_none(row.get("expected_rt"))
+        if rt is not None:
+            expected[tid].append((rt - 0.35, rt + 0.35))
+
+    limits = {}
+    for tid in set(ranges) | set(expected):
+        windows = ranges.get(tid) or expected[tid]
+        low = max(0.0, min(start for start, _ in windows))
+        high = max(end for _, end in windows)
+        limits[tid] = (low, high)
+    for tid, rt in (preset_rts or {}).items():
+        low, high = limits.get(tid, (rt - 0.35, rt + 0.35))
+        limits[tid] = (max(0.0, min(low, rt - 0.04)), max(high, rt + 0.04))
+    return limits
+
+
+def _centered_label_free_rt_ranges(rows, shared_ranges, preset_rts, corrected_rts=None):
+    """Center each integration window while retaining one width per precursor."""
+    centers = {}
+    half_widths = {tid: (high - low) / 2 for tid, (low, high) in shared_ranges.items()}
+    for row in rows:
+        tid = row["target_id"]
+        if tid not in shared_ranges:
+            continue
+        route_centers = {}
+        for level in ("ms1", "ms2"):
+            start = _float_or_none(row.get(f"{level}_start"))
+            end = _float_or_none(row.get(f"{level}_end"))
+            if start is not None and end is not None and end > start:
+                route_centers[level] = (start + end) / 2
+        low, high = shared_ranges[tid]
+        default_center = preset_rts.get(tid, (low + high) / 2)
+        corrected_rt = (corrected_rts or {}).get((tid, row["replicate"]))
+        for level, other in (("ms1", "ms2"), ("ms2", "ms1")):
+            center = route_centers.get(level, route_centers.get(other, default_center))
+            centers[(tid, row["replicate"], level)] = center
+            if tid in preset_rts:
+                half_widths[tid] = max(half_widths[tid], abs(preset_rts[tid] - center) + 0.04)
+            if corrected_rt is not None:
+                half_widths[tid] = max(half_widths[tid], abs(corrected_rt - center) + 0.04)
+    return {key: (center - half_widths[key[0]], center + half_widths[key[0]])
+            for key, center in centers.items()}
 
 
 def _plan_label_free_grid(rows, *, single_target):
@@ -124,7 +205,8 @@ def _plan_label_free_grid(rows, *, single_target):
 
 
 def render_label_free_peak_grid(destination, level, xic_path, quant_rows, *,
-                                review_picks=None, algorithm_name=None, updated=False, target_id=None):
+                                review_picks=None, algorithm_name=None, updated=False, target_id=None,
+                                preset_rts=None, rt_drift_picks=None, traces=None):
     """Render a grid of (target, sample) chromatograms with SG curve and saved integration bounds."""
     try:
         from matplotlib.backends.backend_agg import FigureCanvasAgg
@@ -140,6 +222,14 @@ def render_label_free_peak_grid(destination, level, xic_path, quant_rows, *,
             raise ValueError(f"找不到靶标：{target_id}")
     if not rows:
         raise ValueError("没有可绘图的定量记录")
+    rows = [row for row in rows if not label_free.manually_deleted(row, level)]
+    if not rows:
+        figure = Figure(figsize=(8.5, 3.2), facecolor="white")
+        FigureCanvasAgg(figure)
+        language, _ = _fonts()
+        figure.text(0.5, 0.5, "无可展示的积分前体", fontproperties=language, ha="center", va="center", size=13)
+        _save_figure(figure, Path(destination), 175, metadata={"PRM-PASS RT Axis": LABEL_FREE_RT_AXIS_VERSION})
+        return
     xic_path = Path(xic_path)
     if not xic_path.is_file():
         raise ValueError(f"缺少色谱文件：{xic_path.name}")
@@ -148,10 +238,45 @@ def render_label_free_peak_grid(destination, level, xic_path, quant_rows, *,
         {(canonical(row["sequence"]), int(row["charge"])) for row in rows}
         if target_id else None
     )
-    traces, _ = label_free.read_chromatograms(xic_path, only_precursors=only_precursors)
+    if traces is None:
+        traces, _ = label_free.read_chromatograms(xic_path, only_precursors=only_precursors)
     language, bold = _fonts()
     is_ms1 = level == "ms1"
     prefix = "ms1" if is_ms1 else "ms2"
+    # The run's target snapshot retains the original acquisition RT in minutes.
+    # Older results and standalone renders can use the saved expected RT column.
+    preset_rts = preset_rts or {}
+    reference_rts = {}
+    corrected_rts = {}
+    for row in rows:
+        tid = row["target_id"]
+        rt = _float_or_none(preset_rts.get(tid, row.get("expected_rt")))
+        if rt is not None and rt > 0:
+            reference_rts[tid] = rt
+        rep = row["replicate"]
+        corrected = _float_or_none((rt_drift_picks or {}).get(f"{tid}|{rep}", {}).get("corrected_rt_min"))
+        if corrected is not None and corrected > 0:
+            corrected_rts[(tid, rep)] = corrected
+    rt_ranges = _label_free_rt_ranges(rows, reference_rts)
+
+    # Older result rows may lack both integration bounds and a scheduled RT.
+    # Use the recorded acquisition extent across the two routes for such targets.
+    fallback = {row["target_id"]: (canonical(row["sequence"]), int(row["charge"]))
+                for row in rows if row["target_id"] not in rt_ranges}
+    if fallback:
+        other_level = "ms2" if is_ms1 else "ms1"
+        other_xic = xic_path.parent.parent / other_level / xic_path.name
+        other_traces = (label_free.read_chromatograms(other_xic, only_precursors=set(fallback.values()))[0]
+                        if other_xic.is_file() else {})
+        for tid, key in fallback.items():
+            traces_for_target = [tr for data in (traces, other_traces)
+                                 for (_, seq, charge), items in data.items() if (seq, charge) == key
+                                 for tr in items if tr["times"]]
+            if traces_for_target:
+                rt_ranges[tid] = (min(tr["times"][0] for tr in traces_for_target) / 60,
+                                  max(tr["times"][-1] for tr in traces_for_target) / 60)
+
+    panel_rt_ranges = _centered_label_free_rt_ranges(rows, rt_ranges, reference_rts, corrected_rts)
 
     target_ids = list(dict.fromkeys(row["target_id"] for row in rows))
     single_target = bool(target_id) or len(target_ids) == 1
@@ -197,7 +322,11 @@ def render_label_free_peak_grid(destination, level, xic_path, quant_rows, *,
         main_title = f"{first['target_id']}{name_part} · {first.get('sequence', '')} ({first.get('charge', '')}+){mod_tag} · {route_label} 积分峰形（{len(rows)} 针）{algo_text}{upd_text}"
     else:
         main_title = f"{route_label} 积分峰形总览（{n_targets} 前体 × {n_samples} 针）{algo_text}{upd_text}"
-    subtitle = "蓝线：Savitzky–Golay 平滑色谱    灰虚线：原始色谱    浅蓝填充与黑虚线：实际积分区间    标题色：深灰=通过 / 橙=待复核 / 红=无窗口 / 青=手调更新"
+    subtitle = "蓝线：Savitzky–Golay 平滑色谱    灰虚线：原始色谱    浅蓝填充：实际积分区间    积分区间居中 · 同一前体横轴宽度统一    标题色：深灰=通过 / 橙=待复核 / 红=无窗口 / 青=手调更新"
+    if reference_rts:
+        subtitle += "\n红虚线：采集预设 RT (min)"
+    if corrected_rts:
+        subtitle += "    青色点线：逐针校正 RT (min)"
     if affix_text:
         subtitle += f"    样本名省略：{affix_text}"
 
@@ -230,7 +359,6 @@ def render_label_free_peak_grid(destination, level, xic_path, quant_rows, *,
         start_rt = _float_or_none(row.get(f"{prefix}_start"))
         end_rt = _float_or_none(row.get(f"{prefix}_end"))
         area = _float_or_none(row.get(f"{prefix}_area"))
-        exp_rt = _float_or_none(row.get("expected_rt"))
         status = row.get(f"{prefix}_integration_status") or ""
         pick = (review_picks or {}).get(f"{tid}|{rep}") or {}
         sg_pts = pick.get("smoothing_points") or 9
@@ -258,30 +386,44 @@ def render_label_free_peak_grid(destination, level, xic_path, quant_rows, *,
             fontproperties=bold, fontsize=8.8 if single_target else 7.6, color=title_color, pad=5,
         )
 
+        view = panel_rt_ranges.get((tid, rep, level))
+        if view is not None:
+            ax.set_xlim(*view)
+            ax.xaxis.set_major_locator(MaxNLocator(nbins=4))
+        preset_rt = reference_rts.get(tid)
+        if preset_rt is not None:
+            ax.axvline(preset_rt, color="#C62828", lw=1.25, ls="--", zorder=5)
+            right_side = view is not None and preset_rt > (view[0] + view[1]) / 2
+            ax.annotate(f"RT {preset_rt:.3f}", xy=(preset_rt, 1), xycoords=("data", "axes fraction"),
+                        xytext=(-3 if right_side else 3, -3), textcoords="offset points",
+                        ha="right" if right_side else "left", va="top", color="#B91C1C",
+                        fontsize=6.8 if single_target else 6.2, zorder=6)
+        corrected_rt = corrected_rts.get((tid, rep))
+        if corrected_rt is not None and (preset_rt is None or abs(corrected_rt - preset_rt) > 0.0001):
+            ax.axvline(corrected_rt, color="#0F766E", lw=1.25, ls=":", zorder=5)
+            right_side = view is not None and corrected_rt > (view[0] + view[1]) / 2
+            ax.annotate(f"RTc {corrected_rt:.3f}", xy=(corrected_rt, 1), xycoords=("data", "axes fraction"),
+                        xytext=(-3 if right_side else 3, -15), textcoords="offset points",
+                        ha="right" if right_side else "left", va="top", color="#0F766E",
+                        fontsize=6.8 if single_target else 6.2, zorder=6)
         if aligned is None:
             ax.text(0.5, 0.5, "无色谱数据", transform=ax.transAxes, ha="center", va="center",
                     fontproperties=language, fontsize=9, color="#64748B")
-            ax.set_xticks([])
+            if view is None:
+                ax.set_xticks([])
             ax.set_yticks([])
             continue
 
         times_s, raw = aligned
         sm = savitzky_golay(raw, sg_pts) if len(raw) >= 9 else list(raw)
 
-        if start_rt is not None and end_rt is not None and end_rt > start_rt:
-            width_min = end_rt - start_rt
-            pad_min = max(width_min * 0.65, 0.14)
-            view_low = (start_rt - pad_min) * 60.0
-            view_high = (end_rt + pad_min) * 60.0
-        elif exp_rt is not None:
-            view_low = (exp_rt - 0.35) * 60.0
-            view_high = (exp_rt + 0.35) * 60.0
-        else:
-            view_low, view_high = times_s[0], times_s[-1]
-
+        view_low, view_high = (value * 60.0 for value in view) if view else (times_s[0], times_s[-1])
         reg = in_range(times_s, view_low, view_high)
         if len(reg) < 2:
-            reg = range(len(times_s))
+            ax.text(0.5, 0.5, "该 RT 范围内无足够色谱数据", transform=ax.transAxes, ha="center",
+                    va="center", fontproperties=language, fontsize=9, color="#64748B")
+            ax.set_yticks([])
+            continue
 
         ts_min = [times_s[i] / 60.0 for i in reg]
         raw_vis = [raw[i] for i in reg]
@@ -300,7 +442,7 @@ def render_label_free_peak_grid(destination, level, xic_path, quant_rows, *,
         ymax = max(max(sm_vis, default=1.0), max(raw_vis, default=1.0), 1.0)
         ymin = min(0.0, min(sm_vis, default=0.0))
         ax.set_ylim(min(ymin * 1.08, -0.03 * ymax), ymax * 1.12)
-        ax.set_xlim(ts_min[0], ts_min[-1])
+        ax.set_xlim(view_low / 60.0, view_high / 60.0)
         ax.xaxis.set_major_locator(MaxNLocator(nbins=4))
         ax.yaxis.set_major_locator(MaxNLocator(nbins=4))
         ax.yaxis.set_major_formatter(FuncFormatter(_compact_area))
@@ -321,7 +463,9 @@ def render_label_free_peak_grid(destination, level, xic_path, quant_rows, *,
                       edgecolor="#CBD5E1", prop=legend_font, handlelength=1.4)
             legend_shown = True
 
-    _save_figure(figure, Path(destination), dpi)
+    _save_figure(figure, Path(destination), dpi, metadata={
+        "PRM-PASS RT Axis": LABEL_FREE_RT_AXIS_VERSION,
+    })
 
 
 def _read_oxt_xics_by_sample(xic_path, level):
@@ -489,7 +633,8 @@ def render_oxt_peak_grid(destination, level, xic_path, quant_rows, *,
     _save_figure(figure, Path(destination), dpi)
 
 
-def render_peak_grid_for_run(run, run_folder, level, destination, *, quant_rows=None, updated=False, target_id=None):
+def render_peak_grid_for_run(run, run_folder, level, destination, *, quant_rows=None, updated=False, target_id=None,
+                             traces=None):
     """Dispatch peak-grid rendering for either label_free or oxt runs."""
     if level not in PEAK_GRIDS:
         raise ValueError(f"不支持的级别：{level}")
@@ -502,9 +647,16 @@ def render_peak_grid_for_run(run, run_folder, level, destination, *, quant_rows=
     if run.get("workflow") == "label_free":
         review_path = run_folder / level / "integration-review.json"
         review_picks = read_json(review_path) if review_path.is_file() else {}
+        ms1_review_path = run_folder / "ms1" / "integration-review.json"
+        rt_drift_picks = (review_picks if level == "ms1" else read_json(ms1_review_path)
+                          if ms1_review_path.is_file() else {})
+        target_path = run_folder / "targets.json"
+        preset_rts = ({target["target_id"]: target["rt"] for target in read_json(target_path)
+                       if target.get("rt") is not None} if target_path.is_file() else {})
         render_label_free_peak_grid(
             destination, level, xic_path, quant_rows,
             review_picks=review_picks, algorithm_name=algo_name, updated=updated, target_id=target_id,
+            preset_rts=preset_rts, rt_drift_picks=rt_drift_picks, traces=traces,
         )
     elif run.get("workflow") == "oxt":
         render_oxt_peak_grid(
@@ -513,3 +665,67 @@ def render_peak_grid_for_run(run, run_folder, level, destination, *, quant_rows=
         )
     else:
         raise ValueError("积分峰形图仅适用于双路定量任务")
+
+
+def safe_target_tag(target_id):
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", str(target_id).strip()).strip("._")
+    if not cleaned:
+        raise ValueError("靶标编号无效")
+    return cleaned
+
+
+def prepare_run_peak_grids(run, run_folder, output_folder, quant_rows, *, updated=False,
+                           previous_folder=None, previous_rows=None, progress=None):
+    """Prepare every overview and single-precursor PNG and its display tiles before publication."""
+    run_folder, output_folder = Path(run_folder), Path(output_folder)
+    workflow = run.get("workflow")
+    rows = list(quant_rows)
+    groups = defaultdict(list)
+    if workflow == "label_free":
+        for row in rows:
+            groups[row["target_id"]].append(row)
+    previous = defaultdict(list)
+    for row in previous_rows or ():
+        previous[row.get("target_id")].append(row)
+    unchanged = {tid for tid, group in groups.items() if group == previous.get(tid)}
+    visible = {level: label_free.visible_target_ids(rows, level) if groups else set() for level in PEAK_GRIDS}
+    total = sum(1 + len(visible[level]) for level in PEAK_GRIDS)
+    finished = 0
+    grids, errors = {}, []
+    for level, name in PEAK_GRIDS.items():
+        xic_path = run_folder / level / "chromatograms.tsv"
+        traces = None
+        plots = [(None, output_folder / name)] + [
+            (tid, output_folder / "plot-cache" / f"peak-{level}-{safe_target_tag(tid)}.png")
+            for tid in groups if tid in visible[level]
+        ]
+        for tid, path in plots:
+            if progress:
+                progress(finished, total, level, tid)
+            try:
+                if not peak_grid_is_current(path, workflow):
+                    if updated and previous_folder is not None and tid in unchanged:
+                        prior = Path(previous_folder) / path.relative_to(output_folder)
+                        if peak_grid_is_current(prior, workflow):
+                            path.parent.mkdir(parents=True, exist_ok=True)
+                            with NamedTemporaryFile(dir=path.parent, prefix=".grid-", suffix=".tmp", delete=False) as stream:
+                                temporary = Path(stream.name)
+                            try:
+                                shutil.copy2(prior, temporary)
+                                temporary.replace(path)
+                            finally:
+                                temporary.unlink(missing_ok=True)
+                    if not peak_grid_is_current(path, workflow):
+                        if workflow == "label_free" and traces is None:
+                            traces, _ = label_free.read_chromatograms(xic_path)
+                        render_peak_grid_for_run(run, run_folder, level, path, quant_rows=rows,
+                                                 updated=updated, target_id=tid, traces=traces)
+                prepare_tiles(path)
+                if tid is None:
+                    grids[level] = name
+                finished += 1
+            except (OSError, RuntimeError, ValueError, Image.DecompressionBombError) as error:
+                errors.append(f"{level.upper()} {tid or '总览'}: {error}")
+    if progress:
+        progress(finished, total, None, None)
+    return {"peak_grids": grids, "peak_grid_cache": {"ready": finished, "total": total, "errors": errors}}

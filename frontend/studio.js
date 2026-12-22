@@ -41,7 +41,7 @@
   };
 
   const state = {
-    version: '0.5.0',
+    version: '0.6.0',
     home: '',
     suite: { root: '', configDir: '', pluginsDir: '', portable: false },
     appearance: T.defaultAppearance(),
@@ -50,7 +50,7 @@
     runtimeTask: null,
     tools: [],
     auth: { authenticated: false, source: 'none', login: '', hasPat: false, detail: '' },
-    selfUpdate: { currentVersion: '0.5.0', repo: 'DianaQWQ/PASS-Studio', frozen: false, remote: null, installTask: null },
+    selfUpdate: { currentVersion: '0.6.0', repo: 'DianaQWQ/PASS-Studio', frozen: false, remote: null, installTask: null },
     prefs: { autoCheckUpdates: true, lastUpdateCheck: '', hasCustomOrder: false, previewMode: false },
     activeView: 'toolbox', // 'toolbox' | 'updates'
     activeFilter: 'all',   // 'all' | 'pass' | 'external' | 'running'
@@ -362,6 +362,11 @@
     document.querySelectorAll('.sidebar-link[data-filter]').forEach((btn) => {
       btn.classList.toggle('selected', state.activeView === 'toolbox' && btn.dataset.filter === state.activeFilter);
     });
+    const chat = state.activeView === 'assistant';
+    $('nav-ai').classList.toggle('selected', chat);
+    $('view-ai').hidden = !chat;
+    $('ai-history').hidden = !chat;
+    document.querySelector('.heading-actions').hidden = chat;
     $('nav-updates').classList.toggle('selected', state.activeView === 'updates');
 
     const allOk = totalEngines > 0 && readyEngines === totalEngines;
@@ -374,7 +379,10 @@
       external: '外部组学软件',
       running: '运行中窗口',
     };
-    if (state.activeView === 'updates') {
+    if (chat) {
+      $('header-title').textContent = 'AI 助手';
+      $('header-detail').textContent = '本地推理 · 确认后执行';
+    } else if (state.activeView === 'updates') {
       $('header-title').textContent = '更新与版本中心';
       $('header-detail').textContent = updateCount > 0 ? `${updateCount} 个可更新` : '工作台 + 4 个套件仓库';
     } else {
@@ -1603,7 +1611,7 @@
   function renderAll() {
     renderHeaderAndNav();
     if (state.activeView === 'toolbox') renderToolbox();
-    else renderUpdates();
+    else if (state.activeView === 'updates') renderUpdates();
     if (!$('settings').hidden) {
       renderEnginesSettings();
       renderLayoutSettings();
@@ -1641,6 +1649,13 @@
 
   // --- Wire Static Controls ---
   function bindEvents() {
+    $('nav-ai').onclick = () => {
+      state.activeView = 'assistant';
+      $('view-toolbox').hidden = true;
+      $('view-updates').hidden = true;
+      renderHeaderAndNav();
+      window.openAssistant();
+    };
     document.querySelectorAll('.sidebar-link[data-filter]').forEach((btn) => {
       btn.addEventListener('click', () => switchToToolbox(btn.dataset.filter));
     });
@@ -1927,7 +1942,7 @@
     bindEvents();
     try {
       const init = await api('studio_initialize');
-      state.version = init.version || '0.5.0';
+      state.version = init.version || '0.6.0';
       state.home = init.home || '';
       state.suite = init.suite || state.suite;
       state.appearance = T.normalizeAppearance(init.appearance || {});

@@ -1,10 +1,10 @@
 # PRM-PASS 交接文档
 
-本文对应 **PRM-PASS `v1.6.6`**。本机工作目录为 `D:\skyline\PrmWorkbench`。
+本文对应 **PRM-PASS `v1.7.0`**。本机工作目录为 `PASS-Studio/plugins/PrmWorkbench`。
 
 ## 启动和构建
 
-双击 `PRM-PASS-v1.6.6.exe`。运行需要 Windows、64 位 Python 3.12、Edge WebView2 和 SkylineCmd。当前工作台直接调用 SkylineCmd 完成提取和积分。已构建的前端入口为 `frontend/dist/index.html`，启动程序由 `build_launcher.py` 基于 `launcher/Program.cs` 与 `frontend/package.json` 版本号编译生成。
+双击 `PRM-PASS-v1.7.0.exe`。运行需要 Windows、64 位 Python 3.12、Edge WebView2 和 SkylineCmd。当前工作台直接调用 SkylineCmd 完成提取和积分。已构建的前端入口为 `frontend/dist/index.html`，启动程序由 `build_launcher.py` 基于 `launcher/Program.cs` 与 `frontend/package.json` 版本号编译生成。
 
 从全新源码部署时，在项目目录使用以下命令。已有 `runtime` 和 `frontend/node_modules` 时，可直接从前端构建命令开始。运行时所需 Python 依赖见 `requirements.txt`，本机验收使用 Python 3.12.10、Node.js 24.20.0 和 Skyline 26.1.0.266。
 
@@ -13,7 +13,7 @@ python -m pip install -r requirements.txt --target runtime
 npm.cmd --prefix frontend ci
 npm.cmd --prefix frontend run build
 python build_launcher.py
-& '.\PRM-PASS-v1.6.6.exe' --check
+& '.\PRM-PASS-v1.7.0.exe' --check
 ```
 
 `--check` 验证前端入口、SkylineCmd 能否执行及 Matplotlib 绘图后端。若需指定 SkylineCmd，在 **参数模板 → 本机 Skyline** 配置。更换本地源码或前端构建后，关闭工作台再重新启动，以载入新版代码。

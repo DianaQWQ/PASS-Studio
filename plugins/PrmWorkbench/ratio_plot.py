@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from textwrap import fill
+from label_free import manually_deleted
 
 RATIO_PLOT = "light-heavy-ratios.png"
 AREA_PLOT = "peak-areas.png"
@@ -232,6 +233,16 @@ def render_area_plot(destination, rows, algorithm_name=None, *, updated=False, t
     rows = list(rows)
     if not rows:
         raise ValueError("没有可绘图的定量结果")
+    rows = [row for row in rows if not all(manually_deleted(row, level) for level in ("ms1", "ms2"))
+            and (not target_id or target_id == (row.get("target_id") or f"{row.get('sequence', '')}_z{row.get('charge', '')}"))]
+    if not rows:
+        figure = Figure(figsize=(8.5, 3.2), facecolor="white")
+        FigureCanvasAgg(figure)
+        font_path = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts" / "msyh.ttc"
+        font = FontProperties(fname=font_path) if font_path.is_file() else FontProperties(family="Microsoft YaHei")
+        figure.text(0.5, 0.5, "无可展示的定量前体", fontproperties=font, ha="center", va="center", size=13)
+        _save_area_figure(figure, Path(destination), 175)
+        return
 
     targets_order = []
     by_target = {}
@@ -257,6 +268,8 @@ def render_area_plot(destination, rows, algorithm_name=None, *, updated=False, t
     series = []
     for key, label, color, shift in AREA_SERIES:
         level = key[:3]
+        if all(manually_deleted(row, level) for row in rows):
+            continue
         name = custom.get(level)
         if name:
             clean = name.removesuffix(f"（{level.upper()}）")
@@ -413,11 +426,16 @@ def render_area_plot(destination, rows, algorithm_name=None, *, updated=False, t
                          color=ink, pad=6, loc="left")
 
         maximum = 0.0
-        for key, _, color, shift in series:
+        panel_series = [entry for entry in series if any(not manually_deleted(row, entry[0][:3]) for row in t_rows.values())]
+        for key, _, color, shift in panel_series:
             level = key[:3]
+            if len(panel_series) == 1:
+                shift = 0
             bars = []
             for s_idx, (rep, _) in enumerate(sample_order):
                 row = t_rows.get(rep, {})
+                if not row or manually_deleted(row, level):
+                    continue
                 raw = row.get(key)
                 value = float(raw) if raw not in (None, "") else None
                 x = s_idx + shift
@@ -466,6 +484,11 @@ def render_area_plot(destination, rows, algorithm_name=None, *, updated=False, t
     figure.text(title_x, 0.16 / fig_h, "† 触发复核规则      — 无正峰或无候选窗口",
                 fontproperties=language, size=8.5, color=muted)
 
+    _save_area_figure(figure, Path(destination), dpi)
+
+
+def _save_area_figure(figure, destination, dpi):
+    destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
     try:
         with NamedTemporaryFile(dir=destination.parent, prefix=".area-", suffix=".tmp", delete=False) as stream:
