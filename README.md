@@ -1,4 +1,4 @@
-# PASS Studio v0.4.0
+# PASS Studio v0.5.0
 
 蛋白质组学统一桌面工具箱（Cage-Style Omics Desktop Toolbox）——便携单目录收纳所有自研插件与统一共享 Python 3.12 运行时，**工作站只需拷入单个 `PASS Studio.exe` 即可按需一键安装、SHA-256 校验、版本回滚与独立窗口启动**。
 
@@ -45,11 +45,11 @@ python scripts/release_tool.py proms-pass v2026.11.27.2 --proms-package <已验�
 
 ## 工作站极简部署（便携单目录模式）
 
-1. 在工作站新建任意目录，例如 `D:\PASS\`，仅拷入一个 [PASS Studio v0.4.0.exe](https://github.com/DianaQWQ/PASS-Studio/releases/latest) 并双击运行。
+1. 在工作站新建任意目录，例如 `D:\PASS\`，仅拷入一个 [PASS Studio v0.5.0.exe](https://github.com/DianaQWQ/PASS-Studio/releases/latest) 并双击运行。
 2. PASS Studio 会自动启用**便携单目录模式**，所有文件全部收敛在同级目录下，绝不散落到 C 盘或系统目录：
    ```text
    D:\PASS\
-   ├── PASS Studio v0.4.0.exe    # 唯一入口程序
+   ├── PASS Studio v0.5.0.exe    # 唯一入口程序
    ├── config\                   # toolbox.json / appearance.json / DPAPI 加密 Token / 图标缓存
    ├── runtime\python312\        # 统一共享便携 Python 3.12（含 matplotlib，一键自动部署）
    └── plugins\                  # 按需下载的独立插件与历史版本（自带 pass-plugin.json）
