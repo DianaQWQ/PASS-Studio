@@ -1,0 +1,4 @@
+.work/
+dist/
+runs/
+__pycache__/
