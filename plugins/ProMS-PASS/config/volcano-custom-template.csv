@@ -1,0 +1,4 @@
+﻿Gene name,Protein accession,FC,P-value
+Example_UP,Example_1,2,0.01
+Example_DOWN,Example_2,0.5,0.01
+Example_OTHER,Example_3,1,0.5

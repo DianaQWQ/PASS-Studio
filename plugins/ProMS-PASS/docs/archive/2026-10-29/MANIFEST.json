@@ -1,0 +1,43 @@
+{
+  "snapshot_date": "2026-10-29",
+  "purpose": "Historical original documents before consolidation; not current operating instructions.",
+  "original_root": "D:\\ProMS PASS\\workspace",
+  "files_sha256": {
+    "AGENTS.md": "04790417182b38482dc593b36caa991a55c060649fb76bb00802b1d28d509cd1",
+    "app/README.md": "faaad1133c770626726d2c8553b8faee7da347fbc62374e20230d58cc74c1517",
+    "config/README.md": "ae96da4731913f43bf480336d70a56fc629fd03991c725b3b2c48675757536cc",
+    "docs/compatibility-audit-20261023.md": "100f3a5e9bb83bfddd14795c9e706fcf46e1af9b9554a79f741cb702cd0c6670",
+    "docs/data-contract-resume.md": "864ccf6ab2ae6a5d6207456236b95b264e2b1c5bf5e1762208fcab6db1a5045a",
+    "docs/data-workbench.md": "c88fa73607bd55c4bf758ac2803e7bb052e1fbac1b27bc4f60314bfe01cbf063",
+    "docs/david-paired.md": "26ae3f5c2bca28f47f05bae738e7fb3345fd0812216390463302d2fd53f197c5",
+    "docs/go-kegg-integration.md": "b43807dc7181fa01c82eab972b8c4ea9ab6c801796dd18cbbb26227f2d495921",
+    "docs/graph-modules.md": "095d20d2f5df16fea519bed6100d05a7da05b966b971f10be76583d49320f19f",
+    "docs/loc-module-removed.md": "ca8e3b8a9866b412a6be9d03f9aeed6eda2433517f9969e374b6e8f251de2820",
+    "docs/maxquant-import.md": "2250c712a96fcbbdc2580be37937f9231258e919d827c93f00c05a11199738d8",
+    "docs/module-help.md": "6948554a1b6346ff5fbf5d58ed7d627a4f2e555a2ee8cb6620a703f7668a3bbc",
+    "docs/module-map.md": "e165a654023f5c708509627436d1e1768180defc9ebaf5254a6760f0d7d6f77c",
+    "docs/paper-style-export.md": "a71457a2468af06105d92fa704655b637a4d0e2f96a48d932e31e81bbe012042",
+    "docs/preparation-adapters.md": "4fd928e6c8bb17e230800102ddcd67510d92d3a882e5fc02a83445f399578bf7",
+    "docs/preset-batch.md": "d6497c8d0b3fdf4fff745a6ba31bc9c7d6db0f1488b35837ec4413f14e72f01e",
+    "docs/raw-preparation.md": "11d548ee6db9bbafd099b39efbdc57a0f2e6305e405b5a8b0b2190c7daffc474",
+    "docs/requirements.md": "561c39bfb80ded1dc88a2aab87773ef248aec60e92a8c98a0517bd0e6c74df1d",
+    "docs/results-library.md": "36ff31b2bc3bbb27789d3e8b6f85c49e1e16f4e25c2299c03b3f5f44514d13e6",
+    "docs/roadmap.md": "0a61326c693787de296a4ed39f8d872141379f382be0d73df891f085a541d54e",
+    "docs/validation.md": "88a1887f72cb233d5415eaa16963337500d03ef7c6ca30bbc529172128ae411f",
+    "docs/workspace-core.md": "a668d004904aceb29ea779c045524282522baff6b7c885b195c4bfa30a4a5647",
+    "LOCAL-WORKSPACE.md": "ec0335cd895bc1860af6284b5ccf679667f919a7498de0861360e9bea5cd5c3f",
+    "R/README.md": "6dcba1493ffbefdfff9be0584dc246c1f9cded4edf1460ff84e43b730a3aff74",
+    "README.md": "2ae2b43921494f1564e27443b1b0b4c4094d60f15c2bded1af9cf3fbc7337b17",
+    "tests/fixtures/README.md": "888d111b32ca0fe5bd54e7d5aa55b7b97ac8e415d4fbee8bc0dea1cc0c75a910",
+    "packaging/build.ps1": "47a1c6537ad1a15c532a7ad3552eb31513cf8fddb6a720bbf4426c3cfa3787b4",
+    "packaging/README-运行说明.txt": "4a1b250b7493ad0470e16abc935b78407c9fcc9bd518ec958fcf7d5924625b20"
+  },
+  "current_entry_points": [
+    "README.md",
+    "AGENTS.md",
+    "CHANGELOG.md",
+    "docs/DEVELOPMENT.md",
+    "docs/METHODS.md"
+  ],
+  "historical_links_may_reference_old_source_or_results": true
+}

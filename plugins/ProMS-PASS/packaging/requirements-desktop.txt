@@ -1,0 +1,2 @@
+# Add to an existing ProMS PASS Python environment for the HeroUI desktop shell.
+pywebview==6.2.1

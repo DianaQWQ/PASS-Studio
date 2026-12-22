@@ -1,0 +1,8 @@
+key,value
+case_group,SCRaV
+control_group,Con
+min_nonzero_per_group,2
+up_fc,1.5
+down_fc,0.667
+p_threshold,0.05
+round_digits,6

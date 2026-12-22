@@ -1,0 +1,14 @@
+key,value
+title,DEP VolcanoMap
+width_in,5
+height_in,5
+dpi,300
+up_color,red
+down_color,blue
+unchanged_color,gray
+point_size,1.2
+point_alpha,0.7
+label_top_each,5
+font_family,
+font_size,11
+legend_position,right

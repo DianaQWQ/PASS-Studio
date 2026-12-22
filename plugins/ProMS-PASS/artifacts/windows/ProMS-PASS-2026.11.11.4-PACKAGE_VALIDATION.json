@@ -1,0 +1,11 @@
+{
+  "status": "passed",
+  "method": "Real ZIP extraction; every manifest hash; EXE runtime, native GUI, Python/R analysis, cancel/resume/replot; both executable and profile contain Chinese/spaces",
+  "clean_windows": "NOT_RUN",
+  "elevated": false,
+  "files": 8761,
+  "zip_bytes": 654217970,
+  "zip_sha256": "1faaf63294965e9dde4827b77c6a9b7790cee2723da45c3670e8f2b6cb718c88",
+  "exe_bytes": 12647117,
+  "exe_sha256": "1f1f5df5b2817ebac4cc4468e21e189ac5eb987eec935af4d3b978ca1c1a8306"
+}
