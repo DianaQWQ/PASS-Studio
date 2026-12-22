@@ -234,7 +234,7 @@ class LabelFreeTests(unittest.TestCase):
             folder = root / "20261206-120000-abcdef12"
             (folder / "ms1").mkdir(parents=True)
             (folder / "ms2").mkdir(parents=True)
-            sample_d = _create_sample_d(root, "WT1", prm=True)
+            sample_d = _create_sample_d(root, "WT1", prm=True).resolve()
             seq = "DVGSNKGAIIG"
             mz = _peptide_mz(seq, 2)
             target = dict(target_id="T01_z2", protein_name="1", external_id="1", sequence=seq,
