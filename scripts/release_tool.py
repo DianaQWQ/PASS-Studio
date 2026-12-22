@@ -18,6 +18,7 @@ import hashlib
 import shutil
 import subprocess
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -135,6 +136,26 @@ def build_portable_zip(
     return out_zip
 
 
+def build_python_plugin(src_root: Path, out_zip: Path, top_folder: str,
+                        python: Path, *, build_launcher: bool = False) -> Path:
+    """Prepare frontend and plugin-local dependencies in an isolated staging tree."""
+    out_zip.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='plugin-build-', dir=out_zip.parent) as temp:
+        stage = Path(temp) / src_root.name
+        shutil.copytree(src_root, stage, ignore=shutil.ignore_patterns(
+            '__pycache__', 'node_modules', 'dist', 'runtime', '.git', '.work', '.venv', 'data', '_probe', '.qa'))
+        run_cmd([str(python), '-m', 'pip', 'install', '--target', str(stage / 'runtime'),
+                 '-r', str(stage / 'requirements.txt')], cwd=stage)
+        run_cmd(['cmd.exe', '/d', '/c', 'npm.cmd', '--prefix', 'frontend', 'ci'], cwd=stage)
+        run_cmd(['cmd.exe', '/d', '/c', 'npm.cmd', '--prefix', 'frontend', 'run', 'build'], cwd=stage)
+        if build_launcher:
+            # Use the source's versioned launcher and rebuild its native resources.
+            run_cmd([str(python), 'build_launcher.py'], cwd=stage)
+        if not (stage / 'frontend' / 'dist' / 'index.html').is_file():
+            raise FileNotFoundError('Built component frontend was not found')
+        return build_portable_zip(stage, out_zip, top_folder, extra_skip_dirs={'frontend_src', 'launcher'})
+
+
 def publish_github_release(
     repo: str,
     tag: str,
@@ -195,7 +216,7 @@ def main() -> int:
         release_tag = f'PrmWorkbench/{tag}'
         title = f'PRM PASS {tag}'
         out_zip = release_dir / f'PRM-PASS-{tag}-win64-portable.zip'
-        asset = build_portable_zip(root, out_zip, f'PRM-PASS-{tag}', extra_skip_dirs={'frontend_src', 'launcher'})
+        asset = build_python_plugin(root, out_zip, f'PRM-PASS-{tag}', args.python.resolve(), build_launcher=True)
     elif args.tool == 'proms-pass':
         root = PLUGINS / 'ProMS-PASS'
         release_tag = f'ProMS-PASS/{tag}'
@@ -211,7 +232,7 @@ def main() -> int:
         release_tag = f'ParquetConverter/{tag}'
         title = f'Parquet Converter {tag}'
         out_zip = release_dir / f'ParquetConverter-{tag}-win64-portable.zip'
-        asset = build_portable_zip(root, out_zip, f'ParquetConverter-{tag}')
+        asset = build_python_plugin(root, out_zip, f'ParquetConverter-{tag}', args.python.resolve())
 
     sidecar = write_sha256_sidecar(asset)
     print(f'Asset:   {asset}')
