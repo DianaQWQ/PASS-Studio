@@ -1,0 +1,9 @@
+{
+  "name": "prm-workbench",
+  "private": true,
+  "version": "1.6.6",
+  "type": "module",
+  "scripts": { "build": "vite build --base=./ && node inline-build.mjs" },
+  "dependencies": { "react": "19.3.1", "react-dom": "19.3.1" },
+  "devDependencies": { "vite": "7.3.8" }
+}

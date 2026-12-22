@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "name": "OXT MS1 light/heavy shared-window integration",
+  "calibration": {
+    "source_project": "OXT_MS1.sky",
+    "source_project_sha256": "c6c0c1cffbf8d390877df5a8448dd09e6b1d5a76b64f831b96fa822ba5fb88bb",
+    "skyline_version": "26.1.0.266",
+    "extraction": "TOF resolving power 30000",
+    "quantitation": "M only on both labels."
+  },
+  "target": {
+    "skyline_modified_sequence": "CYIQNCPLG[-0.984016]-[-2.01565@1-6]",
+    "precursor_charge": 1,
+    "expected_rt_min": 22.6,
+    "rt_search_half_width_s": 18,
+    "mz_match_ppm": 5,
+    "product_mz": {
+      "light": {"quant": 1007.443733},
+      "heavy": {"quant": 1012.475117}
+    }
+  },
+  "window": {
+    "nominal_heavy_fwhm_s": 3.2,
+    "baseline_flank_fwhm": [2.0, 4.0],
+    "light_search_radius_fwhm": 0.8,
+    "left_margin_fwhm": {"min": 1.1, "preferred": 1.65, "max": 2.55},
+    "right_margin_fwhm": {"min": 0.55, "preferred": 1.25, "max": 2.1},
+    "total_width_fwhm": [2.65, 4.8],
+    "minimum_scans": 8,
+    "preferred_max_edge_fraction": 0.20,
+    "edge_penalty_weight": 3.0
+  },
+  "independent_ms1": {
+    "light_search_radius_s": 5.0,
+    "edge_margin_s": [3.1, 5.0, 7.6],
+    "preferred_max_edge_fraction": 0.12,
+    "adjacent_rise_fraction": 0.20,
+    "edge_penalty_weight": 3.0,
+    "minimum_scans": 7
+  },
+  "review": {
+    "time_grid_tolerance_s": 0.001,
+    "companion_apex_tolerance_cycles": 1.1,
+    "boundary_perturbation_scans": 1,
+    "maximum_neighbor_ratio_change": 0.20
+  }
+}

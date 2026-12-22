@@ -1,0 +1,31 @@
+<?xml version='1.0' encoding='utf-8'?>
+<srm_settings format_version="26.1" software_version="Skyline (64-bit) 26.1.0.266 (578b175b53)">
+  <settings_summary name="默认">
+    <peptide_settings>
+      <enzyme name="Trypsin" cut="KR" no_cut="P" sense="C" />
+      <digest_settings max_missed_cleavages="0" />
+      <peptide_prediction use_measured_rts="true" measured_rt_window="2" />
+      <peptide_filter start="25" min_length="8" max_length="25" auto_select="true">
+        <peptide_exclusions />
+      </peptide_filter>
+      <peptide_libraries pick="library" />
+      <peptide_modifications max_variable_mods="3" max_neutral_losses="1">
+        <static_modifications>
+          <static_modification name="Carbamidomethyl (C)" aminoacid="C" formula="H3C2NO" unimod_id="4" short_name="CAM" />
+        </static_modifications>
+        <heavy_modifications />
+      </peptide_modifications>
+    </peptide_settings>
+    <transition_settings>
+      <transition_prediction precursor_mass_type="Monoisotopic" fragment_mass_type="Monoisotopic" optimize_by="None" />
+      <transition_filter precursor_charges="2,3,4" product_charges="1,2" precursor_adducts="[M+H]" product_adducts="[M+]" fragment_types="b,y" small_molecule_fragment_types="f" fragment_range_first="m/z &gt; precursor" fragment_range_last="3 ions" precursor_mz_window="0" auto_select="true">
+        <measured_ion name="N-terminal to Proline" cut="P" sense="N" min_length="3" />
+      </transition_filter>
+      <transition_libraries ion_match_tolerance="0.5" min_ion_count="0" ion_count="3" pick_from="all" />
+      <transition_integration integrate_all="true" />
+      <transition_instrument min_mz="200" max_mz="1600" mz_match_tolerance="0.055" />
+      <transition_full_scan acquisition_method="PRM" product_mass_analyzer="tof" product_res="50000" />
+    </transition_settings>
+    <data_settings audit_logging="true" />
+  </settings_summary>
+</srm_settings>
