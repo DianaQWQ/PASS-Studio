@@ -6,7 +6,7 @@ v0.6.0 合并本地 AI 工作台、资料问答、模型管理和确认式原生
 
 ## 统一源码仓库
 
-从此仓库克隆一次即可获取本体及四个组件。组件是普通 Git 目录，原始提交历史、分支和标签均保留。
+从此仓库克隆一次即可获取 Studio 本体、四个内置组件和 DIA-NN PASS 独立插件。组件是普通 Git 目录，原始提交历史、分支和标签均保留。
 
 ```text
 PASS-Studio/
@@ -16,7 +16,8 @@ PASS-Studio/
 │   ├── ProSearch-PASS/
 │   ├── PrmWorkbench/
 │   ├── ProMS-PASS/
-│   └── ParquetConverter/
+│   ├── ParquetConverter/
+│   └── DIA-NN-PASS/
 └── scripts/release_tool.py       # 统一 Windows 打包与发布
 ```
 
@@ -27,7 +28,9 @@ git lfs pull
 python studio.py
 ```
 
-各组件开发环境和专用依赖请见其目录下的 README：[ProSearch PASS](plugins/ProSearch-PASS/README.md)、[PRM PASS](plugins/PrmWorkbench/README.md)、[ProMS PASS](plugins/ProMS-PASS/README.md)、[Parquet 转换器](plugins/ParquetConverter/README.md)。所有组件的源码开发目录自动相对于仓库根目录定位。
+各组件开发环境和专用依赖请见其目录下的 README：[ProSearch PASS](plugins/ProSearch-PASS/README.md)、[PRM PASS](plugins/PrmWorkbench/README.md)、[ProMS PASS](plugins/ProMS-PASS/README.md)、[Parquet 转换器](plugins/ParquetConverter/README.md)。四个内置组件的源码开发目录自动相对于仓库根目录定位。
+
+[DIA-NN PASS](plugins/DIA-NN-PASS/README.md) 提供 FASTA 预测建库、常规蛋白组与五类 PTM 并行搜库。请从 [独立版本发布页](https://github.com/DianaQWQ/PASS-Studio/releases/tag/DIA-NN-PASS/v0.4.1) 下载便携包，解压后通过 Studio 的自定义工具添加 DIA-NN PASS.exe。需另备 DIA-NN 命令行程序及 FASTA。
 
 统一 GitHub Release 使用独立版本标签：Studio 为 `vX.Y.Z`，组件分别为 `ProSearch-PASS/vX.Y.Z`、`PrmWorkbench/vX.Y.Z`、`ProMS-PASS/vX.Y.Z` 和 `ParquetConverter/vX.Y.Z`。历史组件版本保留原始标签对应的提交；旧 release 可继续作为兼容下载来源。新的组件发布不占用 Studio 的最新版本。
 

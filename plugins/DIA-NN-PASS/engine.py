@@ -1,0 +1,329 @@
+"""Local DIA-NN PASS. Each run is immutable except for its own progress and output."""
+import concurrent.futures as cf
+import ctypes, hashlib, json, math, os, re, shutil, sqlite3, subprocess, sys, threading, time, uuid, zipfile, tempfile
+from pathlib import Path, PurePosixPath
+HERE=Path(__file__).resolve().parent
+sys.path.insert(0,str(HERE/'runtime'))
+ROOT=HERE
+VERSION='0.4.1'
+PRESETS={p['id']:p for p in json.loads((HERE/'profiles.json').read_text('utf-8-sig'))}
+DEFAULT_ENGINE=Path(os.environ.get('DIA_NN_EXE') or ROOT/'engine'/'2.7.0'/'diann.exe')
+DEFAULT_FASTA=ROOT/'databases'/'human-reviewed.fasta'
+HIDE=getattr(subprocess,'CREATE_NO_WINDOW',0)
+def decode_log(data):
+    try:return data.decode('utf-8')
+    except UnicodeDecodeError:return data.decode('mbcs' if os.name=='nt' else 'utf-8','replace')
+def save(p,obj):
+    tmp=p.with_name(p.name+'.'+uuid.uuid4().hex+'.tmp')
+    tmp.write_text(json.dumps(obj,ensure_ascii=False,indent=2),encoding='utf-8')
+    tmp.replace(p)
+def read(p):return json.loads(p.read_text('utf-8-sig'))
+def digest(p):
+    with p.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
+def number(x,lo,hi,name,integer=True):
+    try:n=float(x)
+    except (TypeError,ValueError):raise ValueError(name+' 未填写或格式错误')
+    if not lo<=n<=hi or (integer and not n.is_integer()): raise ValueError(f'{name} 范围为 {lo}–{hi}')
+    return int(n) if integer else n
+def path(x):
+    x=str(x or '').strip().strip('"')
+    if not x or any(ord(c)<32 for c in x) or '"' in x:raise ValueError('缺少路径或路径含无效字符')
+    p=Path(x)
+    if not p.is_absolute():raise ValueError('请选择绝对路径 '+x)
+    return p.resolve()
+def archive_runs(p):
+    with zipfile.ZipFile(p) as ar:
+        entries=set(ar.namelist())
+        return sorted(n[:-13] for n in entries if n.lower().endswith('.d/analysis.tdf') and n+'_bin' in entries and not n.startswith('__MACOSX/'))
+def inputs(items):
+    out=[];seen=set()
+    for item in items:
+        raw,sep,member=item.partition('::')
+        f=path(raw)
+        if f.is_file() and f.suffix.lower()=='.zip':
+            dirs=archive_runs(f)
+            if not dirs:raise ValueError('ZIP 内没有完整 Bruker .d 目录')
+            if not sep and len(dirs)==1:member=dirs[0]
+            if member not in dirs:raise ValueError('ZIP 含多个样本，请用选择按钮指定 .d 目录')
+            key=str(f)+'::'+member
+        elif f.is_dir() and f.suffix.lower()=='.d' and not sep:
+            if not all((f/k).is_file() and (f/k).stat().st_size for k in ('analysis.tdf','analysis.tdf_bin')):raise ValueError('不完整的 .d 数据 '+str(f))
+            key=str(f)
+        elif f.is_file() and f.suffix.lower() in ('.raw','.mzml','.dia') and f.stat().st_size and not sep:key=str(f)
+        else:raise ValueError('找不到原始数据或格式不支持 '+str(f))
+        label=Path(member or str(f)).stem.casefold()
+        if label in seen:raise ValueError('同一任务中存在同名样本 '+label)
+        seen.add(label);out.append(key)
+    if not out:raise ValueError('请添加样本')
+    return out
+def prepare(data):
+    if not str(data.get('engine') or '').strip():raise ValueError('请在运行设置中选择 DIA-NN 命令行程序 diann.exe')
+    if not str(data.get('fasta') or '').strip():raise ValueError('请选择与样品物种一致的 FASTA')
+    engine=path(data['engine']);fa=path(data['fasta']);dest=path(data['destination'])
+    if not engine.is_file() or engine.name.lower()!='diann.exe':raise ValueError('请选择命令行 diann.exe，不能选 DIA-NN.exe 图形界面')
+    if not fa.is_file() or fa.suffix.lower() not in ('.fa','.faa','.fasta'):raise ValueError('请选择未压缩的 FASTA')
+    with fa.open('rb') as f:
+        if not f.read(4096).lstrip(b'\xef\xbb\xbf \t\r\n').startswith(b'>'):raise ValueError('FASTA 格式不正确')
+    if any(x.suffix.lower()=='.d' for x in (dest,*dest.parents)):raise ValueError('请将结果保存在原始 .d 目录之外')
+    if re.search(r'[\u3400-\u9fff\uf900-\ufaff\U00020000-\U000323AF]',str(dest)):
+        raise ValueError(f'结果目录路径含中文，请改用英文目录。批次名可用中文。当前目录为 {dest}')
+    if not str(dest).isascii() or len(str(dest))>120:raise ValueError('DIA-NN 的 Parquet 写入器需要较短的英文结果路径。请用 D:\\DIA-NN-PASS\\runs 等目录，批次名称可用中文。')
+    cpu=os.cpu_count() or 1
+    threads=number(data.get('threads',8),1,cpu,'线程数')
+    jobs=number(data.get('jobs',1),1,4,'并行数')
+    if threads*jobs>cpu:raise ValueError('并发数 × 线程数超过本机逻辑处理器数')
+    name=data.get('name','DIA').strip()
+    if not re.fullmatch(r'[\w\- ]{1,55}',name):raise ValueError('批次名称限 1–55 个汉字、字母、数字、空格、下划线或短横线')
+    contaminants=next(engine.parent.glob('camprotR*cRAP*.fasta'),None) if data.get('contaminants',True) else None
+    if data.get('contaminants',True) and not contaminants:raise ValueError('当前引擎目录未找到 cRAP 污染物库')
+    options={k:number(data.get(k,0),0,500,k,k=='window') for k in ('ms1','ms2','window')}
+    for k,default in [('cam',True),('excision',True),('mbr',True),('oxidation',True),('nAc',True)]:
+        options[k]=data.get(k,default)
+        if type(options[k]) is not bool:raise ValueError(k)
+    options['fdr']=number(data.get('fdr',1),0.01,5,'前体 FDR (%)',False)
+    lo=number(data.get('low',0),0,3000,'前体下限',False); hi=number(data.get('high',0),0,4000,'前体上限',False)
+    if (lo or hi) and not 0<lo<hi:raise ValueError('前体范围应同时填写或均为 0')
+    options.update(low=lo,high=hi)
+    tasks=[];ids=set()
+    for t in data['tasks']:
+        code=t['id']
+        if code not in PRESETS or code in ids:raise ValueError('分析类型无效或重复')
+        ids.add(code);p=PRESETS[code];is_ptm=p['kind']=='ptm'
+        miss=number(t.get('misses',(p['misses'] or 3) if is_ptm else 1),0,4,'漏切次数')
+        cap=number(t.get('varMods',3 if is_ptm else 0),1 if is_ptm else 0,5,'可变修饰数')
+        charge=number(t.get('charge',p['maxCharge'] or 4),2,6,'最大电荷')
+        files=inputs(t['raw'])
+        tasks.append(dict(id=code,name=p['name'],raw=files,misses=miss,varMods=cap,charge=charge,
+            scoring='Proteoforms' if is_ptm else 'Generic',mbr=options['mbr'] and len(files)>1))
+    if not tasks:raise ValueError('请至少启用一个任务')
+    return dict(version=VERSION,name=name,engine=str(engine),fasta=str(fa),contaminants=str(contaminants or ''),
+                destination=str(dest),threads=threads,jobs=jobs,options=options,tasks=tasks)
+def dimensions(raw,opts):
+    if opts['low']:return [opts['low'],opts['high']]
+    limits=[]
+    for f in raw:
+        if f.suffix.lower()!='.d':raise ValueError('非 Bruker 数据请手动填写前体 m/z 范围')
+        with sqlite3.connect((f/'analysis.tdf').as_uri()+'?mode=ro&immutable=1',uri=True) as conn:
+            a,b=conn.execute('select min(IsolationMz-IsolationWidth/2),max(IsolationMz+IsolationWidth/2) from DiaFrameMsMsWindows').fetchone()
+            if not a or not b or b<=a:raise ValueError('没有 DIA 隔离窗，请核实采集方法')
+            limits.append((math.floor(a),math.ceil(b)))
+    return [min(a for a,b in limits),max(b for a,b in limits)]
+def commands(config,t,raw,folder):
+    o=config['options'];p=PRESETS[t['id']];ptm=p['kind']=='ptm'
+    a,b=dimensions(raw,o)
+    base=[config['engine'],'--threads',str(config['threads']),'--fasta',config['fasta']]
+    if config['contaminants']:base+=['--fasta',config['contaminants'],'--cont-quant-exclude','cRAP']
+    if o['cam']:base+=['--fixed-mod','UniMod:4,57.021464,C']
+    if ptm:base+=['--var-mod',f"UniMod:{p['unimod']},{p['mass']},{p['sites']}"]
+    if t['varMods']:
+        if o['oxidation']:base+=['--var-mod','UniMod:35,15.994915,M']
+        if o['nAc']:base+=['--var-mod','UniMod:1,42.010565,*n']
+    pred=folder/'prediction';search=folder/'search';lib=pred/'library.predicted.speclib'
+    gen=base+['--fasta-search','--predictor','--gen-spec-lib','--cut','K*,R*,!*P','--missed-cleavages',str(t['misses']),
+      '--var-mods',str(t['varMods']),'--min-pep-len','7','--max-pep-len','30','--min-pr-charge','2','--max-pr-charge',str(t['charge']),
+      '--min-pr-mz',str(a),'--max-pr-mz',str(b),'--out-lib',str(pred/'library.parquet'),'--out',str(pred/'predict.parquet'),'--temp',str(pred/'temp')]
+    if o['excision']:gen+=['--met-excision']
+    run=base+['--lib',str(lib),'--out',str(search/'report.parquet'),'--temp',str(search/'temp'),'--matrices','--qvalue',str(o['fdr']/100)]
+    if ptm:run+=['--proteoforms']
+    elif t['varMods']:run+=['--no-peptidoforms']
+    if t['mbr']:run+=['--reanalyse','--gen-spec-lib','--out-lib',str(search/'empirical.parquet')]
+    for k,flag in [('ms1','--mass-acc-ms1'),('ms2','--mass-acc'),('window','--window')]:
+        if o[k]:run+=[flag,str(o[k])]
+    for f in raw:run+=['--f',str(f)]
+    return gen,run,lib
+def inspect_report(folder,n,ptm,percent=1):
+    import pyarrow.parquet as pq
+    path=folder/'report.parquet'
+    if not path.is_file():raise RuntimeError('缺少主报告，请检查 DIA-NN 日志')
+    pf=pq.ParquetFile(path)
+    cols=pf.schema_arrow.names
+    if 'Q.Value' not in cols or 'Run' not in cols:raise RuntimeError('主报告缺少 Run 或 Q.Value')
+    runs=set();passed=0;target=0;match=set();p90=p99=0
+    qmax=percent/100
+    keys=[k for k in ('Run','Q.Value','Global.Q.Value','Modified.Sequence','Precursor.Id','Channel') if k in cols]
+    pat=None
+    if ptm:
+        if not {'Modified.Sequence','Precursor.Id'}<=set(cols):raise RuntimeError('缺少修饰序列或前体 ID')
+        p=PRESETS[ptm]
+        pat=re.compile('['+p['sites']+r']\(UniMod:'+str(p['unimod'])+r'\)',re.I)
+    for block in pf.iter_batches(batch_size=32768,columns=keys):
+        d=block.to_pydict()
+        for i,(run,q,g,seq) in enumerate(zip(d['Run'],d['Q.Value'],d.get('Global.Q.Value',d['Q.Value']),d.get('Modified.Sequence',['']*block.num_rows))):
+            if run:runs.add(run)
+            if q is not None and g is not None and q<=qmax and g<=qmax:
+                passed+=1
+                if pat and pat.search(seq or ''):
+                    target+=1
+                    match.add((run,d['Precursor.Id'][i],d['Channel'][i] if 'Channel' in d else ''))
+    site=folder/'report.site_report.parquet'
+    site_rows=pq.ParquetFile(site).metadata.num_rows if site.is_file() else None
+    warnings=[]
+    if ptm and site_rows:
+        table=pq.ParquetFile(site)
+        for block in table.iter_batches(batch_size=32768,columns=['Run','Precursor.Id','Channel','Residue','Modification','Occupied','Probability']):
+            for row in block.to_pylist():
+                if (row['Run'],row['Precursor.Id'],row.get('Channel','')) not in match:continue
+                if row['Modification']!='UniMod:'+str(p['unimod']) or row['Residue'] not in set(p['sites']) or row['Occupied']!=1:continue
+                prob=row['Probability'] or 0
+                p90+=int(prob>=.90-1e-7);p99+=int(prob>=.99-1e-7)
+        if not p90:warnings.append('无定位概率 ≥0.90 的目标位点行')
+    if not passed:warnings.append(f'未检出通过 {percent:g}% 筛选的前体')
+    if len(runs)!=n:warnings.append(f'报告检出 {len(runs)}/{n} 个运行，请检查日志')
+    if ptm and not target:warnings.append('未检出通过筛选的目标修饰前体')
+    if ptm and not site_rows:warnings.append('未生成有效位点报告')
+    return dict(rows=pf.metadata.num_rows,runs=sorted(runs),fdr=percent,passed=passed,target=target if pat else None,site_rows=site_rows,p90=p90 if ptm else None,p99=p99 if ptm else None,warnings=warnings)
+
+class Batch:
+    def __init__(self,config):
+        self.cfg=prepare(config)
+        self.stop=threading.Event();self.lock=threading.RLock()
+        self.io_lock=threading.Lock();self.cache={}
+        slug=re.sub(r'[^A-Za-z0-9_-]+','_',self.cfg['name']).strip('_') or 'DIA'
+        self.folder=path(self.cfg['destination'])/(time.strftime('%Y%m%d-%H%M%S')+'_'+slug+'_'+uuid.uuid4().hex[:8])
+        self.folder.mkdir(parents=True,exist_ok=False)
+        self.state=dict(name=self.cfg['name'],folder=str(self.folder),status='running',tasks={t['id']:dict(name=t['name'],stage='queued',scoring=t['scoring'],mbr=t['mbr']) for t in self.cfg['tasks']})
+        save(self.folder/'config.json',self.cfg);self.set()
+    def snapshot(self):
+        with self.lock:return json.loads(json.dumps(self.state))
+    def set(self,key='',**patch):
+        with self.lock:
+            item=self.state['tasks'][key] if key else self.state
+            item.update(patch)
+            save(self.folder/'status.json',self.state)
+    def check(self):
+        if self.stop.is_set():raise InterruptedError('用户已取消')
+    def extract(self,entry,key):
+        if '::' not in entry:return Path(entry)
+        with self.io_lock:
+            self.check()
+            if entry in self.cache:return self.cache[entry]
+            src,member=entry.split('::',1)
+            short=PurePosixPath(member).name
+            if not re.fullmatch(r'[^<>:"/\\|?*\x00-\x1f]+\.d',short,re.I):raise ValueError('压缩包内的样本名无法安全解压')
+            folder=self.folder/'input'/hashlib.sha256(entry.encode()).hexdigest()[:12]/short
+            folder.mkdir(parents=True,exist_ok=False)
+            with zipfile.ZipFile(src) as z:
+                names=[member+'/'+k for k in ['analysis.tdf','analysis.tdf_bin']]
+                if any(z.namelist().count(x)!=1 for x in names):raise ValueError('压缩包中的 TDF 文件重复或缺失')
+                total=sum(z.getinfo(x).file_size for x in names);copied=0
+                if total+2*1024**3>shutil.disk_usage(folder).free:raise ValueError('解压所需磁盘空间不足')
+                for x in names:
+                    with z.open(x) as r,(folder/PurePosixPath(x).name).open('xb') as w:
+                        while chunk:=r.read(4*1024**2):
+                            self.check();w.write(chunk);copied+=len(chunk)
+                            if copied%(64*1024**2)<len(chunk):self.set(key,detail=f'正在解压 {short}  {copied*100/total:.0f}%')
+            self.cache[entry]=folder
+            return folder
+    def execute(self,key,cmd,stage,folder):
+        self.check();self.set(key,stage=stage,detail='正在启动 DIA-NN')
+        folder.mkdir(parents=True,exist_ok=True);(folder/'temp').mkdir(exist_ok=True)
+        save(folder/'command.json',cmd)
+        if len(subprocess.list2cmdline(cmd))>28000:
+            # Only repeated input paths go in a cfg. Options remain explicit.
+            cut=cmd.index('--f')
+            cfg=folder/'samples.cfg'
+            cfg.write_text('\n'.join('--f "'+p+'"' for p in cmd[cut+1::2])+'\n',encoding='utf-8')
+            cmd=cmd[:cut]+['--cfg',str(cfg)]
+        logfile=folder/'engine.log'
+        with logfile.open('wb') as output:
+            proc=subprocess.Popen(cmd,cwd=folder,stdout=output,stderr=subprocess.STDOUT,creationflags=HIDE,stdin=subprocess.DEVNULL)
+            try:
+                self.set(key,pid=proc.pid)
+                last=''
+                while proc.poll() is None:
+                    if self.stop.wait(.6):raise InterruptedError('用户已取消')
+                    with logfile.open('rb') as r:
+                        r.seek(max(0,logfile.stat().st_size-4096))
+                        lines=decode_log(r.read()).splitlines()
+                    line=next((s.strip() for s in reversed(lines) if s.strip()),'')
+                    if line and line!=last:
+                        last=line;self.set(key,detail=line[:320])
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:proc.wait(timeout=8)
+                    except subprocess.TimeoutExpired:proc.kill();proc.wait()
+                self.set(key,pid=None,**{stage+'Exit':proc.returncode})
+        self.check()
+        log=decode_log(logfile.read_bytes())
+        faulty=[s for s in log.splitlines() if re.search(r'(?i)unrecogni[sz]ed option|(?:^|\]\s*)ERROR[: ]|fatal error|unrecognised command|unknown option|cannot open file',s)]
+        if proc.returncode or faulty or not re.search(r'(?m)^Finished\s*$',log):
+            raise RuntimeError('DIA-NN 退出码 '+str(proc.returncode)+'。'+(faulty[0] if faulty else '未正常结束，请查看 '+str(logfile)))
+        return log
+    def compatible_raw(self,raw,d,key,staging):
+        # The Bruker reader can reject non-ASCII paths even when DIA-NN returns 0.
+        result=[];mapping={}
+        for i,src in enumerate(raw):
+            if str(src).isascii() and len(str(src))<230:
+                result.append(src);continue
+            alias=src.name if src.name.isascii() and len(src.name)<140 else 'sample_'+hashlib.sha256(str(src).encode()).hexdigest()[:12]+src.suffix
+            dest=staging/str(i)/alias
+            dest.parent.mkdir(parents=True)
+            if src.is_dir():dest.mkdir()
+            items=[(src/n,dest/n) for n in ('analysis.tdf','analysis.tdf_bin')] if src.is_dir() else [(src,dest)]
+            for original,copy in items:
+                self.check()
+                if original.is_relative_to(self.folder/'input'):
+                    try:os.link(original,copy);continue
+                    except OSError:pass
+                if original.stat().st_size+2*1024**3>shutil.disk_usage(staging).free:raise ValueError('本地兼容路径缓存空间不足')
+                self.set(key,detail='正在准备英文兼容路径 '+src.name)
+                with original.open('rb') as r,copy.open('xb') as w:
+                    while block:=r.read(4*1024**2):
+                        self.check();w.write(block)
+            result.append(dest);mapping[dest.stem]=str(src)
+        if len({p.stem.casefold() for p in result})!=len(result):raise ValueError('样本兼容名称重复')
+        if mapping:save(d/'sample-map.json',mapping)
+        return result
+    def worker(self,t):
+        key=t['id'];d=self.folder/key;d.mkdir()
+        staging=None
+        try:
+            self.check();self.set(key,stage='input',detail='核对样本和采集窗口')
+            raw=[self.extract(f,key) for f in t['raw']]
+            audit=[dict(path=str(p),bytes=(p/'analysis.tdf_bin' if p.is_dir() else p).stat().st_size,mtime=(p/'analysis.tdf_bin' if p.is_dir() else p).stat().st_mtime_ns) for p in raw]
+            save(d/'inputs.json',audit)
+            if any(not str(f).isascii() or len(str(f))>=230 for f in raw):
+                cache=ROOT/'cache';cache.mkdir(exist_ok=True)
+                staging=tempfile.TemporaryDirectory(dir=cache,prefix='raw-')
+                raw=self.compatible_raw(raw,d,key,Path(staging.name))
+            pred,search,lib=commands(self.cfg,t,raw,d)
+            save(d/'plan.json',{'prediction':pred,'search':search})
+            text=self.execute(key,pred,'prediction',d/'prediction')
+            n=re.search(r'([\d,]+) precursors generated',text)
+            count=int(n[1].replace(',','')) if n else 0
+            if not count or not lib.is_file() or lib.stat().st_size<64:raise RuntimeError('预测库生成失败或前体数为 0')
+            with lib.open('rb') as f:
+                if len(f.read(64))!=64:raise RuntimeError('预测库无法读取')
+            self.set(key,precursors=count,library=str(lib))
+            search_log=self.execute(key,search,'search',d/'search')
+            self.check()
+            self.set(key,stage='checking',detail='校验主报告和位点报告')
+            summary=inspect_report(d/'search',len(raw),key if t['scoring']=='Proteoforms' else None,self.cfg['options']['fdr'])
+            summary['engineWarnings']=list(dict.fromkeys(line for line in search_log.split('The following warnings or errors')[0].splitlines() if line.startswith('WARNING:')))
+            save(d/'summary.json',summary)
+            self.set(key,stage='review' if summary['warnings'] else 'done',detail='；'.join(summary['warnings']) or '已验证报告',**summary)
+        except InterruptedError:self.set(key,stage='cancelled',detail='已取消')
+        except Exception as exc:
+            import traceback
+            (d/'error.txt').write_text(traceback.format_exc(),encoding='utf-8')
+            self.set(key,stage='failed',detail=str(exc))
+        finally:
+            if staging and Path(staging.name).resolve().parent==(ROOT/'cache').resolve():staging.cleanup()
+    def run(self):
+        try:
+            save(self.folder/'versions.json',{'program':VERSION,'engineSHA256':digest(path(self.cfg['engine'])),'fastaSHA256':digest(path(self.cfg['fasta'])),'attribution':'Processed using DIA-NN'})
+            if not self.cfg['fasta'].isascii():
+                local=self.folder/'reference.fasta'
+                shutil.copyfile(self.cfg['fasta'],local)
+                self.cfg['fasta']=str(local)
+            with cf.ThreadPoolExecutor(self.cfg['jobs']) as pool:
+                list(pool.map(self.worker,self.cfg['tasks']))
+            stages=[v['stage'] for v in self.snapshot()['tasks'].values()]
+            self.set(status=next((s for s in ('failed','cancelled','review') if s in stages),'done'))
+        except Exception as exc:self.set(status='failed',error=str(exc))
+        return self.snapshot()
+if __name__=='__main__':
+    batch=Batch(read(Path(sys.argv[1])))
+    print(batch.folder,flush=True);res=batch.run();print(json.dumps(res,ensure_ascii=False))
+    sys.exit(0 if res['status']=='done' else 2 if res['status']=='review' else 1)
