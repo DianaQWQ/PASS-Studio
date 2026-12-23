@@ -181,12 +181,14 @@ def publish_github_release(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description='Build, checksum, and publish PASS suite Windows releases.')
-    parser.add_argument('tool', choices=['pass-studio', 'prosearch-pass', 'prm-pass', 'proms-pass', 'parquet-converter'])
+    parser.add_argument('tool', choices=['pass-studio', 'prosearch-pass', 'dia-nn-pass', 'prm-pass', 'proms-pass', 'parquet-converter'])
     parser.add_argument('version', help='Version tag, e.g. v0.3.0 or 1.6.6')
     parser.add_argument('--publish', action='store_true', help='Upload artifact + .sha256 to GitHub Releases via gh')
     parser.add_argument('--notes-file', type=Path, help='Optional Markdown release notes file')
     parser.add_argument('--python', type=Path, default=DEFAULT_PYINSTALLER_PYTHON, help='Python env with PyInstaller')
     parser.add_argument('--proms-package', type=Path, help='Validated ProMS PASS folder produced by its portable build')
+    parser.add_argument('--diann-python-dir', type=Path, help='CPython 3.12 embedded distribution for DIA-NN PASS')
+    parser.add_argument('--diann-deps', type=Path, help='Prepared DIA-NN PASS Python dependencies')
     args = parser.parse_args()
 
     tag = normalize_tag(args.version)
@@ -211,6 +213,18 @@ def main() -> int:
             root / 'desktop.py', root / 'assets' / 'prosearch-pass.ico',
             [(root / 'frontend', 'frontend'), (root / 'workflows', 'workflows')],
         )
+    elif args.tool == 'dia-nn-pass':
+        if args.diann_python_dir is None or args.diann_deps is None:
+            parser.error('--diann-python-dir and --diann-deps are required')
+        root = PLUGINS / 'DIA-NN-PASS'
+        release_tag = f'DIA-NN-PASS/{tag}'
+        title = f'DIA-NN PASS {tag}'
+        asset = release_dir / f'DIA-NN-PASS-{tag}-win64-portable.zip'
+        run_cmd([str(args.python), str(root / 'build_windows.py'), '--python-dir',
+                 str(args.diann_python_dir.resolve()), '--deps', str(args.diann_deps.resolve()),
+                 '--output', str(release_dir)], cwd=root)
+        if not asset.is_file():
+            raise FileNotFoundError(f'Expected build output missing: {asset}; check plugin version')
     elif args.tool == 'prm-pass':
         root = PLUGINS / 'PrmWorkbench'
         release_tag = f'PrmWorkbench/{tag}'

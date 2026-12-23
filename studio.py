@@ -40,7 +40,7 @@ from core.runtime import inspect_shared_python, install_shared_python
 
 
 APP_NAME = 'PASS Studio'
-VERSION = '0.6.0'
+VERSION = '0.6.1'
 ROOT = Path(__file__).resolve().parent
 FRONTEND = ROOT / 'frontend'
 ICONS_DIR = FRONTEND / 'icons'

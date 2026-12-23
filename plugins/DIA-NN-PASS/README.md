@@ -5,7 +5,7 @@ PASS Studio 的独立 DIA 搜库工具。支持常规蛋白组和五种 PTM 预�
 ## Windows 工作站安装
 
 1. 从 [GitHub Release](https://github.com/DianaQWQ/PASS-Studio/releases/tag/DIA-NN-PASS/v0.4.1) 下载 Windows x64 便携 ZIP，完整解压到本地可写的短英文目录。
-2. 双击 DIA-NN PASS.exe，也可以从 PASS Studio 的自定义工具添加该程序。当前版本需手动添加，未纳入 Studio 自动安装列表。
+2. 从 PASS Studio v0.6.1 起，可以在内置工具列表中安装、启动和更新 DIA-NN PASS。独立便携版也支持直接双击 DIA-NN PASS.exe。
 3. 确认已安装 Microsoft Edge WebView2 运行时，并按许可从 [DIA-NN 官方发布页](https://github.com/vdemichev/DiaNN/releases) 单独获取引擎。程序按 DIA-NN 2.7.0 Academia 验证。打开“运行设置”，选择命令行 diann.exe，保留其完整安装目录。也可预先指定 DIA_NN_EXE 环境变量。
 4. 自备 FASTA 与原始数据。便携包包含 Python 3.12 和界面、报告读取依赖，不含 DIA-NN、蛋白库、实验数据或运行记录。使用者需遵守所选 DIA-NN 版本的许可。
 

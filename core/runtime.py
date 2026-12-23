@@ -16,7 +16,7 @@ PYTHON_VERSION = '3.12.10'
 PYTHON_EMBED_URL = f'https://www.python.org/ftp/python/{PYTHON_VERSION}/python-{PYTHON_VERSION}-embed-amd64.zip'
 GET_PIP_URL = 'https://bootstrap.pypa.io/get-pip.py'
 SHARED_PACKAGES = ['matplotlib']
-USER_AGENT = 'PASS-Studio/0.6.0'
+USER_AGENT = 'PASS-Studio/0.6.1'
 
 _SITECUSTOMIZE_PY = """\"\"\"PASS Studio unified portable Python 3.12 bootstrapper.\"\"\"
 import os

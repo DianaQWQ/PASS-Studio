@@ -12,7 +12,7 @@ def release(tag, asset_name):
 
 class MonorepoTests(unittest.TestCase):
     def test_source_directories(self):
-        for tool_id in ('prosearch-pass', 'prm-pass', 'proms-pass', 'parquet-converter'):
+        for tool_id in ('prosearch-pass', 'dia-nn-pass', 'prm-pass', 'proms-pass', 'parquet-converter'):
             with self.subTest(tool=tool_id):
                 spec = SPEC_BY_ID[tool_id]
                 self.assertTrue(detect_dev_installation(spec, spec['defaultDevDir'])['found'])
@@ -33,6 +33,17 @@ class MonorepoTests(unittest.TestCase):
     def test_unrelated_asset_is_not_used(self):
         asset, _ = match_release_asset([{'name': 'PASS.Studio.exe'}], ['*PRM*PASS*.zip'], allow_fallback=False)
         self.assertIsNone(asset)
+
+    def test_diann_release_uses_own_tag_and_portable_asset(self):
+        releases = [release('DIA-NN-PASS/v0.4.1', 'DIA-NN-PASS-v0.4.1-win64-portable.zip'),
+                    release('v0.6.0', 'PASS.Studio.v0.6.0.exe')]
+        with patch('core.github_updater.resolve_token', return_value=('', 'none')), \
+             patch('core.github_updater._api_request') as request, \
+             patch('core.github_updater.json.loads', return_value=releases):
+            request.return_value.__enter__.return_value.read.return_value = b'[]'
+            result = fetch_module_releases(Path('.'), SPEC_BY_ID['dia-nn-pass'], limit=1)
+        self.assertEqual(result['releases'][0]['tag'], 'v0.4.1')
+        self.assertEqual(result['releases'][0]['asset']['name'], 'DIA-NN-PASS-v0.4.1-win64-portable.zip')
 
     def test_imported_release_order_uses_version(self):
         releases = [release('PrmWorkbench/v1.5.0', 'PRM-PASS-v1.5.0.zip'),

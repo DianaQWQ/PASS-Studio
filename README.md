@@ -1,4 +1,6 @@
-# PASS Studio v0.6.0
+# PASS Studio v0.6.1
+
+v0.6.1 将 DIA-NN PASS v0.4.1 纳入内置组件，支持统一安装、启动、更新及完整便携打包。
 
 v0.6.0 合并本地 AI 工作台、资料问答、模型管理和确认式原生分析工作流，同时统一 PRM PASS v1.7.0 的峰形分块显示、积分修订与报告导出。AI 模型使用本机 Strata 服务，模型权重及个人配置由本机管理。
 
@@ -6,7 +8,7 @@ v0.6.0 合并本地 AI 工作台、资料问答、模型管理和确认式原生
 
 ## 统一源码仓库
 
-从此仓库克隆一次即可获取 Studio 本体、四个内置组件和 DIA-NN PASS 独立插件。组件是普通 Git 目录，原始提交历史、分支和标签均保留。
+从此仓库克隆一次即可获取 Studio 本体、五个内置组件。组件是普通 Git 目录，原始提交历史、分支和标签均保留。
 
 ```text
 PASS-Studio/
@@ -28,17 +30,18 @@ git lfs pull
 python studio.py
 ```
 
-各组件开发环境和专用依赖请见其目录下的 README：[ProSearch PASS](plugins/ProSearch-PASS/README.md)、[PRM PASS](plugins/PrmWorkbench/README.md)、[ProMS PASS](plugins/ProMS-PASS/README.md)、[Parquet 转换器](plugins/ParquetConverter/README.md)。四个内置组件的源码开发目录自动相对于仓库根目录定位。
+各组件开发环境和专用依赖请见其目录下的 README：[ProSearch PASS](plugins/ProSearch-PASS/README.md)、[PRM PASS](plugins/PrmWorkbench/README.md)、[ProMS PASS](plugins/ProMS-PASS/README.md)、[Parquet 转换器](plugins/ParquetConverter/README.md)。五个内置组件的源码开发目录自动相对于仓库根目录定位。
 
-[DIA-NN PASS](plugins/DIA-NN-PASS/README.md) 提供 FASTA 预测建库、常规蛋白组与五类 PTM 并行搜库。请从 [独立版本发布页](https://github.com/DianaQWQ/PASS-Studio/releases/tag/DIA-NN-PASS/v0.4.1) 下载便携包，解压后通过 Studio 的自定义工具添加 DIA-NN PASS.exe。需另备 DIA-NN 命令行程序及 FASTA。
+[DIA-NN PASS](plugins/DIA-NN-PASS/README.md) 提供 FASTA 预测建库、常规蛋白组与五类 PTM 并行搜库。可在 Studio 内置工具列表安装和更新，也可从 [独立版本发布页](https://github.com/DianaQWQ/PASS-Studio/releases/tag/DIA-NN-PASS/v0.4.1) 下载便携包。需另备 DIA-NN 命令行程序及 FASTA。
 
-统一 GitHub Release 使用独立版本标签：Studio 为 `vX.Y.Z`，组件分别为 `ProSearch-PASS/vX.Y.Z`、`PrmWorkbench/vX.Y.Z`、`ProMS-PASS/vX.Y.Z` 和 `ParquetConverter/vX.Y.Z`。历史组件版本保留原始标签对应的提交；旧 release 可继续作为兼容下载来源。新的组件发布不占用 Studio 的最新版本。
+统一 GitHub Release 使用独立版本标签：Studio 为 `vX.Y.Z`，组件分别为 `ProSearch-PASS/vX.Y.Z`、`PrmWorkbench/vX.Y.Z`、`ProMS-PASS/vX.Y.Z`、`ParquetConverter/vX.Y.Z` 和 `DIA-NN-PASS/vX.Y.Z`。历史组件版本保留原始标签对应的提交；旧 release 可继续作为兼容下载来源。新的组件发布不占用 Studio 的最新版本。
 
 统一打包入口示例：
 
 ```powershell
-python scripts/release_tool.py pass-studio v0.6.0
+python scripts/release_tool.py pass-studio v0.6.1
 python scripts/release_tool.py prosearch-pass v0.4.9
+python scripts/release_tool.py dia-nn-pass v0.4.1 --diann-python-dir <嵌入式Python目录> --diann-deps <依赖目录>
 python scripts/release_tool.py prm-pass v1.6.7
 python scripts/release_tool.py parquet-converter v1.0.1
 python scripts/release_tool.py proms-pass v2026.11.27.2 --proms-package <已验证的便携包目录>
@@ -46,7 +49,7 @@ python scripts/release_tool.py proms-pass v2026.11.27.2 --proms-package <已验�
 
 本体、搜库组件使用指定 Python 环境中的 PyInstaller（可通过 `--python` 指定）；ProMS PASS 继续使用其锁定的独立 Windows 构建流程。添加 `--publish` 将制品与 SHA-256 上传到统一仓库。
 
-完整便携套装可使用 `scripts/bundle_suite.py` 将已构建的 Studio、四个组件发布资产与共享 Python 3.12 目录打包为单一 ZIP。运行 `python scripts/bundle_suite.py --help` 查看所需输入。解压后即可通过 Studio 入口启动已安装的各组件。
+完整便携套装可使用 `scripts/bundle_suite.py` 将已构建的 Studio、五个组件发布资产与共享 Python 3.12 目录打包为单一 ZIP。运行 `python scripts/bundle_suite.py --help` 查看所需输入。解压后即可通过 Studio 入口启动已安装的各组件。
 
 ## 工作站极简部署（便携单目录模式）
 

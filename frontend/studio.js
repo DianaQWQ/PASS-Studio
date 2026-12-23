@@ -8,6 +8,10 @@
   const FULLBLEED_ICONS = new Set(['prosearch-pass', 'prm-pass']);
 
   const SVG_ICONS = {
+    'svg:diann': {
+      bg: 'icon-bg-proms',
+      svg: `<svg viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path d="M10 48h44M16 48V35M24 48V19M32 48V29M40 48V11M48 48V38" stroke="#fff" stroke-width="3" stroke-linecap="round"/><circle cx="24" cy="19" r="3" fill="#99f6e4"/><circle cx="40" cy="11" r="3" fill="#99f6e4"/></svg>`,
+    },
     'svg:proms': {
       bg: 'icon-bg-proms',
       svg: `<svg viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -41,7 +45,7 @@
   };
 
   const state = {
-    version: '0.6.0',
+    version: '0.6.1',
     home: '',
     suite: { root: '', configDir: '', pluginsDir: '', portable: false },
     appearance: T.defaultAppearance(),
@@ -50,7 +54,7 @@
     runtimeTask: null,
     tools: [],
     auth: { authenticated: false, source: 'none', login: '', hasPat: false, detail: '' },
-    selfUpdate: { currentVersion: '0.6.0', repo: 'DianaQWQ/PASS-Studio', frozen: false, remote: null, installTask: null },
+    selfUpdate: { currentVersion: '0.6.1', repo: 'DianaQWQ/PASS-Studio', frozen: false, remote: null, installTask: null },
     prefs: { autoCheckUpdates: true, lastUpdateCheck: '', hasCustomOrder: false, previewMode: false },
     activeView: 'toolbox', // 'toolbox' | 'updates'
     activeFilter: 'all',   // 'all' | 'pass' | 'external' | 'running'
@@ -1942,7 +1946,7 @@
     bindEvents();
     try {
       const init = await api('studio_initialize');
-      state.version = init.version || '0.6.0';
+      state.version = init.version || '0.6.1';
       state.home = init.home || '';
       state.suite = init.suite || state.suite;
       state.appearance = T.normalizeAppearance(init.appearance || {});
