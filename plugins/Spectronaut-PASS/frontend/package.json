@@ -1,6 +1,6 @@
 {
-  "name": "parquet-converter",
-  "version": "1.0.0",
+  "name": "spectronaut-pass",
+  "version": "2.0.4",
   "private": true,
   "type": "module",
   "scripts": { "build": "vite build --base=./ && node inline-build.mjs" },

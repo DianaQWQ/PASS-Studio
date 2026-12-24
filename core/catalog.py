@@ -164,22 +164,21 @@ BUILTIN_TOOLS: list[dict] = [
         'devPythonCandidates': [r'.venv\Scripts\pythonw.exe', r'.venv\Scripts\python.exe'],
     },
     {
-        'id': 'parquet-converter',
-        'name': 'Parquet 转换器',
+        'id': 'spectronaut-pass',
+        'name': 'Spectronaut PASS',
         'group': 'pass',
-        'category': '格式转换',
-        'tagline': '将 DIA-NN / FragPipe 的 Parquet 报告一键转为 Excel',
-        'icon': 'svg:parquet',
+        'category': 'DIA 下游分析',
+        'tagline': 'Bruker Spectronaut 20 专用分析器 · 质控、差异、富集、Cytoscape PPI 与 V12 客户报告',
+        'icon': 'svg:spectronaut',
         'repo': SUITE_REPO,
-        'releasePrefix': 'ParquetConverter/',
-        'legacyRepo': 'DianaQWQ/ParquetConverter',
+        'releasePrefix': 'Spectronaut-PASS/',
         'private': False,
         'kind': 'pass',
         'usesSharedPython': True,
-        'assetPatterns': ['*Parquet*.zip', '*Parquet*.exe'],
-        'entryGlobs': ['*Parquet*.exe', '启动转换器.cmd'],
-        'defaultLocalDir': _plugin_source('ParquetConverter'),
-        'defaultDevDir': _plugin_source('ParquetConverter'),
+        'assetPatterns': ['*Spectronaut*.zip', '*Spectronaut*.exe'],
+        'entryGlobs': ['*Spectronaut*.exe', '启动SpectronautPASS.cmd', '启动分析器.cmd'],
+        'defaultLocalDir': _plugin_source('Spectronaut-PASS'),
+        'defaultDevDir': _plugin_source('Spectronaut-PASS'),
         'devEntry': 'desktop.py',
         'devPythonCandidates': [r'.venv\Scripts\pythonw.exe'],
         'preferPython312Gui': True,
@@ -356,7 +355,7 @@ def scan_local_installation(spec: dict, local_dir_str: str) -> dict:
                 'supportsSwitch': True,
             }
 
-    # Layout 2: dist/ or root-level versioned executables (ProSearch PASS / PRM PASS / ParquetConverter)
+    # Layout 2: dist/ or root-level versioned executables (ProSearch PASS / PRM PASS / Spectronaut PASS)
     search_dirs = [root / 'dist', root] if (root / 'dist').is_dir() else [root]
     found_entries: list[Path] = []
     seen = set()

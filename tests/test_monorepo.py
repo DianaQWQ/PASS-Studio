@@ -12,7 +12,8 @@ def release(tag, asset_name):
 
 class MonorepoTests(unittest.TestCase):
     def test_source_directories(self):
-        for tool_id in ('prosearch-pass', 'dia-nn-pass', 'prm-pass', 'proms-pass', 'parquet-converter'):
+        self.assertNotIn('parquet-converter', SPEC_BY_ID)
+        for tool_id in ('prosearch-pass', 'dia-nn-pass', 'prm-pass', 'proms-pass', 'spectronaut-pass'):
             with self.subTest(tool=tool_id):
                 spec = SPEC_BY_ID[tool_id]
                 self.assertTrue(detect_dev_installation(spec, spec['defaultDevDir'])['found'])
@@ -20,7 +21,7 @@ class MonorepoTests(unittest.TestCase):
     def test_releases_are_isolated_by_tool(self):
         releases = [release('v0.5.0', 'PASS.Studio.v0.5.0.exe'),
                     release('PrmWorkbench/v1.6.7', 'PRM-PASS-v1.6.7.zip'),
-                    release('ParquetConverter/v1.0.1', 'ParquetConverter-v1.0.1.zip')]
+                    release('Spectronaut-PASS/v2.0.0', 'Spectronaut-PASS-v2.0.0.zip')]
         with patch('core.github_updater.resolve_token', return_value=('', 'none')), \
              patch('core.github_updater._api_request') as request, \
              patch('core.github_updater.json.loads', side_effect=[releases, releases]):

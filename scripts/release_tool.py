@@ -7,9 +7,9 @@ Examples:
     # Build & publish directly to GitHub Releases
     python scripts/release_tool.py pass-studio v0.3.0 --publish
 
-    # Package portable ZIP + .sha256 for PRM PASS or ParquetConverter
+    # Package portable ZIP + .sha256 for PRM PASS or Spectronaut PASS
     python scripts/release_tool.py prm-pass v1.6.6 --publish
-    python scripts/release_tool.py parquet-converter v1.0.0 --publish
+    python scripts/release_tool.py spectronaut-pass v2.0.0 --publish
 """
 from __future__ import annotations
 
@@ -137,13 +137,17 @@ def build_portable_zip(
 
 
 def build_python_plugin(src_root: Path, out_zip: Path, top_folder: str,
-                        python: Path, *, build_launcher: bool = False) -> Path:
+                        python: Path, *, build_launcher: bool = False,
+                        cytoscape_dir: Path | None = None) -> Path:
     """Prepare frontend and plugin-local dependencies in an isolated staging tree."""
     out_zip.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='plugin-build-', dir=out_zip.parent) as temp:
         stage = Path(temp) / src_root.name
         shutil.copytree(src_root, stage, ignore=shutil.ignore_patterns(
-            '__pycache__', 'node_modules', 'dist', 'runtime', '.git', '.work', '.venv', 'data', '_probe', '.qa'))
+            '__pycache__', 'node_modules', 'dist', 'runtime', '.git', '.work', '.venv', 'data', '_probe', '.qa', 'cytoscape'))
+        if cytoscape_dir is not None:
+            shutil.copytree(cytoscape_dir, stage / 'cytoscape', ignore=shutil.ignore_patterns(
+                'sampleData', 'examples', 'jmods', 'include', 'findmem.out', '*.log'))
         run_cmd([str(python), '-m', 'pip', 'install', '--target', str(stage / 'runtime'),
                  '-r', str(stage / 'requirements.txt')], cwd=stage)
         run_cmd(['cmd.exe', '/d', '/c', 'npm.cmd', '--prefix', 'frontend', 'ci'], cwd=stage)
@@ -181,7 +185,7 @@ def publish_github_release(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description='Build, checksum, and publish PASS suite Windows releases.')
-    parser.add_argument('tool', choices=['pass-studio', 'prosearch-pass', 'dia-nn-pass', 'prm-pass', 'proms-pass', 'parquet-converter'])
+    parser.add_argument('tool', choices=['pass-studio', 'prosearch-pass', 'dia-nn-pass', 'prm-pass', 'proms-pass', 'spectronaut-pass'])
     parser.add_argument('version', help='Version tag, e.g. v0.3.0 or 1.6.6')
     parser.add_argument('--publish', action='store_true', help='Upload artifact + .sha256 to GitHub Releases via gh')
     parser.add_argument('--notes-file', type=Path, help='Optional Markdown release notes file')
@@ -189,6 +193,8 @@ def main() -> int:
     parser.add_argument('--proms-package', type=Path, help='Validated ProMS PASS folder produced by its portable build')
     parser.add_argument('--diann-python-dir', type=Path, help='CPython 3.12 embedded distribution for DIA-NN PASS')
     parser.add_argument('--diann-deps', type=Path, help='Prepared DIA-NN PASS Python dependencies')
+    parser.add_argument('--cytoscape-dir', type=Path,
+                        help='Prepared portable Cytoscape 3.10.5 directory with CyREST and Java 17')
     args = parser.parse_args()
 
     tag = normalize_tag(args.version)
@@ -242,11 +248,16 @@ def main() -> int:
         run_cmd([str(args.python), str(root / 'packaging' / 'make_portable_zip.py'),
                  '--package', str(args.proms_package.resolve()), '--output', str(asset)], cwd=root)
     else:
-        root = PLUGINS / 'ParquetConverter'
-        release_tag = f'ParquetConverter/{tag}'
-        title = f'Parquet Converter {tag}'
-        out_zip = release_dir / f'ParquetConverter-{tag}-win64-portable.zip'
-        asset = build_python_plugin(root, out_zip, f'ParquetConverter-{tag}', args.python.resolve())
+        root = PLUGINS / 'Spectronaut-PASS'
+        release_tag = f'Spectronaut-PASS/{tag}'
+        title = f'Spectronaut PASS {tag}'
+        out_zip = release_dir / f'Spectronaut-PASS-{tag}-win64-portable.zip'
+        cy = (args.cytoscape_dir or root / 'cytoscape').resolve()
+        required = ('cytoscape.bat', 'apps/cy-rest-3.13.3.jar', 'jre/bin/java.exe', 'framework/bin/karaf.bat')
+        if not all((cy / name).is_file() for name in required):
+            parser.error('--cytoscape-dir must contain Cytoscape 3.10.5, CyREST 3.13.3, and portable Java 17')
+        asset = build_python_plugin(root, out_zip, f'Spectronaut-PASS-{tag}', args.python.resolve(),
+                                   cytoscape_dir=cy)
 
     sidecar = write_sha256_sidecar(asset)
     print(f'Asset:   {asset}')

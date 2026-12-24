@@ -22,16 +22,19 @@
         <circle cx="19" cy="31" r="2.2" fill="#ccfbf1" fill-opacity=".85"/>
       </svg>`,
     },
-    'svg:parquet': {
-      bg: 'icon-bg-parquet',
+    'svg:spectronaut': {
+      bg: 'icon-bg-spectronaut',
       svg: `<svg viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-        <rect x="11" y="15" width="16" height="34" rx="4" fill="#ffffff" fill-opacity=".18" stroke="#c7d2fe" stroke-width="1.8"/>
-        <line x1="16" y1="22" x2="22" y2="22" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round"/>
-        <line x1="16" y1="30" x2="22" y2="30" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round"/>
-        <line x1="16" y1="38" x2="22" y2="38" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round"/>
-        <path d="M29.5 32h7m0 0-2.8-3m2.8 3-2.8 3" stroke="#a5f3fc" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
-        <rect x="39" y="15" width="14" height="34" rx="4" fill="#10b981" stroke="#a7f3d0" stroke-width="1.6"/>
-        <path d="M39 24h14M39 33h14M39 42h14M46 15v34" stroke="#ecfdf5" stroke-opacity=".85" stroke-width="1.5"/>
+        <path d="M12 46h40M32 16v30" stroke="#ffffff" stroke-opacity=".35" stroke-width="1.8" stroke-linecap="round"/>
+        <path d="M14 40c6-1 11-5 14-14M50 40c-6-1-11-5-14-14" stroke="#a5f3fc" stroke-opacity=".55" stroke-width="1.8" stroke-dasharray="3 3" stroke-linecap="round"/>
+        <circle cx="21" cy="24" r="3.2" fill="#38bdf8"/>
+        <circle cx="17" cy="31" r="2.4" fill="#7dd3fc"/>
+        <circle cx="25" cy="36" r="2.2" fill="#cbd5e1" fill-opacity=".85"/>
+        <circle cx="32" cy="40" r="2.2" fill="#cbd5e1" fill-opacity=".85"/>
+        <circle cx="38" cy="36" r="2.2" fill="#cbd5e1" fill-opacity=".85"/>
+        <circle cx="43" cy="22" r="3.5" fill="#fb7185"/>
+        <circle cx="48" cy="29" r="2.6" fill="#fda4af"/>
+        <circle cx="45" cy="15" r="2.2" fill="#fecdd3"/>
       </svg>`,
     },
     'svg:custom': {
@@ -45,7 +48,7 @@
   };
 
   const state = {
-    version: '0.6.1',
+    version: '0.6.3',
     home: '',
     suite: { root: '', configDir: '', pluginsDir: '', portable: false },
     appearance: T.defaultAppearance(),
@@ -54,7 +57,7 @@
     runtimeTask: null,
     tools: [],
     auth: { authenticated: false, source: 'none', login: '', hasPat: false, detail: '' },
-    selfUpdate: { currentVersion: '0.6.1', repo: 'DianaQWQ/PASS-Studio', frozen: false, remote: null, installTask: null },
+    selfUpdate: { currentVersion: '0.6.3', repo: 'DianaQWQ/PASS-Studio', frozen: false, remote: null, installTask: null },
     prefs: { autoCheckUpdates: true, lastUpdateCheck: '', hasCustomOrder: false, previewMode: false },
     activeView: 'toolbox', // 'toolbox' | 'updates'
     activeFilter: 'all',   // 'all' | 'pass' | 'external' | 'running'
@@ -1486,7 +1489,7 @@
     const rBusy = Boolean(rTask && rTask.state === 'installing');
     $('runtime-title').textContent = rt.portableReady
       ? `统一共享 Python ${rt.version || '3.12'} 运行时（便携就绪）`
-      : '统一共享 Python 3.12 运行时（供 PRM PASS / Parquet 转换器共用）';
+      : '统一共享 Python 3.12 运行时（供 PRM PASS / Spectronaut PASS 共用）';
     $('runtime-detail').textContent = rt.detail || '正在检测…';
     const rtBtn = $('runtime-install-btn');
     rtBtn.disabled = rBusy;
@@ -1580,7 +1583,7 @@
         : '当前自动复用本机 GitHub CLI（gh auth）登录凭证，支持访问公开与私有仓库 Release。';
     } else {
       $('gh-summary-title').textContent = '尚未认证 GitHub';
-      $('gh-summary-text').textContent = '公开仓库可直接检查更新；访问私有仓库（PrmWorkbench / ProMS-PASS / ParquetConverter）需登录 gh CLI 或填入 PAT。';
+      $('gh-summary-text').textContent = '公开仓库可直接检查更新；访问私有仓库（访问受限的仓库）需登录 gh CLI 或填入 PAT。';
     }
   }
 
@@ -1946,7 +1949,7 @@
     bindEvents();
     try {
       const init = await api('studio_initialize');
-      state.version = init.version || '0.6.1';
+      state.version = init.version || '0.6.3';
       state.home = init.home || '';
       state.suite = init.suite || state.suite;
       state.appearance = T.normalizeAppearance(init.appearance || {});

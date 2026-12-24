@@ -256,7 +256,7 @@
       <div class="status-spacer">
         <span class="status-feedback" id="sb-feedback">就绪 · 点击图标启动独立窗口</span>
         <span class="status-divider"></span>
-        <span id="sb-version">v0.6.1</span>
+        <span id="sb-version">v0.6.3</span>
       </div>
     </footer>
   </div>
@@ -363,7 +363,7 @@
         <section class="settings-section" data-spanel="engines">
           <div class="section-title">
             <h3>共享运行时与组学引擎</h3>
-            <p>统一管理便携 Python 3.12 共享运行时（供 PRM PASS、Parquet 转换器共用，工作站无需安装系统 Python）以及 FragPipe、MaxQuant、Skyline、FASTA、Rscript 公共路径。</p>
+            <p>统一管理便携 Python 3.12 共享运行时（供 PRM PASS、Spectronaut PASS 共用，工作站无需安装系统 Python）以及 FragPipe、MaxQuant、Skyline、FASTA、Rscript 公共路径。</p>
           </div>
 
           <div class="settings-card" id="runtime-card">
@@ -428,7 +428,7 @@
         <section class="settings-section" data-spanel="github" hidden>
           <div class="section-title">
             <h3>GitHub 更新认证</h3>
-            <p>私有仓库（如 PrmWorkbench、ProMS-PASS、ParquetConverter）的 Release 检查与下载需要认证。优先自动复用本机 <code>gh auth</code> 登录态，也支持手动保存 Windows DPAPI 加密 PAT。</p>
+            <p>私有仓库（如 访问受限的仓库）的 Release 检查与下载需要认证。优先自动复用本机 <code>gh auth</code> 登录态，也支持手动保存 Windows DPAPI 加密 PAT。</p>
           </div>
           <div class="safety-summary" id="gh-summary">
             <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="7.5"/><polyline points="7 10.2 9.1 12.3 13.3 8.1"/></svg>
@@ -555,7 +555,7 @@
             <p>蛋白质组学桌面工具箱 —— 集中收纳自研与常用组学桌面软件，点击图标即开独立窗口，统一管理版本更新与共享引擎。</p>
           </div>
           <div class="settings-card">
-            <div class="settings-row"><div class="settings-row-copy"><strong>当前版本</strong><small id="about-version">PASS Studio v0.6.1</small></div></div>
+            <div class="settings-row"><div class="settings-row-copy"><strong>当前版本</strong><small id="about-version">PASS Studio v0.6.3</small></div></div>
             <div class="settings-row"><div class="settings-row-copy"><strong id="about-mode-title">套件根目录</strong><small id="about-home" class="mono-val"></small></div><button type="button" id="about-open-home">打开目录</button></div>
             <div class="settings-row"><div class="settings-row-copy"><strong>插件存放目录</strong><small id="about-plugins" class="mono-val"></small></div><button type="button" id="about-open-plugins">打开插件目录</button></div>
             <div class="settings-row"><div class="settings-row-copy"><strong>数据安全原则</strong><small>PASS Studio 仅负责统一启动、版本管理与环境变量注入，不会移动或修改各工具原有数据目录与分析结果。</small></div></div>

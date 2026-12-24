@@ -1,5 +1,6 @@
 __pycache__/
 runtime/
+cytoscape/
 frontend/node_modules/
 frontend/dist/
 startup-error.log

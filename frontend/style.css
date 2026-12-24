@@ -715,7 +715,7 @@ input[type="checkbox"]:not(.cage-switch) {
   box-shadow: 0 3px 9px #0000001c;
 }
 .tool-icon-frame.icon-bg-proms { background: linear-gradient(135deg, #0d9488, #115e59); }
-.tool-icon-frame.icon-bg-parquet { background: linear-gradient(135deg, #4f46e5, #312e81); }
+.tool-icon-frame.icon-bg-spectronaut { background: linear-gradient(135deg, #4f46e5, #312e81); }
 .tool-icon-frame.icon-bg-custom { background: linear-gradient(135deg, #475569, #1e293b); }
 
 .tool-icon-frame img {

@@ -11,7 +11,7 @@ DOMAINS = {
     'search': r'prosearch|搜库|fragpipe|maxquant|fasta|diann',
     'proms': r'proms|差异|热图|富集|预设|批处理|火山图|蛋白组',
     'prm': r'\bprm\b|skyline|靶向',
-    'parquet': r'parquet|转换器',
+    'spectronaut': r'spectronaut|parquet|proteoscape|artifact-export',
 }
 SECRET = re.compile(r'(?i)((?:api[_-]?key|token|password|secret|authorization|密码)["\x27 ]*[:=]\s*).*')
 
