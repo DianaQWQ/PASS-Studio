@@ -2,7 +2,7 @@ import os,sys,threading,time,json,traceback
 from pathlib import Path
 from engine import HERE,ROOT,Batch,VERSION,DEFAULT_ENGINE,DEFAULT_FASTA,PRESETS,archive_runs,save,read
 import webview
-from engine import prepare,dimensions,decode_log
+from engine import prepare,dimensions,decode_log,batch_parameters,preset_parameters,search_options
 HOME=ROOT/('test-config' if '--test-port' in sys.argv else 'config')
 HOME.mkdir(exist_ok=True)
 PREF=HOME/'settings.json'
@@ -16,6 +16,7 @@ def history(folder):
             except (OSError,ValueError,TypeError,KeyError):continue
         return records
     except OSError:return []
+
 class Api:
     def __init__(self):
         self._lock=threading.Lock()
@@ -39,6 +40,14 @@ class Api:
         except (OSError,ValueError):return dict(managed=False,appearance={})
     def save_appearance(self,appearance):
         with self._lock:save(HOME/'diann-appearance.json',appearance)
+    def save_presets(self,settings):
+        presets={key:{'params':preset_parameters(PRESETS[key],value['params']),
+                      'options':search_options(value['options']) if value['options'] else {}}
+                 for key,value in settings.items() if key in PRESETS}
+        with self._lock:
+            prefs=read(PREF) if PREF.exists() else {}
+            save(PREF,{**prefs,'presetSettings':presets})
+        return True
     def check_engine(self,exe):
         file=Path(exe.strip().strip('"'))
         return file.name.lower()=='diann.exe' and file.is_file()
@@ -47,7 +56,7 @@ class Api:
             cfg=prepare(payload)
             for t in cfg['tasks']:
                 raw=[Path(k) for k in t['raw'] if '::' not in k]
-                if raw:dimensions(raw,cfg['options'])
+                if raw:dimensions(raw,t['options'])
             return dict(ok=True,compressed=any('::' in f for t in cfg['tasks'] for f in t['raw']))
         except Exception as exc:return dict(error=str(exc))
     def logs(self,folder):
@@ -104,7 +113,10 @@ class Api:
             self._valid.add(str(job.folder))
             self._folder=job.folder.parent
             if self._cancel.is_set():job.stop.set()
-            save(PREF,{k:payload[k] for k in ('engine','fasta','threads','jobs','destination')})
+            with self._lock:
+                prefs=read(PREF) if PREF.exists() else {}
+                prefs.update({k:payload[k] for k in ('engine','fasta','threads','jobs','destination')})
+                save(PREF,prefs)
             self._state=job.run()
         except Exception as exc:
             self._state={'status':'failed','error':str(exc),'tasks':{}}
@@ -126,8 +138,10 @@ class Api:
         if d.is_dir():os.startfile(str(d))
     def reuse(self,folder):
         if folder not in self._valid:raise ValueError('未知批次')
-        data=read(Path(folder)/'config.json')
-        return {**data,**data['options'],'contaminants':bool(data.get('contaminants'))}
+        return read(Path(folder)/'config.json')
+    def batch_parameters(self,folder):
+        if folder not in self._valid:raise ValueError('未知批次')
+        return batch_parameters(folder)
 def main():
     api=Api()
     if '--test-port' in sys.argv:

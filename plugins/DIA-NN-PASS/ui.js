@@ -5,7 +5,7 @@ const fileName=s=>String(s||'').split('::').at(-1).split(/[/\\]/).filter(Boolean
 const fmt=n=>n==null?'—':n.toLocaleString('zh-CN');
 const statuses={checking:'校验中',queued:'待运行',running:'运行中',input:'准备样本',prediction:'预测建库',search:'谱库搜库',done:'已完成',cancelled:'已取消',failed:'失败',review:'待复核'};
 const tone=s=>({done:'complete',failed:'failed',running:'running',review:'checking',checking:'checking'}[s]||'');
-const numbers={ms1:['MS1 质量精度 (ppm)',15],ms2:['MS2 质量精度 (ppm)',15],window:['扫描窗 (点)',0],fdr:['前体 FDR (%)',1],low:['前体 m/z 下限',0],high:['前体 m/z 上限',0]};
+const numbers={ms1:['MS1 质量精度 (ppm)',15],ms2:['MS2 质量精度 (ppm)',15],window:['扫描窗 (点)',6],fdr:['前体 FDR (%)',1],low:['前体 m/z 下限',0],high:['前体 m/z 上限',0]};
 const flags={cam:'固定 CAM (C)',excision:'去起始 M',oxidation:'氧化 (M)',nAc:'蛋白 N 端乙酰化',contaminants:'cRAP 污染物库',mbr:'多样本 MBR'};
 const fields=['name','engine','fasta','destination','threads','jobs',...Object.keys(numbers)];
 let api,ps=[],cores=1,live=null,running=false,pending=false,checking=false,records=[],details=null,view='search',draft=[],choices=[],dirs=[],timer,lastKey='',logKey='',logText='',sampleTotal=0;
@@ -37,37 +37,99 @@ function navigate(where){
  }
  if(!inSearch)refresh();else{notifyReady();updateLog()}
 }
-function defaults(p){return {varMods:p.kind==='ptm'?3:0,charge:p.maxCharge||4,misses:p.misses??(p.kind==='ptm'?3:1)}}
+function defaults(p){return {varMods:p.varMods,charge:p.maxCharge||4,misses:p.misses??(p.kind==='ptm'?3:1),maxPepLen:40}}
+function defaultSearchOptions(){return Object.fromEntries([...Object.entries(numbers).map(([key,[,value]])=>[key,value]),...Object.keys(flags).map(key=>[key,true])])}
+function taskSearchValues(p){return {...Object.fromEntries([...Object.keys(numbers).map(key=>[key,$(key).value]),...Object.keys(flags).map(key=>[key,$(key).checked])]),...p.options}}
 function active(){return ps.filter(p=>p.on)}
 function loadConfig(cfg){
  for(const id of fields)if(cfg[id]!=null)$(id).value=cfg[id];
  for(const id of Object.keys(flags))if(id in cfg)$(id).checked=!!cfg[id];
  for(const p of ps){
   const t=cfg.tasks?.find(t=>t.id===p.id);p.on=cfg.tasks?!!t:p.id==='global';p.raw=t?.raw||[];
-  p.params=t?{misses:t.misses,charge:t.charge,varMods:t.varMods}:defaults(p)
+  if(cfg.tasks&&!t)continue;
+  const saved=cfg.presetSettings?.[p.id],values=t??saved?.params;
+  const base=defaults(p);
+  p.params=Object.fromEntries(Object.entries(base).map(([key,value])=>[key,values?.[key]??value]));
+  p.options=t?{...(t.options??{...cfg.options,contaminants:!!cfg.contaminants})}:{...saved?.options};
  }
  sync();checkEngine()
 }
 function payload(){
  const c=Object.fromEntries(fields.map(k=>[k,$(k).value.trim()]));
  for(const k in flags)c[k]=$(k).checked;
- c.tasks=active().map(p=>({id:p.id,raw:[...p.raw],...p.params}));return c;
+ c.tasks=active().map(p=>({id:p.id,raw:[...p.raw],...p.params,options:taskSearchValues(p)}));return c;
+}
+let selectedProfile='', savingPresets=false;
+const presetSearchLimits={ms1:[0,500,'any'],ms2:[0,500,'any'],window:[0,500,1],fdr:[0.01,5,'any'],low:[0,3000,'any'],high:[0,4000,'any']};
+const presetModificationLabels={cam:'Carbamidomethyl (C)',excision:'N-term M excision',oxidation:'Oxidation (M)',nAc:'Acetyl (Protein N-term)'};
+function profileFields(p){return [['varMods','可变修饰上限',p.kind==='ptm'?1:0,5],['misses','漏切次数',0,4],['charge','最大前体电荷',2,6],['maxPepLen','最长肽长',7,null]]}
+function profileError(message=''){$('profile-error').hidden=!message;label('profile-error',message)}
+function presetNumber(key,title,value,min,max,step,update){
+ const field=node('label',title),input=node('input');
+ Object.assign(input,{id:'profile-field-'+key,type:'number',min,step,required:true,value});
+ if(max!=null)input.max=max;
+ input.oninput=()=>{update(input.value);profileError()};field.append(input);return field;
+}
+function selectProfile(id){
+ const p=draft.find(task=>task.id===id);if(!p)return;
+ selectedProfile=id;
+ for(const button of all('#profiles button'))button.setAttribute('aria-pressed',String(button.dataset.profile===id));
+ const panel=$('profile-details'),fields=node('div');fields.className='preset-fields';
+ const target=p.mass?`${p.mod} (${p.sites}) · +${p.mass} Da · UniMod:${p.unimod}`:'—';
+ panel.replaceChildren(node('h3',p.name),parameterPairs([['Scoring',p.scoring],['目标修饰',target],['最小前体电荷',p.minCharge??2],['最短肽长',7]]));
+ for(const [key,title,min,max] of profileFields(p))fields.append(presetNumber(key,title,p.params[key],min,max,1,value=>p.params[key]=value));
+ panel.append(fields,node('p',p.kind==='ptm'?'可变修饰上限包含目标及附加修饰。':'可变修饰上限设为 0 时不应用可变修饰。'));
+ panel.lastElementChild.className='subtle';
+ renderPresetSearch(p);
 }
 function renderProfiles(){
- $('profiles').innerHTML=draft.map((p,i)=>'<tr class="'+(p.on?'active':'')+'"><td><label><input type="checkbox" data-index="'+i+'" '+(p.on?'checked':'')+'>'+p.name+'</label></td><td>'+p.scoring+'</td><td>'+(p.mass?p.sites+'　+'+p.mass+'<small>UniMod:'+p.unimod+'</small>':'—')+'</td>'+
- ['varMods','misses','charge'].map((k,j)=>'<td>'+(j===2?'2– ':'')+'<input type="number" data-index="'+i+'" data-key="'+k+'" aria-label="'+p.name+['可变上限','漏切','最大电荷'][j]+'" min="'+[p.kind==='ptm'?1:0,0,2][j]+'" max="'+[5,4,6][j]+'" required value="'+p.params[k]+'"></td>').join('')+'<td>'+p.raw.length+' 针</td></tr>').join('');
+ const list=$('profiles');list.replaceChildren();
+ for(const p of draft){
+  const row=node('div');row.className='preset-task';
+  const check=node('input');check.type='checkbox';check.checked=p.on;check.setAttribute('aria-label','运行 '+p.name);
+  check.onchange=()=>{p.on=check.checked;selectProfile(p.id);profileError()};
+  const button=node('button');button.type='button';button.dataset.profile=p.id;button.append(node('strong',p.name),node('small',`${p.scoring} · ${p.raw.length} 针`));
+  button.onclick=()=>selectProfile(p.id);row.append(check,button);list.append(row);
+ }
+ selectProfile(selectedProfile);
 }
-function manager(){draft=structuredClone(ps);renderProfiles();$('manager').showModal()}
-$('profiles').oninput=e=>{
- const t=e.target,p=draft[t.dataset.index];if(!p)return;
- if(t.type==='checkbox'){p.on=t.checked;t.closest('tr').classList.toggle('active',p.on)}
- else p.params[t.dataset.key]=t.value
-};
-$('default-profiles').onclick=()=>{draft.forEach(p=>p.params=defaults(p));renderProfiles()};
-$('apply-profiles').onclick=()=>{
- if(!draft.some(p=>p.on)){const t=q('#profiles input');t.setCustomValidity('至少选择一个任务');t.reportValidity();t.setCustomValidity('');return}
- for(const input of all('#profiles input[type=number]'))if(!input.reportValidity())return;
- ps=draft;$('manager').close();sync();navigate('search')
+function renderPresetSearch(p){
+ const options=taskSearchValues(p);
+ const update=(key,value)=>{p.options={...taskSearchValues(p),[key]:value};profileError()};
+ $('profile-search-numbers').replaceChildren(...Object.entries(numbers).map(([key,[title]])=>presetNumber(key,title,options[key],...presetSearchLimits[key],value=>update(key,value))));
+ const switches=$('profile-search-flags');switches.replaceChildren();
+ for(const [key,title] of Object.entries(flags)){
+  const field=node('label'),input=node('input');input.type='checkbox';input.checked=options[key];
+  input.onchange=()=>update(key,input.checked);field.append(input,node('span',presetModificationLabels[key]||title));switches.append(field);
+ }
+}
+function manager(){
+ if(!ps.length)return;
+ draft=structuredClone(ps);selectedProfile=(draft.find(p=>p.on)||draft[0]).id;
+ profileError();renderProfiles();$('manager').showModal();
+}
+$('default-profiles').onclick=()=>{draft.forEach(p=>{p.params=defaults(p);p.options=defaultSearchOptions()});selectProfile(selectedProfile);profileError()};
+$('manager').addEventListener('cancel',e=>{if(savingPresets)e.preventDefault()});
+function invalidPresetValue(value,min,max,integer){
+ const n=Number(value);
+ return value==null||value===''||!Number.isFinite(n)||(integer&&!Number.isInteger(n))||n<min||(max!=null&&n>max);
+}
+$('apply-profiles').onclick=async()=>{
+ if(savingPresets)return;
+ if(!draft.some(p=>p.on)){profileError('请至少勾选一个分析任务。');q('#profiles input')?.focus();return}
+ for(const p of draft){
+  const options=taskSearchValues(p);
+  const param=profileFields(p).find(([key,,min,max])=>invalidPresetValue(p.params[key],min,max,true));
+  const search=Object.entries(presetSearchLimits).find(([key,[min,max,step]])=>invalidPresetValue(options[key],min,max,step!== 'any'));
+  if(param||search){selectProfile(p.id);const input=$('profile-field-'+(param||search)[0]);input.reportValidity();input.focus();return}
+  const low=Number(options.low),high=Number(options.high);
+  if((low||high)&&!(low>0&&high>low)){selectProfile(p.id);profileError(`${p.name}的前体 m/z 上下限应同时为 0，或满足 0 < 下限 < 上限。`);$('profile-field-low').focus();return}
+ }
+ const dialog=$('manager');savingPresets=dialog.inert=true;
+ try{
+  await api.save_presets(Object.fromEntries(draft.map(p=>[p.id,{params:p.params,options:p.options}])));
+  ps=draft;dialog.close();sync();navigate('search');
+ }catch(e){profileError(e?.message||String(e))}finally{savingPresets=dialog.inert=false}
 };
 $('multi').onclick=$('nav-presets').onclick=manager;
 $('preset').onchange=e=>{
@@ -190,21 +252,123 @@ $('precheck').onclick=()=>start(true);$('run').onclick=()=>start(false);
 $('open-folder').onclick=()=>api.show(live.folder);
 $('cancel').onclick=$('status-stop-btn').onclick=async()=>{if(running&&await ask('停止当前任务','已写入的阶段结果和运行日志会保留。','停止任务'))await api.cancel()};
 function nameOf(s){return s.name||fileName(s.folder)}
+let parameterRequest=0, parameterFolder='', parameterTask='';
+function parameterValue(v){return v==null?'未记录':typeof v==='boolean'?(v?'开启':'关闭'):typeof v==='object'?JSON.stringify(v,null,2):String(v)}
+function parameterPairs(pairs){const dl=node('dl');for(const [key,value] of pairs)dl.append(node('dt',key),node('dd',parameterValue(value)));return dl}
+function parameterSection(title,body){const section=node('section');section.className='parameter-section';section.append(node('h3',title),body);return section}
+function parameterBlock(title,data){const item=node('details');item.append(node('summary',title),node('pre',data==null?'未生成或未保存':JSON.stringify(data,null,2)));return item}
+function commandValues(command,flag){return Array.isArray(command)?command.flatMap((value,index)=>value===flag&&command[index+1]!=null?[command[index+1]]:[]):[]}
+const modificationNames={1:'Acetyl',4:'Carbamidomethyl',21:'Phospho',35:'Oxidation',64:'Succinyl',121:'GlyGly',2114:'Lactylation'};
+function modificationCard(raw,kind){
+ const [identifier,mass,sites]=String(raw).split(','),match=/^UniMod:(\d+)$/i.exec(identifier);
+ const name=modificationNames[match?.[1]]||identifier;
+ const location=sites==='*n'?'Protein N-term':sites==='*c'?'Protein C-term':sites||'Unspecified';
+ const delta=mass&&Number.isFinite(Number(mass))?`${Number(mass)>=0?'+':''}${mass} Da`:mass||'';
+ const card=node('div');card.className='mod-card '+kind;card.title=raw;
+ card.append(node('b',`${name} (${location})`),node('small',[delta,identifier].filter(Boolean).join(' · ')));
+ return card;
+}
+function unappliedModification(name,configured,recorded){
+ const card=node('div');card.className='mod-card inactive';
+ card.append(node('b',name),node('small',configured===false?'Disabled':configured===true?(recorded?'Enabled in settings · not applied':'Enabled in settings · command not recorded'):'Not recorded'));
+ return card;
+}
+function modificationGroup(title,command,flag,kind,configured){
+ const group=node('div');group.className='mod-group';group.append(node('h4',title));
+ const cards=node('div');cards.className='mod-cards';
+ const entries=commandValues(command,flag);
+ if(!entries.length)cards.append(node('small',Array.isArray(command)?'None applied':'Command not recorded'));
+ for(const entry of entries)cards.append(modificationCard(entry,kind));
+ for(const item of configured){
+  if(!entries.some(entry=>{const [identifier,,site]=String(entry).split(',');return identifier.toLowerCase()===item.identifier.toLowerCase()&&site===item.site}))cards.append(unappliedModification(item.name,item.enabled,Array.isArray(command)));
+ }
+ group.append(cards);return group;
+}
+function modificationPanel(prediction,options){
+ const body=node('div');body.className='modification-panel';
+ body.append(modificationGroup('Fixed modifications',prediction,'--fixed-mod','fixed',[{identifier:'UniMod:4',site:'C',name:'Carbamidomethyl (C)',enabled:options.cam}]),modificationGroup('Variable modifications',prediction,'--var-mod','variable',[{identifier:'UniMod:35',site:'M',name:'Oxidation (M)',enabled:options.oxidation},{identifier:'UniMod:1',site:'*n',name:'Acetyl (Protein N-term)',enabled:options.nAc}]));
+ const group=node('div');group.className='mod-group';
+ const applied=Array.isArray(prediction)&&prediction.includes('--met-excision');
+ const card=applied?node('div'):unappliedModification('N-term M excision',options.excision,Array.isArray(prediction));
+ if(applied){card.className='mod-card processing';card.append(node('b','N-term M excision'))}
+ group.append(node('h4','Peptide processing'),card);body.append(group);
+ return parameterSection('Modifications',body);
+}
+function algorithmParameters(t,c,record){
+ const o=t.options??c.options??{},command=record.searchCommand??record.plan?.search,observed=record.searchObservations||{};
+ const has=flag=>Array.isArray(command)&&command.includes(flag),value=flag=>commandValues(command,flag)[0];
+ const engineDefault=Array.isArray(command)?'Engine default · not recorded':'Not recorded';
+ const setting=(flag,configured,unit)=>{const v=value(flag)??configured;return v==null?'Not recorded':Number(v)===0?'Auto':`${v} ${unit}`};
+ const calibration=setting('--mass-acc-cal',Array.isArray(command)?0:null,'ppm'),window=setting('--window',o.window,'points');
+ const calObserved=observed.calibration?.map(([ms1,ms2])=>`MS1 ${ms1} / MS2 ${ms2} ppm`).join('; '),scanObserved=observed.scanWindow?.join(', ');
+ const recorded=Array.isArray(command),defaultChoice=name=>recorded?`${name} · default`:'Not recorded';
+ const pg=value('--pg-level'),proteotypicity=pg!=null?({'0':'Isoform IDs','1':'Protein names','2':'Genes'}[pg]||pg):defaultChoice(c.fasta?'Genes':'Isoform IDs');
+ const library=has('--gen-spec-lib')?(has('--rt-profiling')?'IDs, RT & IM profiling':has('--id-profiling')?'IDs profiling':engineDefault):(recorded?'Off (empirical library)':'Not recorded');
+ return [['MS1 accuracy',setting('--mass-acc-ms1',o.ms1,'ppm')],['MS2 accuracy',setting('--mass-acc',o.ms2,'ppm')],['Cal accuracy',calObserved?`${calibration} · ${calObserved}`:calibration],['Scan window',scanObserved?`${window} · actual ${scanObserved}`:window],['MBR',parameterValue(t.mbr)],['MBR setting',parameterValue(o.mbr)],['Unrelated runs',recorded?parameterValue(has('--individual-mass-acc')||has('--individual-windows')):'Not recorded'],['Protein inference',recorded?parameterValue(!has('--no-prot-inf'))+(observed.proteinInference?' · log confirmed':''):'Not recorded'],['Knowledge base',recorded?parameterValue(has('--kb')):'Not recorded'],['Scoring',t.scoring],['Proteotypicity',proteotypicity],['Machine learning',observed.neuralNetworks?'NNs · training confirmed; mode not recorded':engineDefault],['Quantification strategy',engineDefault],['Cross-run normalisation',has('--no-norm')?'Off':engineDefault],['Library generation',library],['Speed: peak filtering',engineDefault],['Speed: RT/IM filtering',engineDefault],['前体 FDR (%)',o.fdr]];
+}
+function databaseParameters(c,t,record,databases){
+ const main=databases?.primary,location=t.contaminants??c.contaminants;
+ const crap='contaminants' in t?record.contaminantDatabase:databases?.contaminants;
+ const verification=main?.verification;
+ const status=verification==='changed'?'文件 SHA-256 与批次记录不同':verification==='verified'?'与批次记录一致':main?'从当前文件读取，批次未保存 SHA-256':'未能读取历史 FASTA';
+ const species=(main?.species||[]).map(x=>x.name&&x.taxon?`${x.name} (TaxID ${x.taxon})`:x.name||`TaxID ${x.taxon}`);
+ if(main?.speciesCount>species.length)species.push(`另有 ${main.speciesCount-species.length} 种`);
+ if(main?.unannotatedEntries&&species.length)species.push(`${fmt(main.unannotatedEntries)} 条未标注物种`);
+ const panel=node('div');panel.className='analysis-parameters';
+ const primary=node('div');primary.className='algorithm-parameters';primary.append(node('h4','主 FASTA'),parameterPairs([['来源（序列头）',main?.source||'未确认'],['物种',species.join('；')||'未确认'],['蛋白条目数',main?.entries==null?'未确认':fmt(main.entries)],['批次校验',status],['文件路径',c.fasta]]));
+ const contaminants=node('div');contaminants.className='algorithm-parameters';
+ const rows=[['状态',location?'已启用':location===''?'已关闭':'未记录']];
+ if(location)rows.push(['文件路径',location],['当前文件条目数',crap?.entries==null?'未确认':fmt(crap.entries)]);
+ contaminants.append(node('h4','cRAP 污染物库'),parameterPairs(rows));panel.append(primary,contaminants);return panel;
+}
+async function showParameters(s,id){
+ const request=++parameterRequest, panel=$('parameters');panel.replaceChildren();
+ if(!s||!id){panel.textContent='选择一项分析查看详细参数。';return}
+ panel.append(node('small','正在读取所选分析的参数…'));
+ try{
+  const data=await api.batch_parameters(s.folder);if(request!==parameterRequest)return;
+  panel.replaceChildren();const c=data.config;
+  if(!c){panel.textContent='该批次未保存有效的配置记录。';return}
+  const t=(c.tasks||[]).find(task=>task.id===id),status=s.tasks?.[id];
+  if(!t){panel.textContent='该分析未保存有效的配置记录。';return}
+  const record=data.tasks?.[id]||{},prediction=record.predictionCommand??record.plan?.prediction,values=flag=>commandValues(prediction,flag).join('、')||null;
+  const options=t.options??c.options??{},rangeSettings=[['前体 m/z 下限（设置）',options.low],['前体 m/z 上限（设置）',options.high]];
+  panel.append(node('strong',(t.name||t.id)+' · '+(status?(statuses[status.stage]||status.stage):'未记录')));
+  const algorithm=node('div');algorithm.className='algorithm-parameters';algorithm.append(node('h4','Algorithm'),parameterPairs(algorithmParameters(t,c,record)));
+  const general=parameterPairs([['漏切次数',t.misses],['可变修饰上限',t.varMods],['电荷范围',t.charge==null?null:'2–'+t.charge],['酶切规则',values('--cut')],['最短肽长',values('--min-pep-len')],['最长肽长',values('--max-pep-len')??t.maxPepLen],...rangeSettings,['实际前体 m/z 下限',values('--min-pr-mz')],['实际前体 m/z 上限',values('--max-pr-mz')],['CPU 线程',c.threads],['样品数',t.raw?.length]]);
+  const analysis=node('div');analysis.className='analysis-parameters';analysis.append(databaseParameters(c,t,record,data.databases),algorithm,general);
+  panel.append(modificationPanel(prediction,options),parameterSection('分析参数',analysis));
+  const list=node('div');list.className='parameter-list';for(const path of t.raw||[])list.append(node('span',path));panel.append(parameterSection('样品路径',list));
+  const batch=node('details');batch.append(node('summary','批次设置'),parameterPairs([['批次名称',c.name],['插件版本',c.version],['CPU 线程',c.threads],['并行任务',c.jobs],['引擎路径',c.engine],['结果根目录',c.destination]]));
+  panel.append(batch,parameterBlock('预测及搜库计划',record.plan),parameterBlock('实际预测命令',record.predictionCommand),parameterBlock('实际搜库命令',record.searchCommand));
+  if(record.inputs)panel.append(parameterBlock('输入文件记录',record.inputs));if(record.sampleMap)panel.append(parameterBlock('样品路径映射',record.sampleMap));
+  panel.append(parameterBlock('版本及 SHA-256',data.versions),parameterBlock('原始分析参数 JSON',t));
+ }catch(e){if(request===parameterRequest)panel.textContent='无法读取批次参数：'+(e?.message||String(e))}
+}
+function selectReportTask(s,id){
+ parameterFolder=s?.folder||'';parameterTask=id||'';
+ for(const card of all('#details .report-row')){const selected=card.dataset.task===parameterTask;card.classList.toggle('selected',selected);card.querySelector('.report-task-select').setAttribute('aria-pressed',String(selected))}
+ const panel=$('parameters');panel.closest('.inspector').scrollTop=0;showParameters(s,id);
+}
+$('refresh-parameters').onclick=()=>showParameters(details,parameterTask);
 function showDetails(s){
- details=s;const d=$('details');d.replaceChildren();if(!s){d.textContent='选择批次查看报告和日志。';return}
+ details=s;const d=$('details');d.replaceChildren();if(!s){d.textContent='选择批次查看报告和日志。';selectReportTask(null,'');return}
  d.append(node('strong',nameOf(s)),node('small',s.folder));
  const actions=node('div');actions.className='tools wrap';
  for(const [title,fn] of [['打开目录',()=>api.show(s.folder)],['复用配置',async()=>{if(running)return notice('请等待当前任务结束');loadConfig(await api.reuse(s.folder));navigate('search')}],['日志',()=>toggleLog(true)]]){
   const b=node('button',title);b.onclick=fn;actions.append(b)
  }d.append(actions);
  for(const [id,t] of Object.entries(s.tasks)){
-  const r=node('div');r.className='report-row';r.append(node('b',t.name+' · '+(statuses[t.stage]||t.stage)),node('small',t.scoring+' · MBR '+(t.mbr?'开':'关')),node('span',t.detail||''));
+  const r=node('div');r.className='report-row';r.dataset.task=id;
+  const select=node('button',t.name+' · '+(statuses[t.stage]||t.stage));select.className='report-task-select';select.type='button';select.title='查看此分析的详细参数';select.setAttribute('aria-pressed','false');r.append(select,node('small',t.scoring+' · MBR '+(t.mbr?'开':'关')),node('span',t.detail||''));
+  r.onclick=e=>{if(!e.target.closest('button:not(.report-task-select),details'))selectReportTask(s,id)};
   if(t.precursors)r.append(node('small','预测前体 '+fmt(t.precursors)));
   if(t.rows!=null)r.append(node('span','报告 '+fmt(t.rows)+' 行 · 通过 '+fmt(t.passed)+' 行'));
   if(t.target!=null)r.append(node('small','目标修饰 '+fmt(t.target)+' 行 · 位点 ≥0.90 / ≥0.99　'+fmt(t.p90)+' / '+fmt(t.p99)));
   if(t.engineWarnings?.length){const z=node('details');z.append(node('summary','引擎警告 · '+t.engineWarnings.length+' 条'),node('small',t.engineWarnings.join('\n')));r.append(z)}
   const b=node('button',t.rows!=null?'查看报告文件':'查看任务目录');b.onclick=()=>api.show(s.folder,id);r.append(b);d.append(r)
  }
+ const selected=parameterFolder===s.folder&&Object.hasOwn(s.tasks,parameterTask)?parameterTask:Object.keys(s.tasks)[0];selectReportTask(s,selected);
  updateLog()
 }
 function drawHistory(){

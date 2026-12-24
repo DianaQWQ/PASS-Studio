@@ -8,7 +8,7 @@
     "unimod": null,
     "mass": null,
     "misses": null,
-    "varMods": null,
+    "varMods": 2,
     "minCharge": null,
     "maxCharge": null
   },
@@ -22,7 +22,7 @@
     "varMods": 3,
     "misses": 2,
     "minCharge": 2,
-    "maxCharge": 3,
+    "maxCharge": 4,
     "scoring": "Proteoforms",
     "kind": "ptm"
   },

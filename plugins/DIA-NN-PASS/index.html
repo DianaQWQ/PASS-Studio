@@ -225,7 +225,8 @@
       <main id="results" class="workspace" hidden>
         <div class="data-panes"><section class="pane sample-pane"><div class="pane-heading"><h2>结果报告</h2><button id="refresh-results">刷新</button></div>
         <div class="table-scroll"><table><thead><tr><th>批次名称</th><th>分析任务</th><th>状态</th><th>操作</th></tr></thead><tbody id="batches"></tbody></table><p class="empty" id="no-batches">当前目录暂无分析任务。</p></div></section></div>
-        <aside class="inspector"><section class="pane"><div class="pane-heading"><h2>任务详情</h2></div><div class="pane-body" id="details"></div></section></aside></main>
+        <aside class="inspector"><section class="pane"><div class="pane-heading"><h2>任务详情</h2></div><div class="pane-body" id="details"></div></section></aside>
+        <aside class="inspector batch-parameters"><section class="pane"><div class="pane-heading"><h2>分析参数</h2><button id="refresh-parameters" title="重新读取所选分析参数">刷新</button></div><div class="pane-body" id="parameters" aria-live="polite">选择一项分析查看详细参数。</div></section></aside></main>
       <!-- Collapsible Terminal-Style Log Dock -->
       <section class="log-dock" id="log-dock">
         <div class="log-dock-bar">
@@ -312,7 +313,7 @@
       <div class="settings-section" data-settings-panel="engine">
           <div class="section-title"><h3>本机 DIA-NN</h3><p>请选择命令行程序 diann.exe。图形界面 DIA-NN.exe 不支持批量调用。</p></div>
           <div class="settings-card"><div class="settings-card-body"><div class="path-field"><label><span>DIA-NN 引擎</span><input id="engine" placeholder="请选择 diann.exe" autocomplete="off"></label><button data-pick="engine">浏览…</button></div><p id="engine-check"></p><div class="path-warnings" id="engine-warning" role="status" aria-live="polite" hidden></div></div></div>
-          <div class="section-title"><h3>搜库参数</h3><p>Trypsin · 肽长 7–30。精度和扫描窗填 0 由引擎确定。Bruker DIA 可自动读取前体范围，其他格式请填写上下限。</p></div>
+          <div class="section-title"><h3>搜库参数</h3><p>以下值用于尚未单独设置的任务。点击预设库可为各任务设置独立参数。精度和扫描窗填 0 由引擎确定。</p></div>
           <div class="settings-card"><div class="settings-card-body"><div id="numbers"></div><div id="flags"></div></div></div></div>
           <div class="settings-section" data-settings-panel="resources" hidden><div class="section-title"><h3>运行资源</h3><p>每项线程数乘并行数不能超过本机逻辑处理器数。全人类库 PTM 建议先单任务运行。</p></div>
           <div class="settings-card"><div class="settings-card-body" id="resource-edit"></div></div></div>
@@ -469,7 +470,7 @@
           <div class="settings-row">
             <div class="settings-row-copy">
               <strong>当前版本</strong>
-              <small id="about-version">DIA-NN PASS v0.4.1</small>
+              <small id="about-version">DIA-NN PASS v0.4.11</small>
             </div>
             <span class="pane-pill">WebView2</span>
           </div>
@@ -492,10 +493,14 @@
 
 
 <dialog id="manager"><div class="pane-heading"><h2>预设库</h2><button class="icon-button" data-close>×</button></div>
-<div class="pane-body"><p class="subtle">勾选多个流程即可并行分析。可按任务单独选样，已添加的样本会保留。</p>
-<table><thead><tr><th>分析任务</th><th>Scoring</th><th>目标 / 增量 Da</th><th>可变上限</th><th>漏切</th><th>电荷</th><th>样品</th></tr></thead><tbody id="profiles"></tbody></table>
-<p class="subtle">可变上限包含附加修饰。常规蛋白组设为 0 时不添加可变修饰。琥珀酰化与乳酰化默认漏切 3，可改为 4。</p>
-<div class="tools"><button id="default-profiles">恢复参数</button><span class="spacer"></span><button data-close>取消</button><button class="primary" id="apply-profiles">应用预设</button></div></div></dialog>
+<div class="preset-workspace">
+  <section class="preset-list" aria-label="分析任务"><h3>分析任务</h3><p class="subtle">勾选要运行的任务，点击名称调整参数。</p><div id="profiles"></div></section>
+  <aside class="preset-inspector" aria-label="预设参数">
+    <section id="profile-details"></section>
+    <section id="profile-search"><h3>本任务的搜库参数</h3><p class="subtle">精度和扫描窗填 0 由引擎确定。前体 m/z 上下限均为 0 时从 Bruker DIA 隔离窗读取。</p><div class="preset-fields" id="profile-search-numbers"></div><div class="preset-toggles" id="profile-search-flags"></div></section>
+  </aside>
+</div>
+<div class="preset-footer"><p id="profile-error" role="alert" hidden></p><div class="tools"><button id="default-profiles">恢复任务默认值</button><span class="spacer"></span><button data-close>取消</button><button class="primary" id="apply-profiles">应用预设</button></div></div></dialog>
 <dialog id="importer"><div class="pane-heading"><h2>添加样品</h2><button class="icon-button" data-close>×</button></div>
 <div class="pane-body"><div class="tools wrap" id="targets"></div><div class="tools wrap"><button data-input="run">添加 Bruker .d</button><button data-input="folder">扫描文件夹</button><button data-input="files">添加文件 / ZIP</button><button id="paste">粘贴路径</button></div>
 <textarea id="paths" hidden placeholder="每行一个绝对路径，多样本 ZIP 请通过添加文件选择。"></textarea>

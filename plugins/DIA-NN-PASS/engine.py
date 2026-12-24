@@ -2,10 +2,12 @@
 import concurrent.futures as cf
 import ctypes, hashlib, json, math, os, re, shutil, sqlite3, subprocess, sys, threading, time, uuid, zipfile, tempfile
 from pathlib import Path, PurePosixPath
+from collections import Counter
+from functools import lru_cache
 HERE=Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE/'runtime'))
 ROOT=HERE
-VERSION='0.4.1'
+VERSION='0.4.11'
 PRESETS={p['id']:p for p in json.loads((HERE/'profiles.json').read_text('utf-8-sig'))}
 DEFAULT_ENGINE=Path(os.environ.get('DIA_NN_EXE') or ROOT/'engine'/'2.7.0'/'diann.exe')
 DEFAULT_FASTA=ROOT/'databases'/'human-reviewed.fasta'
@@ -18,6 +20,87 @@ def save(p,obj):
     tmp.write_text(json.dumps(obj,ensure_ascii=False,indent=2),encoding='utf-8')
     tmp.replace(p)
 def read(p):return json.loads(p.read_text('utf-8-sig'))
+@lru_cache(maxsize=16)
+def fasta_metadata(file,size,modified_ns):
+    """Summarize FASTA headers and hash the same bytes used for the count."""
+    sources=Counter();species=Counter();checksum=hashlib.sha256()
+    with file.open('rb') as stream:
+        for raw in stream:
+            checksum.update(raw)
+            line=raw.removeprefix(b'\xef\xbb\xbf').lstrip()
+            if not line.startswith(b'>'):continue
+            header=line[1:].decode('utf-8','replace').strip()
+            prefix=header.partition('|')[0].lower()
+            sources[prefix if prefix in ('sp','tr') else 'other']+=1
+            name=re.search(r'\bOS=(.*?)(?=\s+[A-Z]{2}=|$)',header)
+            taxon=re.search(r'\bOX=(\d+)\b',header)
+            if name or taxon:species[(name[1].strip() if name else '',taxon[1] if taxon else '')]+=1
+    current=file.stat()
+    if current.st_size!=size or current.st_mtime_ns!=modified_ns:raise OSError('FASTA changed during reading')
+    entries=sum(sources.values())
+    if not entries:return None
+    names={('sp',):'UniProtKB/Swiss-Prot (reviewed)',('tr',):'UniProtKB/TrEMBL (unreviewed)',('sp','tr'):'UniProtKB (Swiss-Prot / TrEMBL)'}
+    source=names.get(tuple(sorted(sources)))
+    return {'entries':entries,'source':source,'species':[{'name':name,'taxon':taxon,'entries':count} for (name,taxon),count in species.most_common(3)],
+            'speciesCount':len(species),'unannotatedEntries':entries-sum(species.values()),'sha256':checksum.hexdigest()}
+def saved_fasta_metadata(location,expected_hash=None):
+    if not location:return None
+    try:
+        file=Path(location)
+        if not file.is_absolute() or file.suffix.lower() not in ('.fa','.faa','.fasta'):return None
+        info=file.stat()
+        data=fasta_metadata(file,info.st_size,info.st_mtime_ns)
+    except (OSError,TypeError,ValueError):return None
+    if not data:return None
+    if expected_hash and data['sha256'].lower()!=str(expected_hash).lower():return {'verification':'changed'}
+    return {**data,'verification':'verified' if expected_hash else 'unverified'}
+def search_observations(folder):
+    """Extract algorithm values explicitly reported by the historical DIA-NN log."""
+    file=folder/'search'/'engine.log'
+    result={'calibration':[],'scanWindow':[],'neuralNetworks':False,'proteinInference':False}
+    if not file.is_file():return None
+    try:
+        with file.open('rb') as stream:
+            for raw in stream:
+                line=decode_log(raw)
+                calibration=re.search(r'Calibrating with mass accuracies\s+([\d.]+)\s*\(MS1\),\s*([\d.]+)\s*\(MS2\)',line)
+                if calibration:
+                    value=list(calibration.groups())
+                    if value not in result['calibration']:result['calibration'].append(value)
+                window=re.search(r'Scan window radius set to\s+(\d+)',line)
+                if window and window[1] not in result['scanWindow']:result['scanWindow'].append(window[1])
+                if 'Training neural networks' in line:result['neuralNetworks']=True
+                if 'inference performed using proteotypic peptides' in line or 'Assembling protein groups' in line:result['proteinInference']=True
+    except OSError:return None
+    return result
+def batch_parameters(folder):
+    """Read only the parameter and provenance records saved with this batch."""
+    root=Path(folder)
+    def optional(relative):
+        file=root/relative
+        try:return read(file) if file.is_file() else None
+        except (OSError,ValueError,TypeError):return None
+    config=optional('config.json')
+    if not isinstance(config,dict):config=None
+    tasks={}
+    for task in (config or {}).get('tasks') or []:
+        if not isinstance(task,dict):continue
+        key=task.get('id')
+        if key not in PRESETS:continue
+        tasks[key]={name:optional(f'{key}/{path}') for name,path in (
+            ('inputs','inputs.json'),('plan','plan.json'),
+            ('predictionCommand','prediction/command.json'),('searchCommand','search/command.json'),
+            ('sampleMap','sample-map.json'))}
+        tasks[key]['searchObservations']=search_observations(root/key)
+        if 'contaminants' in task:
+            tasks[key]['contaminantDatabase']=saved_fasta_metadata(task['contaminants'])
+    versions=optional('versions.json')
+    fasta_hash=versions.get('fastaSHA256') if isinstance(versions,dict) else None
+    databases={}
+    if config:
+        databases={'primary':saved_fasta_metadata(config.get('fasta'),fasta_hash),
+                   'contaminants':saved_fasta_metadata(config.get('contaminants'))}
+    return {'config':config,'versions':versions,'tasks':tasks,'databases':databases}
 def digest(p):
     with p.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
 def number(x,lo,hi,name,integer=True):
@@ -25,6 +108,23 @@ def number(x,lo,hi,name,integer=True):
     except (TypeError,ValueError):raise ValueError(name+' 未填写或格式错误')
     if not lo<=n<=hi or (integer and not n.is_integer()): raise ValueError(f'{name} 范围为 {lo}–{hi}')
     return int(n) if integer else n
+def search_options(data):
+    options={key:number(data.get(key,default),0,500,key,key=='window')
+             for key,default in [('ms1',0),('ms2',0),('window',6)]}
+    for key in ('cam','excision','mbr','oxidation','nAc','contaminants'):
+        options[key]=data.get(key,True)
+        if type(options[key]) is not bool:raise ValueError(key)
+    options['fdr']=number(data.get('fdr',1),0.01,5,'前体 FDR (%)',False)
+    low=number(data.get('low',0),0,3000,'前体下限',False)
+    high=number(data.get('high',0),0,4000,'前体上限',False)
+    if (low or high) and not 0<low<high:raise ValueError('前体范围应同时填写或均为 0')
+    return {**options,'low':low,'high':high}
+def preset_parameters(preset,data):
+    is_ptm=preset['kind']=='ptm'
+    return dict(misses=number(data.get('misses',preset['misses'] if preset['misses'] is not None else (3 if is_ptm else 1)),0,4,'漏切次数'),
+                varMods=number(data.get('varMods',preset['varMods']),1 if is_ptm else 0,5,'可变修饰数'),
+                charge=number(data.get('charge',preset['maxCharge'] or 4),2,6,'最大电荷'),
+                maxPepLen=number(data.get('maxPepLen',40),7,math.inf,'最长肽长'))
 def path(x):
     x=str(x or '').strip().strip('"')
     if not x or any(ord(c)<32 for c in x) or '"' in x:raise ValueError('缺少路径或路径含无效字符')
@@ -74,30 +174,27 @@ def prepare(data):
     if threads*jobs>cpu:raise ValueError('并发数 × 线程数超过本机逻辑处理器数')
     name=data.get('name','DIA').strip()
     if not re.fullmatch(r'[\w\- ]{1,55}',name):raise ValueError('批次名称限 1–55 个汉字、字母、数字、空格、下划线或短横线')
-    contaminants=next(engine.parent.glob('camprotR*cRAP*.fasta'),None) if data.get('contaminants',True) else None
-    if data.get('contaminants',True) and not contaminants:raise ValueError('当前引擎目录未找到 cRAP 污染物库')
-    options={k:number(data.get(k,0),0,500,k,k=='window') for k in ('ms1','ms2','window')}
-    for k,default in [('cam',True),('excision',True),('mbr',True),('oxidation',True),('nAc',True)]:
-        options[k]=data.get(k,default)
-        if type(options[k]) is not bool:raise ValueError(k)
-    options['fdr']=number(data.get('fdr',1),0.01,5,'前体 FDR (%)',False)
-    lo=number(data.get('low',0),0,3000,'前体下限',False); hi=number(data.get('high',0),0,4000,'前体上限',False)
-    if (lo or hi) and not 0<lo<hi:raise ValueError('前体范围应同时填写或均为 0')
-    options.update(low=lo,high=hi)
+    defaults={**data,**data.get('options',{})}
+    if isinstance(defaults.get('contaminants'),str):defaults['contaminants']=bool(defaults['contaminants'])
+    contaminant_file=None
     tasks=[];ids=set()
     for t in data['tasks']:
         code=t['id']
         if code not in PRESETS or code in ids:raise ValueError('分析类型无效或重复')
         ids.add(code);p=PRESETS[code];is_ptm=p['kind']=='ptm'
-        miss=number(t.get('misses',(p['misses'] or 3) if is_ptm else 1),0,4,'漏切次数')
-        cap=number(t.get('varMods',3 if is_ptm else 0),1 if is_ptm else 0,5,'可变修饰数')
-        charge=number(t.get('charge',p['maxCharge'] or 4),2,6,'最大电荷')
+        try:
+            params=preset_parameters(p,t)
+            options=search_options({**defaults,**t.get('options',{})})
+            if options['contaminants'] and contaminant_file is None:
+                contaminant_file=next(engine.parent.glob('camprotR*cRAP*.fasta'),None)
+                if contaminant_file is None:raise ValueError('当前引擎目录未找到 cRAP 污染物库')
+        except ValueError as exc:raise ValueError(f"{p['name']}：{exc}") from exc
         files=inputs(t['raw'])
-        tasks.append(dict(id=code,name=p['name'],raw=files,misses=miss,varMods=cap,charge=charge,
+        tasks.append(dict(id=code,name=p['name'],raw=files,**params,options=options,
+            contaminants=str(contaminant_file) if options['contaminants'] else '',
             scoring='Proteoforms' if is_ptm else 'Generic',mbr=options['mbr'] and len(files)>1))
     if not tasks:raise ValueError('请至少启用一个任务')
-    return dict(version=VERSION,name=name,engine=str(engine),fasta=str(fa),contaminants=str(contaminants or ''),
-                destination=str(dest),threads=threads,jobs=jobs,options=options,tasks=tasks)
+    return dict(version=VERSION,name=name,engine=str(engine),fasta=str(fa),destination=str(dest),threads=threads,jobs=jobs,tasks=tasks)
 def dimensions(raw,opts):
     if opts['low']:return [opts['low'],opts['high']]
     limits=[]
@@ -109,10 +206,11 @@ def dimensions(raw,opts):
             limits.append((math.floor(a),math.ceil(b)))
     return [min(a for a,b in limits),max(b for a,b in limits)]
 def commands(config,t,raw,folder):
-    o=config['options'];p=PRESETS[t['id']];ptm=p['kind']=='ptm'
+    o=t['options'] if 'options' in t else config['options'];p=PRESETS[t['id']];ptm=p['kind']=='ptm'
     a,b=dimensions(raw,o)
     base=[config['engine'],'--threads',str(config['threads']),'--fasta',config['fasta']]
-    if config['contaminants']:base+=['--fasta',config['contaminants'],'--cont-quant-exclude','cRAP']
+    contaminants=t.get('contaminants',config.get('contaminants'))
+    if contaminants:base+=['--fasta',contaminants,'--cont-quant-exclude','cRAP']
     if o['cam']:base+=['--fixed-mod','UniMod:4,57.021464,C']
     if ptm:base+=['--var-mod',f"UniMod:{p['unimod']},{p['mass']},{p['sites']}"]
     if t['varMods']:
@@ -120,7 +218,7 @@ def commands(config,t,raw,folder):
         if o['nAc']:base+=['--var-mod','UniMod:1,42.010565,*n']
     pred=folder/'prediction';search=folder/'search';lib=pred/'library.predicted.speclib'
     gen=base+['--fasta-search','--predictor','--gen-spec-lib','--cut','K*,R*,!*P','--missed-cleavages',str(t['misses']),
-      '--var-mods',str(t['varMods']),'--min-pep-len','7','--max-pep-len','30','--min-pr-charge','2','--max-pr-charge',str(t['charge']),
+      '--var-mods',str(t['varMods']),'--min-pep-len','7','--max-pep-len',str(t.get('maxPepLen',40)),'--min-pr-charge','2','--max-pr-charge',str(t['charge']),
       '--min-pr-mz',str(a),'--max-pr-mz',str(b),'--out-lib',str(pred/'library.parquet'),'--out',str(pred/'predict.parquet'),'--temp',str(pred/'temp')]
     if o['excision']:gen+=['--met-excision']
     run=base+['--lib',str(lib),'--out',str(search/'report.parquet'),'--temp',str(search/'temp'),'--matrices','--qvalue',str(o['fdr']/100)]
@@ -299,7 +397,7 @@ class Batch:
             search_log=self.execute(key,search,'search',d/'search')
             self.check()
             self.set(key,stage='checking',detail='校验主报告和位点报告')
-            summary=inspect_report(d/'search',len(raw),key if t['scoring']=='Proteoforms' else None,self.cfg['options']['fdr'])
+            summary=inspect_report(d/'search',len(raw),key if t['scoring']=='Proteoforms' else None,t['options']['fdr'])
             summary['engineWarnings']=list(dict.fromkeys(line for line in search_log.split('The following warnings or errors')[0].splitlines() if line.startswith('WARNING:')))
             save(d/'summary.json',summary)
             self.set(key,stage='review' if summary['warnings'] else 'done',detail='；'.join(summary['warnings']) or '已验证报告',**summary)
