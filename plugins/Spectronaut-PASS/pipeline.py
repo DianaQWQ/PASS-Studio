@@ -6,17 +6,13 @@ import json
 import re
 from datetime import datetime
 from pathlib import Path
+from uuid import uuid4
 from typing import Any, Callable
 
 import numpy as np
 
 from analysis_engine import (
     AnalysisConfig,
-    ComparisonResult,
-    compute_pca_scores,
-    compute_pearson_matrix,
-    compute_rsd,
-    compute_sample_qc,
     filter_and_prepare_table,
     run_comparison,
 )
@@ -31,20 +27,15 @@ from excel_export import (
 )
 from figures import (
     draw_all_comparable_heatmap,
-    draw_de_summary_bar,
     draw_enrichment_bubble,
     draw_group_identification_bar,
-    draw_identification_bar,
     draw_intensity_boxplot,
     draw_pca_plot,
     draw_pearson_heatmap,
     draw_ppi_network,
-    draw_rsd_boxplot,
-    draw_sample_detection_bar,
-    draw_top_de_heatmap,
     draw_volcano_plot,
 )
-from report_v12 import generate_v12_report
+from report_v12 import ReportComparison, generate_v12_report
 from spectronaut_io import SpectronautDataset, load_spectronaut_source
 
 
@@ -116,14 +107,11 @@ def _compute_identification_bar_series(
                 if rc in run_pep_map:
                     sample_peps.append((table.sample_names[j], run_pep_map[rc], g))
         if sample_peps:
-            tot_val = int(pep_total) if (pep_total and int(pep_total) > 0) else max(v for _, v, _ in sample_peps)
-            pep_labels = ["Total", *[s for s, _, _ in sample_peps]]
-            pep_values = [tot_val, *[v for _, v, _ in sample_peps]]
-            pep_groups = ["Total", *[g for _, _, g in sample_peps]]
-    elif pep_total and int(pep_total) > 0:
-        pep_labels = ["Total"]
-        pep_values = [int(pep_total)]
-        pep_groups = ["Total"]
+            pep_labels, pep_values, pep_groups = (list(values) for values in zip(*sample_peps))
+    if pep_total and int(pep_total) > 0:
+        pep_labels.insert(0, "Total")
+        pep_values.insert(0, int(pep_total))
+        pep_groups.insert(0, "Total")
 
     return (prot_labels, prot_values, prot_groups), (pep_labels, pep_values, pep_groups)
 
@@ -162,35 +150,39 @@ def run_spectronaut_pipeline(
 
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     run_dir = out_base / f"{_safe_name(ds.project_name, 28)}_SN_{stamp}"
-    run_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        run_dir.mkdir()
+    except FileExistsError:
+        run_dir = out_base / f"{run_dir.name}_{uuid4().hex[:8]}"
+        run_dir.mkdir()
 
     # Write manifest / upstream audit JSON
     (run_dir / "upstream_audit.json").write_text(
         json.dumps(ds.upstream_audit, ensure_ascii=False, indent=2), encoding="utf-8"
     )
 
-    # Global multi-sample QC if >2 groups or >1 comparison
-    unique_groups = list(dict.fromkeys(g for g in table.sample_groups if g))
-    if len(unique_groups) > 2:
-        check_cancel()
-        progress("global_qc", 16, "正在生成全样本多组质控图（PCC / PCA / 强度 / RSD）…")
-        g_dir = run_dir / "00_全样本质控"
-        g_dir.mkdir(exist_ok=True)
-        g_pca = compute_pca_scores(table.matrix, table.sample_names, table.sample_groups)
-        g_pcc = compute_pearson_matrix(table.matrix, table.sample_names, table.sample_groups)
-        g_rsd = compute_rsd(table.matrix, table.primary_accessions, table.primary_genes, table.sample_names, table.sample_groups)
-        g_sqc = compute_sample_qc(table.matrix, table.primary_accessions, table.primary_genes, table.sample_names, table.sample_groups)
-        draw_pearson_heatmap(g_pcc, g_dir, stem="全样本_Pearson相关热图")
-        draw_pca_plot(g_pca, g_dir, stem="全样本_PCA主成分图")
-        draw_intensity_boxplot(table.matrix, table.primary_accessions, table.primary_genes, table.sample_names, table.sample_groups, g_dir, stem="全样本_信号强度箱线图")
-        draw_rsd_boxplot(g_rsd, g_dir, stem="全样本_组内RSD箱线图")
-        draw_sample_detection_bar(g_sqc, g_dir, stem="全样本_检出蛋白数柱状图")
-        (gp_lbls, gp_vals, gp_grps), (gpep_lbls, gpep_vals, gpep_grps) = _compute_identification_bar_series(ds, table, unique_groups)
-        draw_group_identification_bar(gp_lbls, gp_vals, "Identified Protein Groups", g_dir, stem="全样本_蛋白组检出数量", groups=gp_grps)
-        if gpep_lbls and gpep_vals:
-            draw_group_identification_bar(gpep_lbls, gpep_vals, "Identified Peptides", g_dir, stem="全样本_肽段检出数量", groups=gpep_grps)
+    check_cancel()
+    progress("global_qc", 16, "正在生成全样本检出柱状图和信号强度箱线图…")
+    g_dir = run_dir / "00_全样本质控"
+    unique_groups = list(dict.fromkeys(table.sample_groups))
+    protein, peptide = _compute_identification_bar_series(ds, table, unique_groups)
+    batch_figures = {
+        "id_protein": draw_group_identification_bar(
+            protein[0], protein[1], "Identified Protein Groups", g_dir,
+            stem="全样本_蛋白组检出数量", groups=protein[2],
+        ),
+        "intensity": draw_intensity_boxplot(
+            table.matrix, table.primary_accessions, table.primary_genes,
+            table.sample_names, table.sample_groups, g_dir, stem="全样本_信号强度箱线图",
+        ),
+    }
+    if peptide[0]:
+        batch_figures["id_peptide"] = draw_group_identification_bar(
+            peptide[0], peptide[1], "Identified Peptides", g_dir,
+            stem="全样本_肽段检出数量", groups=peptide[2],
+        )
 
-    comparisons_out: list[ComparisonResult] = []
+    report_comparisons: list[ReportComparison] = []
     deliverables: list[dict[str, Any]] = []
     n_comp = len(cfg.comparisons)
     cy_session: CytoscapeSession | None = None
@@ -209,7 +201,6 @@ def run_spectronaut_pipeline(
 
             progress("stats", base_pct, f"[{comp_label}] 正在执行 ProMS PASS 差异统计与质控计算…")
             comp = run_comparison(table, case_g, ctrl_g, cfg)
-            comparisons_out.append(comp)
 
             # Collect foreground genes (conventional DE + group-specific, matching ProMS PASS)
             up_idx = np.flatnonzero(comp.up_mask | comp.case_specific_mask)
@@ -300,34 +291,13 @@ def run_spectronaut_pipeline(
 
             # Figures
             check_cancel()
-            progress("figures", base_pct + int(span_pct * 0.56), f"[{comp_label}] 正在绘制检出柱图、质控图、火山图与差异热图…")
-            fig_paths: dict[str, dict[str, Any]] = {}
-            (prot_lbls, prot_vals, prot_grps), (pep_lbls, pep_vals, pep_grps) = _compute_identification_bar_series(
-                ds, table, [ctrl_g, case_g]
-            )
-            comp.sample_qc["id_bars"] = {
-                "protein": list(zip(prot_lbls, prot_vals)),
-                "peptide": list(zip(pep_lbls, pep_vals)),
+            progress("figures", base_pct + int(span_pct * 0.56), f"[{comp_label}] 正在绘制 PCC、PCA、火山图和差异热图…")
+            fig_paths = {
+                "pcc": draw_pearson_heatmap(comp.pearson, fig_dir),
+                "pca": draw_pca_plot(comp.pca, fig_dir),
+                "volcano": draw_volcano_plot(table, comp, cfg, fig_dir),
+                "all_heatmap": draw_all_comparable_heatmap(table, comp, fig_dir),
             }
-            fig_paths["id_protein"] = draw_group_identification_bar(
-                prot_lbls, prot_vals, "Identified Protein Groups", fig_dir, stem="00a_蛋白组检出数量", groups=prot_grps
-            )
-            if pep_lbls and pep_vals:
-                fig_paths["id_peptide"] = draw_group_identification_bar(
-                    pep_lbls, pep_vals, "Identified Peptides", fig_dir, stem="00b_肽段检出数量", groups=pep_grps
-                )
-            fig_paths["pcc"] = draw_pearson_heatmap(comp.pearson, fig_dir)
-            fig_paths["pca"] = draw_pca_plot(comp.pca, fig_dir)
-            fig_paths["intensity"] = draw_intensity_boxplot(
-                comp.raw_matrix, table.primary_accessions, table.primary_genes,
-                comp.sample_names, comp.sample_groups, fig_dir,
-            )
-            fig_paths["rsd"] = draw_rsd_boxplot(comp.rsd, fig_dir)
-            fig_paths["detection"] = draw_sample_detection_bar(comp.sample_qc, fig_dir)
-            fig_paths["de_bar"] = draw_de_summary_bar(comp, fig_dir)
-            fig_paths["volcano"] = draw_volcano_plot(table, comp, cfg, fig_dir)
-            fig_paths["all_heatmap"] = draw_all_comparable_heatmap(table, comp, fig_dir)
-            fig_paths["top_heatmap"] = draw_top_de_heatmap(table, comp, cfg.top_heatmap_n, fig_dir)
 
             check_cancel()
             progress("figures", base_pct + int(span_pct * 0.72), f"[{comp_label}] 正在绘制 GO / KEGG 富集气泡图与上下调 PPI 网络图…")
@@ -409,18 +379,11 @@ def run_spectronaut_pipeline(
                     comp.ppi,
                 )
 
-            # Self-Contained V12 Client HTML Report
-            check_cancel()
-            progress("report", base_pct + int(span_pct * 0.92), f"[{comp_label}] 正在生成 V12 离线客户 HTML 报告（内嵌完整图件与数据表）…")
-            report_name = f"{_safe_name(ds.project_name)}_{_safe_name(case_g)}_vs_{_safe_name(ctrl_g)}_分析报告_V12.html"
-            report_html = generate_v12_report(
-                comp_dir / report_name, ds, table, comp, cfg, fig_paths, excel_paths
-            )
+            report_comparisons.append(ReportComparison(comp, fig_paths, excel_paths))
 
             deliverables.append({
                 "label": comp_label,
                 "dir": str(comp_dir),
-                "report_html": str(report_html),
                 "de_excel": str(excel_paths["de"]),
                 "centered_excel": str(excel_paths["centered"]),
                 "enrichment_excel": str(excel_paths.get("enrichment", "")),
@@ -435,12 +398,24 @@ def run_spectronaut_pipeline(
             cy_session.close()
 
     multi_excel = ""
-    if len(comparisons_out) > 1:
+    if len(report_comparisons) > 1:
         progress("tables", 96, "正在汇总多组比较总表…")
-        m_path = export_multi_comparison_summary(run_dir / "多组比较总汇总.xlsx", table, comparisons_out)
+        m_path = export_multi_comparison_summary(
+            run_dir / "多组比较总汇总.xlsx", table, [item.comparison for item in report_comparisons]
+        )
         multi_excel = str(m_path)
 
+    check_cancel()
+    progress("report", 98, "正在生成 V12 整合离线报告…")
+    report_html = generate_v12_report(
+        run_dir / f"{_safe_name(ds.project_name)}_分析报告_V12.html",
+        ds, table, cfg, batch_figures, report_comparisons, Path(multi_excel) if multi_excel else None,
+    )
+    for item in deliverables:
+        item["report_html"] = str(report_html)
+
     result_manifest = {
+        "report_html": str(report_html),
         "run_dir": str(run_dir),
         "project_name": ds.project_name,
         "source_path": ds.source_path,
@@ -451,5 +426,5 @@ def run_spectronaut_pipeline(
     (run_dir / "run_summary.json").write_text(
         json.dumps(result_manifest, ensure_ascii=False, indent=2), encoding="utf-8"
     )
-    progress("done", 100, f"全部分析完成！共生成 {len(deliverables)} 份 V12 客户报告与配套数据表。")
+    progress("done", 100, "分析完成，已生成 1 份 V12 整合报告及配套数据表。")
     return result_manifest

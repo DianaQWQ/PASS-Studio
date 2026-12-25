@@ -160,7 +160,6 @@ class AnalysisConfig:
     ttest_method: str = "student"  # "student" (ProMS PASS default) | "welch"
     significance_metric: str = "raw_p"  # "raw_p" (ProMS PASS default) | "bh_fdr"
     round_digits: int = 6
-    top_heatmap_n: int = 25
     volcano_label_top: int = 5
     species_latin: str = ""
     species_cn: str = ""
@@ -226,7 +225,6 @@ class ComparisonResult:
     summary: dict[str, Any]
     pca: dict[str, Any] = field(default_factory=dict)
     pearson: dict[str, Any] = field(default_factory=dict)
-    rsd: dict[str, Any] = field(default_factory=dict)
     sample_qc: dict[str, Any] = field(default_factory=dict)
     enrichment: dict[str, Any] = field(default_factory=dict)
     ppi: dict[str, Any] = field(default_factory=dict)
@@ -458,67 +456,6 @@ def compute_pearson_matrix(matrix: np.ndarray, samples: list[str], groups: list[
     }
 
 
-def compute_rsd(
-    matrix: np.ndarray,
-    feature_ids: list[str],
-    genes: list[str],
-    samples: list[str],
-    groups: list[str],
-) -> dict[str, Any]:
-    """Compute within-group RSD% (ddof=1 SD / mean * 100) for complete-positive features per group."""
-    unique_groups = list(dict.fromkeys(groups))
-    rows: list[dict[str, Any]] = []
-    coverage: list[dict[str, Any]] = []
-    by_group: dict[str, list[float]] = {}
-    detection_counts: dict[str, list[int]] = {}
-
-    for grp in unique_groups:
-        idxs = [j for j, g in enumerate(groups) if g == grp]
-        if len(idxs) < 2:
-            continue
-        sub = matrix[:, idxs]
-        pos = np.isfinite(sub) & (sub > 0)
-        det_per_row = pos.sum(axis=1)
-        detection_counts[grp] = [int((det_per_row == k).sum()) for k in range(len(idxs) + 1)]
-        complete = pos.all(axis=1)
-        kept_idx = np.flatnonzero(complete)
-        vals: list[float] = []
-        if len(kept_idx):
-            sub_k = sub[kept_idx]
-            means = np.mean(sub_k, axis=1)
-            sds = np.std(sub_k, axis=1, ddof=1)
-            rsds = (sds / means) * 100.0
-            for r_i, rsd_val in zip(kept_idx, rsds):
-                if math.isfinite(rsd_val):
-                    v = float(rsd_val)
-                    vals.append(v)
-                    rows.append({
-                        "feature_id": feature_ids[r_i],
-                        "gene": genes[r_i],
-                        "group": grp,
-                        "n_replicates": len(idxs),
-                        "RSD_percent": round(v, 4),
-                    })
-        by_group[grp] = vals
-        coverage.append({
-            "group": grp,
-            "n_samples": len(idxs),
-            "total_features": int(matrix.shape[0]),
-            "complete_positive": int(len(vals)),
-            "median_rsd_percent": round(float(np.median(vals)), 2) if vals else "",
-            "q25_rsd_percent": round(float(np.percentile(vals, 25)), 2) if vals else "",
-            "q75_rsd_percent": round(float(np.percentile(vals, 75)), 2) if vals else "",
-        })
-
-    return {
-        "groups": unique_groups,
-        "rows": rows,
-        "coverage": coverage,
-        "by_group": by_group,
-        "detection_counts": detection_counts,
-    }
-
-
 def compute_sample_qc(
     matrix: np.ndarray,
     feature_ids: list[str],
@@ -706,7 +643,6 @@ def run_comparison(
 
     pca = compute_pca_scores(raw_mat, comp_samples, comp_groups)
     pearson = compute_pearson_matrix(raw_mat, comp_samples, comp_groups)
-    rsd = compute_rsd(raw_mat, table.primary_accessions, table.primary_genes, comp_samples, comp_groups)
     sqc = compute_sample_qc(raw_mat, table.primary_accessions, table.primary_genes, comp_samples, comp_groups)
 
     return ComparisonResult(
@@ -738,6 +674,5 @@ def run_comparison(
         summary=summary,
         pca=pca,
         pearson=pearson,
-        rsd=rsd,
         sample_qc=sqc,
     )

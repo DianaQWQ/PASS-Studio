@@ -268,6 +268,40 @@ class SpectronautTests(unittest.TestCase):
                         f"Raw-deflate slice mismatch for {fname!r}",
                     )
 
+    def test_multiple_comparisons_share_one_report_without_retired_figures(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = _make_synthetic_bps_zip(root / "artifact-export-demo.zip")
+            ds = load_spectronaut_source(source)
+            ds.run_identifications = [
+                {"Run": column.removesuffix("_pg_quantity"), "Peptides": str(500 + index)}
+                for index, column in enumerate(ds.raw_sample_columns)
+            ]
+            assignments = [
+                {"column": col, "name": name, "group": ("A", "B", "C")[i // 2], "included": True}
+                for i, (col, name) in enumerate(zip(ds.raw_sample_columns, ds.sample_names))
+            ]
+            cfg = AnalysisConfig(
+                comparisons=[("B", "A"), ("C", "B")],
+                sample_assignments=assignments, enrichment_mode="none", enable_ppi=False,
+            )
+            result = run_spectronaut_pipeline(source, root, cfg, dataset=ds)
+            report = Path(result["report_html"])
+            self.assertEqual(list(Path(result["run_dir"]).rglob("*.html")), [report])
+            self.assertEqual([item["label"] for item in result["deliverables"]], ["B vs A", "C vs B"])
+            self.assertEqual({item["report_html"] for item in result["deliverables"]}, {str(report)})
+            self.assertTrue(Path(result["multi_summary_excel"]).is_file())
+            page = report.read_text(encoding="utf-8")
+            self.assertIn('href="#comparison-1">B vs A', page)
+            self.assertIn('href="#comparison-2">C vs B', page)
+            payload = re.search(r'<script id="payload"[^>]*>([^<]+)</script>', page)
+            with zipfile.ZipFile(io.BytesIO(base64.b64decode(payload.group(1)))) as archive:
+                pn = [Path(entry).name for entry in archive.namelist() if entry.endswith(".png")]
+                self.assertEqual(sum(name.startswith("全样本_") for name in pn), 3)
+                self.assertEqual(sum(name.startswith(("01_", "02_")) for name in pn), 4)
+                blocked = r"RSD|^00[ab]_|^03_|^05_|^06_|^09_"
+                self.assertFalse(any(re.search(blocked, f.name) for f in Path(result["run_dir"]).rglob("*")))
+
     @unittest.skipUnless((PLUGIN_ROOT / "cytoscape").is_dir(), "Portable Cytoscape is tested in the Windows package")
     def test_cytoscape_bundled_install(self):
         status = cytoscape_status()

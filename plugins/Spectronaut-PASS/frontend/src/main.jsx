@@ -361,10 +361,13 @@ function ResultsPanel({job, wrap}) {
             <p className="muted">{result.run_dir}</p>
           </div>
           <div className="inline-actions">
+            {result.report_html && (
+              <button className="primary" onClick={() => wrap(() => api().open_path(result.report_html))}>打开 V12 整合报告</button>
+            )}
             {result.multi_summary_excel && (
               <button onClick={() => wrap(() => api().open_path(result.multi_summary_excel))}>打开多组汇总 Excel</button>
             )}
-            <button className="primary" onClick={() => wrap(() => api().open_path(result.run_dir))}>打开输出目录</button>
+            <button onClick={() => wrap(() => api().open_path(result.run_dir))}>打开输出目录</button>
           </div>
         </div>
       </section>
@@ -374,7 +377,6 @@ function ResultsPanel({job, wrap}) {
           <section key={item.label} className="card deliverable-card">
             <div className="card-head">
               <h3>{item.label}</h3>
-              <span className="tag tag-ok">V12 报告就绪</span>
             </div>
             <div className="mini-kpis">
               <div><small>进入比较</small><b>{fmtInt(item.summary.kept_rows)}</b></div>
@@ -386,7 +388,6 @@ function ResultsPanel({job, wrap}) {
               GO/KEGG 富集：{item.enrichment_status.up} / {item.enrichment_status.down} · PPI：{item.ppi_status}
             </p>
             <div className="inline-actions" style={{marginTop: 10}}>
-              <button className="primary" onClick={() => wrap(() => api().open_path(item.report_html))}>打开 V12 客户报告</button>
               <button onClick={() => wrap(() => api().open_path(item.de_excel))}>差异明细 Excel</button>
               <button onClick={() => wrap(() => api().open_path(item.centered_excel))}>标准化表 Excel</button>
               {item.enrichment_excel && <button onClick={() => wrap(() => api().open_path(item.enrichment_excel))}>富集表 Excel</button>}

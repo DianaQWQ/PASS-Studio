@@ -684,15 +684,7 @@ class CytoscapeSession:
             body=[{"visualPropertyDependency": "nodeSizeLocked", "enabled": True}],
             timeout=15,
         )
-        try:
-            self.req("POST", "/commands/view/set%20current", body={"network": f"SUID:{suid}"}, timeout=20)
-            self.req("POST", "/commands/view/fit%20content", body={"network": f"SUID:{suid}"}, timeout=20)
-        except Exception:
-            try:
-                self.req("GET", f"/apply/fit/{suid}", timeout=20)
-            except Exception:
-                pass
-        time.sleep(0.5)
+        self.req("POST", "/commands/view/set%20current", body={"network": f"SUID:{suid}"}, timeout=20)
 
         self.req(
             "POST",
@@ -701,7 +693,12 @@ class CytoscapeSession:
             timeout=60,
         )
         time.sleep(0.4)
-
+        # Fit using the final styled node bounds. Default nodes are smaller.
+        try:
+            self.req("GET", f"/apply/fit/{suid}", timeout=20)
+        except Exception:
+            self.req("POST", "/commands/view/fit%20content", body={"network": f"SUID:{suid}"}, timeout=20)
+        time.sleep(0.4)
 
         if n_nodes <= 12:
             export_h = 1200
@@ -751,13 +748,16 @@ class CytoscapeSession:
             png_bytes = self.req("GET", f"/networks/{suid}/views/{view_suid}.png?h={export_h}", timeout=240, raw=True)
             png_path.write_bytes(png_bytes)
             with Image.open(png_path) as raster:
-                pixels = np.asarray(raster.convert("RGB"))[::3, ::3]
-                default_red = np.all(pixels == (200, 0, 0), axis=-1)
-            if not np.any(default_red):
+                rgb = raster.convert("RGB")
+                pixels = np.asarray(rgb)[::3, ::3]
+                default_red = np.any(np.all(pixels == (200, 0, 0), axis=-1))
+                bounds = ImageChops.difference(rgb, Image.new("RGB", rgb.size, "white")).getbbox()
+                fits = bounds and 0 < bounds[0] < bounds[2] < rgb.width and 0 < bounds[1] < bounds[3] < rgb.height
+            if not default_red and fits:
                 break
             time.sleep(0.6)
         else:
-            raise RuntimeError("Cytoscape PNG export retained its default node styling.")
+            raise RuntimeError("Cytoscape PNG export did not retain the applied style and full bounds.")
         _trim_white_margins(png_path, pad_frac=0.05)
         out["png"] = png_path
 

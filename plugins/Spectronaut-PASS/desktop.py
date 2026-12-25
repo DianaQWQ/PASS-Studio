@@ -219,7 +219,6 @@ class DesktopApi:
             p_threshold=float(payload.get("pThreshold", 0.05)),
             ttest_method=str(payload.get("ttestMethod") or "student"),
             significance_metric=str(payload.get("significanceMetric") or "raw_p"),
-            top_heatmap_n=max(5, int(payload.get("topHeatmapN", 25))),
             volcano_label_top=max(0, int(payload.get("volcanoLabelTop", 5))),
             species_latin=species_latin,
             species_cn=species_cn,

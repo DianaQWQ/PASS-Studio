@@ -6,12 +6,8 @@ axes, legends, dendrograms, and vector PDF/SVG exports 1:1:
 - Pearson correlation heatmap (exact ProMS PASS ``pearson_style.py``)
 - PCA scatter with borderless 1.5 SD ellipses (exact ProMS PASS ``pca_style.py`` + ``pca_vector.py``)
 - Per-sample intensity boxplot (exact ProMS PASS ``sample_qc.py``)
-- Panelled RSD boxplot A/B with coverage counts (exact ProMS PASS ``rsd_style.py``)
-- Per-sample detection stacked bar with Prism L-axes (exact ProMS PASS ``sample_qc.py``)
-- DE direction stacked bar with paired swatches & Prism L-axes (exact ProMS PASS ``graph_joint.R``)
 - Volcano plot with ggplot2 theme_bw black box & red/blue/gray (exact ProMS PASS ``volcano.R``)
 - V12 all-comparable segmented Z-score heatmap (exact V12)
-- Horizontal clustered pheatmap Top-N DE heatmap with Up/Down ribbon (exact ProMS PASS ``graph_matrix.R``)
 - GO 3-facet (BP/CC/MF gray strips) & KEGG ggplot2 theme_bw bubble plots (exact ProMS PASS ``graph_enrichment.R``)
 - STRING PPI network with anti-overlap Fruchterman-Reingold layout
 """
@@ -21,6 +17,7 @@ from __future__ import annotations
 import csv
 import io
 import math
+import textwrap
 from dataclasses import dataclass
 from html import escape
 from pathlib import Path
@@ -37,11 +34,11 @@ from matplotlib import rc_context
 from matplotlib.collections import LineCollection
 from matplotlib.colors import LinearSegmentedColormap, Normalize, to_rgb
 from matplotlib.figure import Figure
-from matplotlib.legend_handler import HandlerTuple
+from matplotlib.font_manager import FontProperties
 from matplotlib.lines import Line2D
 from matplotlib.patches import Circle, Patch, Polygon, Rectangle
 from matplotlib.text import Text
-from matplotlib.ticker import MultipleLocator
+from matplotlib.ticker import MaxNLocator, MultipleLocator
 from PIL import Image, ImageDraw, ImageFont
 
 from analysis_engine import AnalysisConfig, ComparisonResult, FilteredProteinTable
@@ -80,14 +77,7 @@ PEARSON_HIGH = "#C92A2A"
 PEARSON_BORDER = "#D0D0D0"
 PEARSON_GROUP_PALETTE = (PEARSON_CASE, PEARSON_CTRL, "#59A14F", "#B07AA1", "#F28E2B", "#76B7B2")
 
-RSD_CASE = "#2166AC"
-RSD_CTRL = "#D6604D"
-RSD_PALETTE = (RSD_CASE, RSD_CTRL, "#59A14F", "#B07AA1", "#F28E2B", "#76B7B2")
-
-BAR_UP = "#F94040"
-BAR_DOWN = "#90BFF9"
-BAR_UP_SPEC = "#FF9393"
-BAR_DOWN_SPEC = "#BDDAFC"
+INTENSITY_PALETTE = ("#2166AC", "#D6604D", "#59A14F", "#B07AA1", "#F28E2B")
 
 
 def _write_csv(path: Path, headers: list[str], rows: list[list[Any]] | list[dict[str, Any]]) -> Path:
@@ -130,24 +120,6 @@ def _save_multi(fig: plt.Figure, folder: Path, stem: str, *, dpi: int = 300, bbo
     return outputs
 
 
-def _apply_prism_bar_axes(ax: plt.Axes, *, line_width: float = 1.44, rotate_x: float = 45.0) -> None:
-    """Exact copy of ProMS PASS ``paper_style.apply_prism_bar_axes``."""
-    ax.spines["top"].set_visible(False)
-    ax.spines["right"].set_visible(False)
-    for side in ("left", "bottom"):
-        ax.spines[side].set_linewidth(line_width)
-        ax.spines[side].set_color("black")
-    ax.tick_params(axis="both", direction="out", length=5, width=line_width, colors="black")
-    ax.grid(False)
-    for lbl in ax.get_xticklabels():
-        lbl.set(rotation=rotate_x, ha="right", rotation_mode="anchor", fontweight="bold", color="black")
-    for lbl in ax.get_yticklabels():
-        lbl.set_fontweight("bold")
-        lbl.set_color("black")
-    ax.yaxis.label.set_fontweight("bold")
-    ax.yaxis.label.set_color("black")
-
-
 # ---------------------------------------------------------------------------
 # 1. Identification Bars (Figure 1B style: Total + every sample colored by group)
 # ---------------------------------------------------------------------------
@@ -180,7 +152,7 @@ def draw_group_identification_bar(
         grp_color_map[g] = group_palette[i % len(group_palette)]
     colors = [grp_color_map.get(g, "#F4DADB") for g in grp_list]
 
-    max_v = max(values) if values else 1
+    max_v = max(1, max(values))
     raw_step = max_v / 4.0
     step_dec = 10 ** math.floor(math.log10(max(raw_step, 1.0)))
     step = min((f * step_dec for f in (1, 2, 2.5, 5, 10)), key=lambda s: abs(math.log(s / max(raw_step, 1e-6))))
@@ -234,7 +206,7 @@ def draw_group_identification_bar(
         ax.grid(False)
 
         if non_total_groups:
-            leg_handles = [Patch(facecolor="#D63E34", label="Total")] + [
+            leg_handles = ([Patch(facecolor="#D63E34", label="Total")] if "Total" in grp_list else []) + [
                 Patch(facecolor=grp_color_map[g], label=g) for g in non_total_groups
             ]
             ax.legend(
@@ -252,27 +224,6 @@ def draw_group_identification_bar(
         fig.subplots_adjust(left=0.15, right=0.96, top=0.82, bottom=0.24)
         outs = _save_multi(fig, folder, stem, dpi=300)
     return {**outs, "csv": csv_path}
-
-
-def draw_identification_bar(
-    peptides_count: int | None,
-    proteins_count: int,
-    folder: Path,
-    *,
-    stem: str = "00_检出肽段与蛋白组数量",
-) -> dict[str, Path]:
-    labels: list[str] = []
-    values: list[int] = []
-    if peptides_count and peptides_count > 0:
-        labels.append("Peptides")
-        values.append(int(peptides_count))
-    labels.append("Protein groups")
-    values.append(int(proteins_count))
-    return draw_group_identification_bar(
-        labels, values,
-        "Numbers of Identified\nPeptide Sequences\nand Protein Groups",
-        folder, stem=stem,
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -824,7 +775,7 @@ def draw_intensity_boxplot(
     positive = np.isfinite(matrix) & (matrix > 0)
     detected = positive.sum(axis=0)
     unique_groups = list(dict.fromkeys(groups))
-    grp_color = {g: RSD_PALETTE[i % len(RSD_PALETTE)] for i, g in enumerate(unique_groups)}
+    grp_color = {g: INTENSITY_PALETTE[i % len(INTENSITY_PALETTE)] for i, g in enumerate(unique_groups)}
     colors = [grp_color[g] for g in groups]
 
     # Write concise per-sample quantile summary CSV
@@ -894,306 +845,17 @@ def draw_intensity_boxplot(
 
 
 # ---------------------------------------------------------------------------
-# 5. Within-Group RSD Boxplot (1:1 ProMS PASS ``rsd_style.py``)
-# ---------------------------------------------------------------------------
-
-def _rsd_summary(values: np.ndarray) -> tuple[float, float, float, float, float, np.ndarray]:
-    q1, med, q3 = np.quantile(values, [0.25, 0.5, 0.75])
-    iqr = q3 - q1
-    low, high = q1 - 1.5 * iqr, q3 + 1.5 * iqr
-    inlier = values[(values >= low) & (values <= high)]
-    outlier = values[(values < low) | (values > high)]
-    return float(q1), float(med), float(q3), float(np.min(inlier)), float(np.max(inlier)), outlier
-
-
-def _rsd_tick_step(ymax: float) -> float:
-    target = ymax / 4.0
-    decade = 10 ** math.floor(math.log10(max(target, 1e-6)))
-    return min((f * decade for f in (0.5, 1, 2, 2.5, 5, 10)), key=lambda v: abs(math.log(v / max(target, 1e-6))))
-
-
-def draw_rsd_boxplot(
-    rsd: dict[str, Any],
-    folder: Path,
-    *,
-    stem: str = "04_组内波动_RSD",
-) -> dict[str, Path]:
-    csv_path = _write_csv(
-        folder / f"{stem}_绘图数据.csv",
-        ["feature_id", "gene", "group", "n_replicates", "RSD_percent"],
-        rsd["rows"],
-    )
-    cov_csv = _write_csv(
-        folder / f"{stem}_覆盖统计.csv",
-        ["group", "n_samples", "total_features", "complete_positive", "median_rsd_percent", "q25_rsd_percent", "q75_rsd_percent"],
-        rsd["coverage"],
-    )
-
-    by_group = rsd.get("by_group") or {}
-    det_counts = rsd.get("detection_counts") or {}
-    valid_groups = [g for g in rsd["groups"] if by_group.get(g)]
-    if not valid_groups:
-        return {"csv": csv_path, "coverage_csv": cov_csv}
-
-    arrays = {g: np.asarray(by_group[g], dtype=np.float64) for g in valid_groups}
-    all_vals = np.concatenate(list(arrays.values()))
-    ymax = float(np.quantile(all_vals, 0.98) * 1.05)
-    if ymax <= 0:
-        ymax = 1.0
-
-    number = len(valid_groups)
-    width_in = 4.2 * (number / 2.0) if number > 2 else 4.2
-    height_in = 3.8
-    has_det = all(g in det_counts and len(det_counts[g]) >= 2 for g in valid_groups)
-
-    with rc_context({
-        "font.family": ["Arial", "Microsoft YaHei", "DejaVu Sans"],
-        "pdf.fonttype": 42,
-        "svg.fonttype": "none",
-        "axes.unicode_minus": False,
-    }):
-        figure = plt.figure(figsize=(width_in, height_in), dpi=300, facecolor="white")
-        try:
-            top = 0.928
-            bottom = 0.175 if has_det else 0.085
-            axes = [figure.add_axes(((0.102 * 2 + i) / number, bottom, 0.365 * 2 / number, top - bottom)) for i in range(number)]
-            for idx, (ax, grp) in enumerate(zip(axes, valid_groups)):
-                panel = chr(65 + idx) if idx < 26 else str(idx + 1)
-                color = RSD_PALETTE[idx % len(RSD_PALETTE)]
-                values = arrays[grp]
-                q1, med, q3, wlo, whi, outliers = _rsd_summary(values)
-                stats = [{"med": med, "q1": q1, "q3": q3, "whislo": wlo, "whishi": whi, "fliers": []}]
-                ax.bxp(
-                    stats, positions=[1], widths=[0.54], capwidths=[0.27],
-                    patch_artist=True, showfliers=False,
-                    boxprops={"facecolor": color, "alpha": 0.75, "edgecolor": "#444444", "linewidth": 0.35},
-                    medianprops={"color": "#444444", "linewidth": 0.75},
-                    whiskerprops={"color": "#444444", "linewidth": 0.35},
-                    capprops={"color": "#444444", "linewidth": 0.35},
-                )
-                if len(outliers):
-                    ax.scatter(np.ones(len(outliers)), outliers, marker="D", s=1.5, c=color, alpha=0.18, edgecolors="none", zorder=3, clip_on=True)
-
-                for val, alpha, lc in ((q1, 0.35, "#777777"), (q3, 0.35, "#777777"), (med, 0.25, "#000000")):
-                    ax.axhline(val, color=lc, linewidth=0.25, linestyle=(0, (3, 3)), alpha=alpha, zorder=0)
-
-                ax.text(0.06, 0.94, f"n = {len(values):,}", transform=ax.transAxes, va="top", fontsize=8.5, color="#555555")
-                for y_pos, name, val in ((0.82, "Q3", q3), (0.76, "Median", med), (0.70, "Q1", q1)):
-                    ax.text(
-                        0.96, y_pos, f"{name} = {val:.2f}%", transform=ax.transAxes,
-                        ha="right", va="top", fontsize=6.5,
-                        fontweight="bold" if name == "Median" else "normal",
-                        color="#222222" if name == "Median" else "#666666",
-                    )
-
-                ax.set_xlim(0.4, 1.6)
-                ax.set_ylim(-0.5, ymax)
-                ax.set_xticks([1], [grp])
-                ax.tick_params(axis="x", length=0, labelsize=9.5 if len(grp) <= 10 else 8.0, pad=3)
-                for lbl in ax.get_xticklabels():
-                    lbl.set_color(color)
-                    lbl.set_fontweight("bold")
-
-                if has_det:
-                    counts = det_counts[grp]
-                    denom = len(counts) - 1
-                    lbls = [f"{k}/{denom}: {n:,}" for k, n in enumerate(counts)]
-                    half = (len(lbls) + 1) // 2
-                    cov_txt = "   ".join(lbls[:half]) + "\n" + "   ".join(lbls[half:])
-                    ax.text(0.5, -0.095, cov_txt, transform=ax.transAxes, ha="center", va="top", fontsize=6.4 if len(lbls) > 4 else 7.0, color="#555555")
-
-                ax.tick_params(axis="y", direction="out", length=2.5, width=0.25, labelsize=8.0, pad=2)
-                ax.yaxis.set_major_locator(MultipleLocator(_rsd_tick_step(ymax)))
-                ax.set_ylabel("RSD (%)", fontsize=10.0, labelpad=2)
-                ax.spines["top"].set_visible(False)
-                ax.spines["right"].set_visible(False)
-                for side in ("left", "bottom"):
-                    ax.spines[side].set_color("black")
-                    ax.spines[side].set_linewidth(0.4)
-                ax.text(-0.08, 1.055, panel, transform=ax.transAxes, ha="left", va="top", fontsize=14.0, weight="bold", color="black")
-
-            outs = _save_multi(figure, folder, stem, dpi=300)
-        except Exception:
-            plt.close(figure)
-            raise
-    return {**outs, "csv": csv_path, "coverage_csv": cov_csv}
-
-
-# ---------------------------------------------------------------------------
-# 6. Per-Sample Detection Bar (1:1 ProMS PASS ``sample_qc.py``)
-# ---------------------------------------------------------------------------
-
-def draw_sample_detection_bar(
-    sample_qc: dict[str, Any],
-    folder: Path,
-    *,
-    stem: str = "05_每份样本的检出量",
-) -> dict[str, Path]:
-    rows = sample_qc["detection_rows"]
-    csv_path = _write_csv(
-        folder / f"{stem}_绘图数据.csv",
-        ["sample", "group", "source_features", "detected", "zero", "missing", "detected_percent", "median_log10"],
-        rows,
-    )
-    if not rows:
-        return {"csv": csv_path}
-
-    samples = [r["sample"] for r in rows]
-    groups = [r["group"] for r in rows]
-    detected = np.array([int(r["detected"]) for r in rows], dtype=int)
-    zeros = np.array([int(r["zero"]) for r in rows], dtype=int)
-    missing = np.array([int(r["missing"]) for r in rows], dtype=int)
-    total = int(rows[0]["source_features"]) if rows else int(np.max(detected + zeros + missing))
-
-    unique_groups = list(dict.fromkeys(groups))
-    study_palette = (BAR_UP, BAR_DOWN, "#59A14F", "#B07AA1", "#F28E2B")
-    grp_fill = {g: study_palette[i % len(study_palette)] for i, g in enumerate(unique_groups)}
-    fills = [grp_fill[g] for g in groups]
-    zero_fill, missing_fill = "#E3E6EA", "#9EA8B4"
-
-    n = len(samples)
-    positions = np.arange(n)
-    fig_w = max(5.6, min(11.0, 2.6 + 0.55 * n))
-    with rc_context(BASE_RC):
-        fig, ax = plt.subplots(figsize=(fig_w, 4.4), dpi=300)
-        ax.bar(positions, detected, color=fills, width=0.67)
-        ax.bar(positions, zeros, bottom=detected, color=zero_fill, width=0.67)
-        ax.bar(positions, missing, bottom=detected + zeros, color=missing_fill, width=0.67)
-
-        lbl_fs = 8.5 if n <= 8 else max(6.2, 74.0 / n)
-        ax.bar_label(
-            ax.containers[0],
-            labels=[str(int(v)) for v in detected],
-            label_type="edge",
-            color="black",
-            padding=-11,
-            fontweight="bold",
-            fontsize=lbl_fs,
-        )
-        for annotation, count in zip(ax.texts, detected):
-            if count < total * 0.08:
-                annotation.set_position((0, 2))
-                annotation.set_verticalalignment("bottom")
-
-        ax.set_title("样本检出数柱状图", fontsize=11.0, color="#111111", pad=10)
-        ax.set_ylabel("Count", fontsize=10.5)
-        ax.set_ylim(0, total * 1.12)
-        ax.set_xticks(positions, samples)
-        _apply_prism_bar_axes(ax, line_width=1.44, rotate_x=45.0)
-        for lbl in ax.get_xticklabels():
-            lbl.set_fontsize(9.0 if n <= 10 else 7.8)
-        for lbl in ax.get_yticklabels():
-            lbl.set_fontsize(9.0)
-
-        pair_patches = tuple(Patch(facecolor=grp_fill[g]) for g in unique_groups[:2])
-        ax.legend(
-            [pair_patches if len(pair_patches) > 1 else pair_patches[0], Patch(facecolor=zero_fill), Patch(facecolor=missing_fill)],
-            ["Detected", "Zero", "Missing"],
-            handler_map={tuple: HandlerTuple(ndivide=None, pad=0)},
-            loc="upper center",
-            bbox_to_anchor=(0.5, -0.26),
-            ncols=3,
-            frameon=False,
-            fontsize=9.5,
-        )
-        _fix_cjk_fonts(fig)
-        fig.tight_layout()
-        # Match ProMS PASS compact bar centering
-        bounds = ax.get_position()
-        max_step_mm = min(10.2, 6.8 / 0.67)
-        max_width = max_step_mm * (ax.get_xlim()[1] - ax.get_xlim()[0]) / (25.4 * fig.get_figwidth())
-        new_w = min(bounds.width, max_width)
-        ax.set_position([bounds.x0 + (bounds.width - new_w) / 2, bounds.y0, new_w, bounds.height])
-        outs = _save_multi(fig, folder, stem, dpi=300)
-    return {**outs, "csv": csv_path}
-
-
-# ---------------------------------------------------------------------------
-# 7. DE Summary Stacked Bar (1:1 ProMS PASS ``graph_joint.R`` ``de_bar``)
-# ---------------------------------------------------------------------------
-
-def draw_de_summary_bar(
-    comp: ComparisonResult,
-    folder: Path,
-    *,
-    stem: str = "06_差异蛋白上下调数量",
-) -> dict[str, Path]:
-    s = comp.summary
-    up_conv = int(s["up_rows"])
-    up_spec = int(s["case_specific_rows"])
-    dn_conv = int(s["down_rows"])
-    dn_spec = int(s["control_specific_rows"])
-    has_spec = (up_spec > 0) or (dn_spec > 0)
-
-    csv_rows = [
-        ["Up", "Conventional DE", up_conv],
-        ["Up", "Group-specific", up_spec],
-        ["Down", "Conventional DE", dn_conv],
-        ["Down", "Group-specific", dn_spec],
-    ]
-    csv_path = _write_csv(folder / f"{stem}_绘图数据.csv", ["direction", "source", "count"], csv_rows)
-
-    up_tot = up_conv + up_spec
-    dn_tot = dn_conv + dn_spec
-    max_tot = max(up_tot, dn_tot, 1)
-    ylim_top = max_tot * 1.16
-
-    with rc_context(BASE_RC):
-        fig, ax = plt.subplots(figsize=(5.6, 4.35), dpi=300)
-        xs = np.array([0.0, 1.0])
-        bar_w = 0.52
-
-        ax.bar(xs, [up_conv, dn_conv], width=bar_w, color=[BAR_UP, BAR_DOWN], edgecolor="white", linewidth=0.65)
-        if has_spec:
-            ax.bar(xs, [up_spec, dn_spec], bottom=[up_conv, dn_conv], width=bar_w, color=[BAR_UP_SPEC, BAR_DOWN_SPEC], edgecolor="white", linewidth=0.65)
-
-        # Segment interior bold counts when segment height >= 6.2% of ylim_top
-        for x, conv, spec in ((0.0, up_conv, up_spec), (1.0, dn_conv, dn_spec)):
-            if conv > 0 and has_spec and conv >= 0.062 * ylim_top:
-                ax.text(x, conv / 2.0, f"{conv}", ha="center", va="center", fontsize=8.8, fontweight="bold", color="black")
-            if spec > 0 and spec >= 0.062 * ylim_top:
-                ax.text(x, conv + spec / 2.0, f"{spec}", ha="center", va="center", fontsize=8.8, fontweight="bold", color="black")
-            tot = conv + spec
-            ax.text(x, tot + ylim_top * 0.022, f"{tot}", ha="center", va="bottom", fontsize=10.5, color="black")
-
-        ax.set_xticks(xs, ["Up", "Down"])
-        ax.set_xlim(-0.62, 1.62)
-        ax.set_ylim(0, ylim_top)
-        ax.set_ylabel("Count", fontsize=10.5)
-        _apply_prism_bar_axes(ax, line_width=1.44, rotate_x=45.0)
-        for lbl in ax.get_xticklabels():
-            lbl.set_fontsize(10.0)
-        for lbl in ax.get_yticklabels():
-            lbl.set_fontsize(9.5)
-
-        fig.suptitle("Proteomics", fontsize=13.0, fontweight="bold", color="black", y=0.955)
-
-        if has_spec:
-            handles = [
-                (Patch(facecolor=BAR_UP, edgecolor="none"), Patch(facecolor=BAR_DOWN, edgecolor="none")),
-                (Patch(facecolor=BAR_UP_SPEC, edgecolor="none"), Patch(facecolor=BAR_DOWN_SPEC, edgecolor="none")),
-            ]
-            leg_labels = ["Conventional DE", "Group-specific"]
-            ax.legend(
-                handles, leg_labels,
-                handler_map={tuple: HandlerTuple(ndivide=None, pad=0)},
-                loc="center left",
-                bbox_to_anchor=(1.12, 0.5),
-                frameon=False,
-                fontsize=9.8,
-                handlelength=1.8,
-                handleheight=0.9,
-            )
-
-        # Compact Prism column geometry centered left-of-legend (matching 01_三类证据的方向分布.png)
-        ax.set_position([0.26, 0.16, 0.22, 0.71] if has_spec else [0.37, 0.16, 0.26, 0.71])
-        outs = _save_multi(fig, folder, stem, dpi=300)
-    return {**outs, "csv": csv_path}
-
-
-# ---------------------------------------------------------------------------
 # 8. Volcano Plot (1:1 ProMS PASS ``volcano.R`` + ``plot-starter.csv``)
 # ---------------------------------------------------------------------------
+
+_DIFF_AXES = (0.05, 0.21, 0.90, 0.70)
+_VOLCANO_SIDE_PAD = 0.25
+
+
+def _differential_size(n_samples: int) -> tuple[float, float]:
+    width = max(6.8, min(9.2, 4.4 + 0.34 * n_samples))
+    return width, round(width / 1.12, 2)
+
 
 def draw_volcano_plot(
     table: FilteredProteinTable,
@@ -1202,7 +864,7 @@ def draw_volcano_plot(
     folder: Path,
     *,
     stem: str = "07_差异蛋白火山图",
-) -> dict[str, Path]:
+) -> dict[str, Any]:
     sig_arr = comp.bh_q if cfg.significance_metric == "bh_fdr" else comp.p_value
     y_label = "-log10(BH-FDR)" if cfg.significance_metric == "bh_fdr" else "-log10(P-value)"
 
@@ -1247,10 +909,17 @@ def draw_volcano_plot(
     dn_m = grp_np == "Down"
     un_m = ~(up_m | dn_m)
 
-    # Exact ProMS PASS volcano.R + plot-starter.csv style:
-    # theme_bw full 4-sided black box, red / blue / gray, black dashed lines, right outside Group legend
+    heat_width, height = _differential_size(len(comp.sample_names))
+    width = heat_width + 2 * _VOLCANO_SIDE_PAD
+    heat_left, bottom, heat_plot_width, plot_height = _DIFF_AXES
+    left = (heat_width * heat_left + _VOLCANO_SIDE_PAD) / width
+    right = left + heat_width * heat_plot_width / width
+    label_font = FontProperties(family=BASE_RC["font.sans-serif"], size=10.8)
+
     with rc_context(BASE_RC):
-        fig, ax = plt.subplots(figsize=(5.8, 5.0), dpi=300)
+        fig, ax = plt.subplots(figsize=(width, height), dpi=300)
+        fig.subplots_adjust(left=left, right=right, top=bottom + plot_height, bottom=bottom)
+        label_renderer = fig.canvas.get_renderer()
         ax.scatter(log2_fc[un_m], neg_log10[un_m], s=14, color="#BEBEBE", alpha=0.70, edgecolors="none", label="Unchanged", zorder=2)
         ax.scatter(log2_fc[dn_m], neg_log10[dn_m], s=15, color="#0000FF", alpha=0.70, edgecolors="none", label="Down", zorder=3)
         ax.scatter(log2_fc[up_m], neg_log10[up_m], s=15, color="#FF0000", alpha=0.70, edgecolors="none", label="Up", zorder=3)
@@ -1281,8 +950,9 @@ def draw_volcano_plot(
                 for k in top_local:
                     px, py = float(log2_fc[k]), float(neg_log10[k])
                     gene_lbl = plot_rows[k]["gene"]
-                    lbl_w = max(0.065, min(0.18, 0.0145 * len(gene_lbl) + 0.02)) * x_span
-                    lbl_h = 0.046 * y_span
+                    w_px, h_px, d_px = label_renderer.get_text_width_height_descent(gene_lbl, label_font, ismath=False)
+                    lbl_w = (w_px + 8) / ax.bbox.width * x_span
+                    lbl_h = (h_px + d_px + 8) / ax.bbox.height * y_span
                     offsets = [
                         (0.0, 0.055), (sign * 0.045, 0.032), (-sign * 0.045, 0.032),
                         (0.0, -0.055), (sign * 0.045, -0.035), (-sign * 0.045, -0.035),
@@ -1323,31 +993,28 @@ def draw_volcano_plot(
                                 break
                     tx, ty, ha, box = best_choice
                     placed_boxes.append(box)
-                    far = math.hypot((tx - px) / x_span, (ty - py) / y_span) > 0.075
                     ax.annotate(
                         gene_lbl,
                         xy=(px, py),
                         xytext=(tx, ty),
-                        fontsize=8.5,
+                        fontproperties=label_font,
                         color="black",
                         ha=ha,
                         va="center",
-                        arrowprops={"arrowstyle": "-", "color": "#7F7F7F", "lw": 0.55} if far else None,
+                        arrowprops={"arrowstyle": "-", "color": "#656970", "lw": 0.65, "shrinkA": 2, "shrinkB": 1.4},
                         zorder=5,
                     )
 
-        ax.set_xlabel("log2(Fold Change)", fontsize=11.5, color="#111111")
-        ax.set_ylabel(y_label, fontsize=11.5, color="#111111")
-        ax.set_title("Volcano", fontsize=13.5, fontweight="bold", color="#111111", pad=10)
+        ax.set_xlabel("log2(Fold Change)", fontsize=14, color="#111111")
+        ax.set_ylabel(y_label, fontsize=14, color="#111111", labelpad=1)
         for sp in ax.spines.values():
             sp.set_visible(True)
             sp.set_color("#222222")
             sp.set_linewidth(0.85)
         ax.grid(True, color="#EBEBEB", linewidth=0.55)
         ax.set_axisbelow(True)
-        ax.tick_params(axis="both", direction="out", length=3.5, width=0.75, colors="#4D4D4D", labelsize=10.0)
+        ax.tick_params(axis="both", direction="out", length=3.5, width=0.75, colors="#4D4D4D", labelsize=12.5)
 
-        # Outside-right frameless Group legend (Up / Down / Unchanged, exact volcano.R order)
         leg_handles = [
             Line2D([0], [0], marker="o", color="none", markerfacecolor="#FF0000", markeredgecolor="none", markersize=5.2, alpha=0.78, label="Up"),
             Line2D([0], [0], marker="o", color="none", markerfacecolor="#0000FF", markeredgecolor="none", markersize=5.2, alpha=0.78, label="Down"),
@@ -1356,18 +1023,18 @@ def draw_volcano_plot(
         leg = ax.legend(
             handles=leg_handles,
             title="Group",
-            title_fontsize=10.5,
-            fontsize=9.8,
+            title_fontsize=13,
+            fontsize=12,
             frameon=False,
-            loc="center left",
-            bbox_to_anchor=(1.03, 0.5),
+            loc="upper center",
+            bbox_to_anchor=(0.5, -0.145),
+            ncols=3,
             handletextpad=0.4,
             labelspacing=0.65,
         )
         leg._legend_box.align = "left"
-        fig.subplots_adjust(left=0.13, right=0.75, top=0.91, bottom=0.12)
         outs = _save_multi(fig, folder, stem, dpi=300)
-    return {**outs, "csv": csv_path}
+    return {**outs, "csv": csv_path, "paired_heatmap_width": 100 * heat_width / width}
 
 
 # ---------------------------------------------------------------------------
@@ -1426,12 +1093,10 @@ def draw_all_comparable_heatmap(
 
     n_up = sum(1 for i in sorted_idx if comp.classification[i] == "Up")
 
-    # Match Volcano plot aspect ratio (~1.12:1) so Volcano and Heatmap display strictly equal-sized side-by-side
-    fig_w = max(6.8, min(9.2, 4.4 + 0.34 * n_cols))
-    fig_h = round(fig_w / 1.12, 2)
+    fig_w, fig_h = _differential_size(n_cols)
     with rc_context(BASE_RC):
         fig = plt.figure(figsize=(fig_w, fig_h), dpi=300)
-        ax = fig.add_axes([0.05, 0.21, 0.90, 0.70])
+        ax = fig.add_axes(_DIFF_AXES)
         im = ax.imshow(z_disp, cmap=cmap, vmin=-2.0, vmax=2.0, aspect="auto", interpolation="nearest")
 
         ax.axvline(n_ctrl - 0.5, color="white", linewidth=2.4, zorder=4)
@@ -1470,252 +1135,8 @@ def draw_all_comparable_heatmap(
 
 
 # ---------------------------------------------------------------------------
-# 10. Top-N Differential Heatmap (1:1 ProMS PASS ``graph_matrix.R`` pheatmap)
-#     Horizontal wide layout: samples on rows, genes on cols, pure-NumPy
-#     complete-linkage top & left dendrograms, blue-white-red + bottom Up/Down bar
-# ---------------------------------------------------------------------------
-
-def _hclust_complete(mat: np.ndarray) -> tuple[list[int], list[tuple[float, float, float, float, float]]]:
-    """Pure-NumPy complete-linkage hierarchical clustering returning leaf order & dendrogram segments.
-
-    Returns (leaf_order, segments) where each segment is (x_left, x_right, y_left, y_right, y_merge)
-    in leaf-index coordinates ``[0 .. n-1]``.
-    """
-    n = mat.shape[0]
-    if n <= 1:
-        return list(range(n)), []
-
-    # Pairwise Euclidean distance handling NaN cleanly (scaled by valid dimensions like R stats::dist)
-    dist = np.zeros((n, n), dtype=np.float64)
-    for i in range(n):
-        for j in range(i + 1, n):
-            valid = np.isfinite(mat[i]) & np.isfinite(mat[j])
-            k = int(valid.sum())
-            if k > 0:
-                diff = mat[i, valid] - mat[j, valid]
-                d = math.sqrt(float(np.dot(diff, diff)) * (mat.shape[1] / k))
-            else:
-                d = 0.0
-            dist[i, j] = dist[j, i] = d
-
-    # Track clusters: cid -> {"leaves": [...], "height": float, "children": (left, right) | None}
-    clusters: dict[int, dict[str, Any]] = {i: {"leaves": [i], "height": 0.0, "children": None} for i in range(n)}
-    active = list(range(n))
-    c_dist: dict[tuple[int, int], float] = {
-        (min(i, j), max(i, j)): float(dist[i, j]) for i in range(n) for j in range(i + 1, n)
-    }
-    next_id = n
-
-    while len(active) > 1:
-        best_pair = None
-        best_d = float("inf")
-        for ai in range(len(active)):
-            u = active[ai]
-            for aj in range(ai + 1, len(active)):
-                v = active[aj]
-                d = c_dist[(min(u, v), max(u, v))]
-                if d < best_d:
-                    best_d = d
-                    best_pair = (u, v)
-        assert best_pair is not None
-        u, v = best_pair
-        new_id = next_id
-        next_id += 1
-        clusters[new_id] = {
-            "leaves": clusters[u]["leaves"] + clusters[v]["leaves"],
-            "height": best_d,
-            "children": (u, v),
-        }
-        active.remove(u)
-        active.remove(v)
-        for w in active:
-            du = c_dist[(min(u, w), max(u, w))]
-            dv = c_dist[(min(v, w), max(v, w))]
-            c_dist[(min(new_id, w), max(new_id, w))] = max(du, dv)
-        active.append(new_id)
-
-    root = active[0]
-    order = clusters[root]["leaves"]
-    leaf_pos = {leaf: float(pos) for pos, leaf in enumerate(order)}
-    segments: list[tuple[float, float, float, float, float]] = []
-
-    def walk(cid: int) -> tuple[float, float]:
-        node = clusters[cid]
-        if node["children"] is None:
-            return leaf_pos[node["leaves"][0]], 0.0
-        lc, rc = node["children"]
-        xl, yl = walk(lc)
-        xr, yr = walk(rc)
-        ym = float(node["height"])
-        segments.append((xl, xr, yl, yr, ym))
-        return 0.5 * (xl + xr), ym
-
-    walk(root)
-    return order, segments
-
-
-def draw_top_de_heatmap(
-    table: FilteredProteinTable,
-    comp: ComparisonResult,
-    top_n: int,
-    folder: Path,
-    *,
-    stem: str = "09_Top差异蛋白热图",
-) -> dict[str, Any]:
-    up_idx = np.flatnonzero(comp.up_mask)
-    dn_idx = np.flatnonzero(comp.down_mask)
-    # Match graph_matrix.R gm_select_de: top_n Up by -FC, top_n Down by +FC
-    up_sorted = up_idx[np.argsort(-comp.fc[up_idx])][:top_n] if len(up_idx) else np.array([], dtype=int)
-    dn_sorted = dn_idx[np.argsort(comp.fc[dn_idx])][:top_n] if len(dn_idx) else np.array([], dtype=int)
-    chosen = np.concatenate([up_sorted, dn_sorted]).astype(int)
-    if len(chosen) < 2:
-        csv_path = _write_csv(folder / f"{stem}_绘图数据.csv", ["protein_accession", "gene", "direction", "log2_fc"], [])
-        return {"csv": csv_path}
-
-    n_case = len(comp.case_samples)
-    n_ctrl = len(comp.control_samples)
-    # Control then Case (matching graph_matrix.R line 191)
-    sample_order_init = list(range(n_case, n_case + n_ctrl)) + list(range(0, n_case))
-    sample_names = [comp.sample_names[j] for j in sample_order_init]
-
-    # Raw centered values: (n_samples, n_genes) -> column Z-score per gene (matching R `scale(t(raw))`)
-    sub_centered = comp.centered_matrix[np.ix_(chosen, sample_order_init)].T  # (n_samples, n_genes)
-    sub_centered = np.where(sub_centered > 0, sub_centered, np.nan)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        c_mean = np.nanmean(sub_centered, axis=0, keepdims=True)
-        c_sd = np.nanstd(sub_centered, axis=0, ddof=1, keepdims=True)
-        z_mat = np.where(np.isfinite(sub_centered) & (c_sd > 0), (sub_centered - c_mean) / np.where(c_sd > 0, c_sd, 1.0), np.nan)
-
-    good = np.sum(np.isfinite(z_mat), axis=0) >= 2
-    if not np.any(good):
-        csv_path = _write_csv(folder / f"{stem}_绘图数据.csv", ["protein_accession", "gene", "direction", "log2_fc"], [])
-        return {"csv": csv_path}
-
-    chosen = chosen[good]
-    z_mat = z_mat[:, good]
-    gene_labels = [table.primary_genes[i] for i in chosen]
-    gene_dirs = [comp.classification[i] for i in chosen]
-
-    # Cluster rows (samples) and columns (genes) with complete linkage (matching pheatmap default)
-    row_ord, row_segs = _hclust_complete(z_mat)
-    col_ord, col_segs = _hclust_complete(z_mat.T)
-
-    z_ord = z_mat[np.ix_(row_ord, col_ord)]
-    ordered_samples = [sample_names[r] for r in row_ord]
-    ordered_genes = [gene_labels[c] for c in col_ord]
-    ordered_dirs = [gene_dirs[c] for c in col_ord]
-    ordered_chosen = [chosen[c] for c in col_ord]
-
-    csv_headers = ["protein_accession", "gene", "direction", "log2_fc", *[f"z_{s}" for s in ordered_samples]]
-    csv_rows = [
-        [
-            table.primary_accessions[i],
-            table.primary_genes[i],
-            ordered_dirs[c],
-            round(float(comp.log2_fc[i]), 6) if np.isfinite(comp.log2_fc[i]) else "",
-            *["" if not np.isfinite(z_ord[r, c]) else round(float(z_ord[r, c]), 4) for r in range(len(ordered_samples))],
-        ]
-        for c, i in enumerate(ordered_chosen)
-    ]
-    csv_path = _write_csv(folder / f"{stem}_绘图数据.csv", csv_headers, csv_rows)
-
-    n_s, n_g = z_ord.shape
-    cmap = LinearSegmentedColormap.from_list("pheatmap_bwr", ["#0000FF", "#FFFFFF", "#FF0000"], N=100).with_extremes(bad="#D9D9D9")
-    finite_z = z_ord[np.isfinite(z_ord)]
-    vmin = float(np.min(finite_z)) if len(finite_z) else -2.0
-    vmax = float(np.max(finite_z)) if len(finite_z) else 2.0
-    if vmin == vmax:
-        vmin, vmax = -1.0, 1.0
-
-    # Wide horizontal pheatmap canvas (exact proportions of 08_六份样本的变化模式.png)
-    fig_w = max(11.5, min(22.0, 3.2 + 0.34 * n_g))
-    fig_h = max(4.6, min(7.6, 2.5 + 0.32 * n_s))
-
-    with rc_context(BASE_RC):
-        fig = plt.figure(figsize=(fig_w, fig_h), dpi=300, facecolor="white")
-
-        # Exact panel coordinates: left row dendro | heatmap | right sample names + colorbar
-        # top col dendro | heatmap | bottom gene names | bottom Up/Down ribbon
-        hm_left = 0.055
-        hm_width = 0.855
-        hm_bottom = 0.30
-        hm_height = 0.44
-        dendro_top_h = 0.145
-        dendro_left_w = 0.042
-
-        ax_top = fig.add_axes([hm_left, hm_bottom + hm_height + 0.008, hm_width, dendro_top_h])
-        ax_left = fig.add_axes([hm_left - dendro_left_w - 0.004, hm_bottom, dendro_left_w, hm_height])
-        ax_hm = fig.add_axes([hm_left, hm_bottom, hm_width, hm_height])
-        ax_rib = fig.add_axes([hm_left, 0.075, hm_width, 0.032])
-        ax_cb = fig.add_axes([hm_left + hm_width + 0.058, hm_bottom, 0.011, hm_height])
-
-        # 1. Column dendrogram (top)
-        max_ch = max((s[4] for s in col_segs), default=1.0) or 1.0
-        for xl, xr, yl, yr, ym in col_segs:
-            ax_top.plot([xl, xl, xr, xr], [yl, ym, ym, yr], color="#222222", linewidth=0.75)
-        ax_top.set_xlim(-0.5, n_g - 0.5)
-        ax_top.set_ylim(0.0, max_ch * 1.06)
-        ax_top.axis("off")
-
-        # 2. Row dendrogram (left, flipped horizontally so leaves touch heatmap left edge)
-        max_rh = max((s[4] for s in row_segs), default=1.0) or 1.0
-        for xl, xr, yl, yr, ym in row_segs:
-            ax_left.plot([yl, ym, ym, yr], [xl, xl, xr, xr], color="#222222", linewidth=0.75)
-        ax_left.set_xlim(max_rh * 1.08, 0.0)
-        ax_left.set_ylim(n_s - 0.5, -0.5)
-        ax_left.axis("off")
-
-        # 3. Main heatmap matrix
-        im = ax_hm.imshow(z_ord, cmap=cmap, vmin=vmin, vmax=vmax, aspect="auto", interpolation="nearest")
-        ax_hm.set_xticks(np.arange(n_g))
-        gene_fs = max(6.8, min(9.5, 360.0 / max(n_g, 20)))
-        ax_hm.set_xticklabels(ordered_genes, rotation=90, ha="center", va="top", fontsize=gene_fs, color="#111111")
-        ax_hm.set_yticks(np.arange(n_s))
-        ax_hm.set_yticklabels(ordered_samples, fontsize=max(8.0, min(10.5, 95.0 / max(n_s, 6))), color="#111111")
-        ax_hm.yaxis.tick_right()
-        ax_hm.tick_params(axis="both", length=0, pad=5)
-        for sp in ax_hm.spines.values():
-            sp.set_visible(False)
-
-        # 4. Bottom Up / Down regulation ribbon (exact graph_matrix.R colors: #D65F5F Up / #4878D1 Down)
-        rib_colors = [to_rgb("#D65F5F") if d == "Up" else to_rgb("#4878D1") for d in ordered_dirs]
-        ax_rib.imshow(np.array(rib_colors)[None, :, :], aspect="auto", interpolation="nearest")
-        ax_rib.set_xlim(-0.5, n_g - 0.5)
-        ax_rib.set_yticks([])
-        ax_rib.set_xticks([])
-        for sp in ax_rib.spines.values():
-            sp.set_visible(False)
-
-        # Label each contiguous Up / Down run centered underneath the ribbon
-        run_start = 0
-        while run_start < n_g:
-            val = ordered_dirs[run_start]
-            run_end = run_start
-            while run_end + 1 < n_g and ordered_dirs[run_end + 1] == val:
-                run_end += 1
-            if (run_end - run_start + 1) >= max(1, int(n_g * 0.05)):
-                mid_x = 0.5 * (run_start + run_end)
-                ax_rib.text(mid_x, 1.35, val, ha="center", va="top", fontsize=9.0, fontweight="bold", color="#1F2937", clip_on=False)
-            run_start = run_end + 1
-
-        # 5. Frameless pheatmap colorbar on right
-        cb = fig.colorbar(im, cax=ax_cb)
-        cb.outline.set_visible(False)
-        cb.ax.tick_params(length=0, labelsize=8.5, colors="#222222", pad=4)
-
-        fig.suptitle(f"Proteome — Differential sample heatmap ({comp.label})", fontsize=11.5, fontweight="bold", color="#111111", y=0.965)
-        outs = _save_multi(fig, folder, stem, dpi=300)
-    return {**outs, "csv": csv_path}
-
-
-# ---------------------------------------------------------------------------
 # 11. GO / KEGG Enrichment Bubble Plots (1:1 ProMS PASS ``graph_enrichment.R``)
 # ---------------------------------------------------------------------------
-
-def _truncate_term(text: str, max_len: int = 50) -> str:
-    s = str(text or "").strip()
-    return s if len(s) <= max_len else s[: max_len - 1].rstrip() + "…"
-
 
 def draw_enrichment_bubble(
     selected_rows: list[dict[str, Any]],
@@ -1771,13 +1192,28 @@ def draw_enrichment_bubble(
         cats = ["KEGG"]
         grouped = {"KEGG": sorted(selected_rows, key=lambda x: (float(x["fold_enrichment"]), int(x["count"])))}
 
-    total_terms = sum(len(v) for v in grouped.values())
-    max_label_len = max(len(_truncate_term(r["term_name"])) for r in selected_rows)
-    # Tight canvas with zero wasted left whitespace so left term labels render large & crisp inside cards
-    fig_w = max(7.6, min(9.4, 4.2 + 0.095 * max_label_len))
-    left_margin = min(0.58, max(0.45, 0.24 + 0.0068 * max_label_len))
-    right_plot = 0.775 if kind == "go" else 0.805
-    fig_h = max(4.6, min(8.8, 1.30 + 0.245 * total_terms + 0.16 * len(cats)))
+    label_font = FontProperties(family=BASE_RC["font.sans-serif"], size=16.5)
+    labels = {
+        cat: [textwrap.fill(str(row["term_name"]), width=35, break_long_words=False, break_on_hyphens=False)
+              for row in rows]
+        for cat, rows in grouped.items()
+    }
+    facet_lines = [sum(label.count("\n") + 1 for label in labels[cat]) for cat in cats]
+    with rc_context(BASE_RC):
+        measure_fig = plt.figure(dpi=72)
+        font_renderer = measure_fig.canvas.get_renderer()
+        label_width = max(
+            font_renderer.get_text_width_height_descent(line, label_font, ismath=False)[0]
+            for cat in cats for label in labels[cat] for line in label.splitlines()
+        ) / 72
+        plt.close(measure_fig)
+    left_inches = max(3.61, label_width + 0.22)
+    legend_inches = 1.48 if kind == "kegg" else 1.70
+    fig_w = max(7.6, left_inches + 2.51 + legend_inches)
+    left_margin = left_inches / fig_w
+    right_plot = 1 - legend_inches / fig_w
+    legend_rows = min(4, int(max_c - min_c) + 1)
+    fig_h = max(2.42 + 0.23 * (legend_rows - 1), 1.60 + 0.37 * sum(facet_lines) + 0.12 * (len(cats) - 1))
 
     all_fe = [float(r["fold_enrichment"]) for r in selected_rows]
     fe_min, fe_max = min(all_fe), max(all_fe)
@@ -1787,15 +1223,14 @@ def draw_enrichment_bubble(
 
     with rc_context(BASE_RC):
         fig = plt.figure(figsize=(fig_w, fig_h), dpi=300, facecolor="white")
-        ratios = [max(len(grouped[c]), 1) for c in cats]
         gs = fig.add_gridspec(
             len(cats), 1,
-            height_ratios=ratios,
-            hspace=0.04,
+            height_ratios=facet_lines,
+            hspace=0.12,
             left=left_margin,
             right=right_plot,
-            top=0.92,
-            bottom=0.10,
+            top=1 - 0.41 / fig_h,
+            bottom=0.726 / fig_h,
         )
         axes: list[plt.Axes] = []
         last_sc = None
@@ -1804,15 +1239,16 @@ def draw_enrichment_bubble(
             ax = fig.add_subplot(gs[idx, 0], sharex=axes[0] if axes else None)
             axes.append(ax)
             sub = grouped[cat]
-            ys = np.arange(len(sub))
+            line_counts = np.array([label.count("\n") + 1 for label in labels[cat]])
+            ys = np.cumsum(line_counts) - line_counts / 2
             xs = [float(r["fold_enrichment"]) for r in sub]
             sz = [map_size(float(r["count"])) for r in sub]
             cl = [-math.log10(_row_padj(r)) for r in sub]
 
             last_sc = ax.scatter(xs, ys, s=sz, c=cl, cmap=cmap, norm=norm_p, edgecolors="none", zorder=3)
             ax.set_yticks(ys)
-            ax.set_yticklabels([_truncate_term(r["term_name"]) for r in sub], fontsize=12.0, color="#1A1A1A")
-            ax.set_ylim(-0.55, len(sub) - 0.45)
+            ax.set_yticklabels(labels[cat], fontproperties=label_font, color="#1A1A1A")
+            ax.set_ylim(0, facet_lines[idx])
             ax.set_xlim(x_lo, x_hi)
             ax.grid(True, color="#EBEBEB", linewidth=0.55)
             ax.set_axisbelow(True)
@@ -1848,11 +1284,11 @@ def draw_enrichment_bubble(
 
         axes[-1].set_xlabel("Fold Enrichment", fontsize=12.5, fontweight="bold", color="#111111", labelpad=6)
         short_title = "GO Enrichment" if kind == "go" else "KEGG Enrichment"
-        fig.text((left_margin + right_plot) / 2.0, 0.96, title or short_title, ha="center", va="center", fontsize=14.5, fontweight="bold", color="#111111")
+        fig.text((left_margin + right_plot) / 2.0, 1 - 0.194 / fig_h, title or short_title, ha="center", va="center", fontsize=14.5, fontweight="bold", color="#111111")
 
         # Right-side legends: pure black Count circles (top) + frameless -log10(P_adjust) colorbar (bottom)
-        leg_x = right_plot + (0.046 if kind == "go" else 0.025)
-        size_ax = fig.add_axes([leg_x, 0.58, 0.17, 0.30])
+        leg_x = right_plot + (0.35 if kind == "go" else 0.19) / fig_w
+        size_ax = fig.add_axes([leg_x, 1 - (0.44 + 0.19 * legend_rows) / fig_h, 0.17, 0.19 * legend_rows / fig_h])
         size_ax.axis("off")
         sample_c = sorted({int(round(v)) for v in np.linspace(min_c, max_c, 4)})
         handles = [
@@ -1866,9 +1302,11 @@ def draw_enrichment_bubble(
         )
         leg._legend_box.align = "left"
 
-        cb_ax = fig.add_axes([leg_x + 0.014, 0.14, 0.028, 0.26])
+        cb_ax = fig.add_axes([leg_x + 0.105 / fig_w, 1 - (1.90 + 0.23 * (legend_rows - 1)) / fig_h, 0.21 / fig_w, 0.678 / fig_h])
         if last_sc is not None:
-            cb = fig.colorbar(last_sc, cax=cb_ax)
+            ticks = MaxNLocator(nbins=4).tick_values(norm_p.vmin, norm_p.vmax)
+            ticks = ticks[(ticks >= norm_p.vmin) & (ticks <= norm_p.vmax)]
+            cb = fig.colorbar(last_sc, cax=cb_ax, ticks=ticks)
             cb.outline.set_visible(False)
             cb.ax.set_title("-log10(P_adjust)", fontsize=10.8, color="#111111", loc="left", pad=8)
             cb.ax.tick_params(labelsize=10.0, colors="#222222", length=3, width=0.85, direction="in", color="white")
