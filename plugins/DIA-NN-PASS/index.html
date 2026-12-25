@@ -41,6 +41,9 @@
             <span>运行日志</span>
             <kbd>Ctrl+J</kbd>
           </button>
+          <button type="button" class="sidebar-link" id="nav-performance" aria-controls="performance-panel" aria-expanded="false">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg><span>性能监控</span>
+          </button>
 
           <div class="sidebar-nav-divider" aria-hidden="true"></div>
 
@@ -111,6 +114,8 @@
         </div>
 
         <div class="heading-actions">
+          <button type="button" id="project-setup">样本与方案</button>
+          <button type="button" id="queue-open">任务队列</button>
           <button id="clear" class="quiet-button" type="button" disabled title="清空本次输入与样品列表">清空输入</button>
           <button id="precheck" type="button" disabled title="检查样本和参数 (Ctrl+Shift+P)">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/><path d="m9 12 2 2 4-4"/></svg>
@@ -118,7 +123,7 @@
           </button>
           <button id="run" class="primary" type="button" disabled title="开始 DIA-NN 正式搜库 (Ctrl+Enter)">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" stroke="none"><polygon points="6 4 20 12 6 20 6 4"/></svg>
-            <span>开始搜库</span>
+            <span id="run-label">开始搜库</span>
           </button>
         </div>
         <div class="progress-line" id="header-progress-line" hidden></div>
@@ -242,6 +247,23 @@
         <pre id="run-log" aria-label="运行日志" tabindex="0" hidden>暂无日志</pre>
       </section>
     </div>
+    <aside class="performance-panel" id="performance-panel" aria-labelledby="performance-title" hidden>
+      <div class="pane-heading">
+        <h2 id="performance-title">性能监控</h2>
+        <button type="button" class="icon-button" id="close-performance" aria-label="关闭性能监控">×</button>
+      </div>
+      <div class="performance-body">
+        <section aria-labelledby="performance-system-title">
+          <h3 id="performance-system-title">整机资源</h3>
+          <div id="performance-system">正在采样…</div>
+        </section>
+        <section aria-labelledby="performance-processes-title">
+          <h3 id="performance-processes-title">DIA-NN 进程</h3>
+          <div id="performance-processes">正在采样…</div>
+        </section>
+        <p id="performance-status" class="subtle"></p>
+      </div>
+    </aside>
   </div>
 
   <!-- Cage 32px Bottom Status Bar -->
@@ -470,7 +492,7 @@
           <div class="settings-row">
             <div class="settings-row-copy">
               <strong>当前版本</strong>
-              <small id="about-version">DIA-NN PASS v0.4.11</small>
+              <small id="about-version">DIA-NN PASS v0.4.13</small>
             </div>
             <span class="pane-pill">WebView2</span>
           </div>
@@ -505,5 +527,21 @@
 <div class="pane-body"><div class="tools wrap" id="targets"></div><div class="tools wrap"><button data-input="run">添加 Bruker .d</button><button data-input="folder">扫描文件夹</button><button data-input="files">添加文件 / ZIP</button><button id="paste">粘贴路径</button></div>
 <textarea id="paths" hidden placeholder="每行一个绝对路径，多样本 ZIP 请通过添加文件选择。"></textarea>
 <div id="candidates"></div><div class="path-warnings" id="import-warning" role="status" aria-live="polite" hidden></div><p id="pick-info" class="subtle"></p><div class="tools"><button id="toggle-all">全选 / 清空</button><span class="spacer"></span><button data-close>取消</button><button class="primary" id="confirm-add">添加样品</button></div></div></dialog>
+<dialog id="project-dialog" class="batch-dialog">
+ <div class="pane-heading"><h2>样本与方案</h2><button data-close aria-label="关闭">×</button></div>
+ <div class="pane-body">
+  <div class="tools wrap"><button type="button" id="project-import">导入样本</button>
+   <select id="project-templates" aria-label="已保存方案"></select><button type="button" id="project-apply">应用</button>
+   <input id="project-name" placeholder="方案名称" aria-label="方案名称"><button type="button" id="project-save">保存方案</button></div>
+  <p class="subtle" id="project-current"></p>
+  <div class="tools"><input id="group-name" aria-label="组别" placeholder="组别"><button id="group-apply">给选中样本分组</button></div>
+  <div class="table-scroll batch-table"><table><thead><tr><th>选择</th><th>样本</th><th>分析任务</th><th>组别</th></tr></thead><tbody id="project-samples"></tbody></table></div>
+  <p id="project-feedback" role="status"></p>
+ </div>
+</dialog>
+<dialog id="queue-dialog" class="batch-dialog">
+ <div class="pane-heading"><h2>任务队列</h2><button data-close aria-label="关闭">×</button></div>
+ <div class="pane-body"><button id="queue-resume">运行等待批次</button><div id="queue-list"></div></div>
+</dialog>
 <dialog id="ask"><div class="pane-heading"><h2 id="ask-title"></h2></div><div class="pane-body"><p id="ask-message"></p><div class="tools"><span class="spacer"></span><button data-close>取消</button><button class="primary" id="ask-ok">确定</button></div></div></dialog>
 <script>/*SCRIPTS*/</script></body></html>
