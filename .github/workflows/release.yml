@@ -7,7 +7,7 @@ on:
         description: Component (ProMS uses its dedicated portable build)
         required: true
         type: choice
-        options: [pass-studio, prosearch-pass, prm-pass, parquet-converter]
+        options: [pass-studio, prosearch-pass, prm-pass]
       version:
         description: Component version
         required: true
