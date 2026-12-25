@@ -1,9 +1,9 @@
-import os,sys,threading,time,json,traceback,uuid
+import os,sys,threading,time,json,traceback,uuid,zipfile
 from pathlib import Path
 from engine import HERE,ROOT,Batch,VERSION,DEFAULT_ENGINE,DEFAULT_FASTA,PRESETS,archive_runs,save,read
 import webview
 from webview.dom import DOMEventHandler
-from engine import prepare,dimensions,decode_log,batch_parameters,preset_parameters,search_options,export_results,digest
+from engine import prepare,dimensions,decode_log,batch_parameters,preset_parameters,search_options,export_results,digest,LibraryHistory
 from performance import PerformanceMonitor
 from recycle_bin import recycle
 HOME=ROOT/('test-config' if '--test-port' in sys.argv else 'config')
@@ -39,11 +39,19 @@ class Api:
         self._queue=read(self._queue_file) if self._queue_file.exists() else []
         self._enabled=False
         self._closing=False
+        studio_home=os.environ.get('PASS_STUDIO_HOME') if '--test-port' not in sys.argv else None
+        self._libraries=LibraryHistory(Path(studio_home)/'dia-nn-library-history' if studio_home else HOME/'library-history')
         for item in self._queue:
             if item['state']=='running':item['state']='interrupted'
     def templates(self):
         file=HOME/'project-templates.json'
         return read(file) if file.exists() else {}
+    def library_records(self,root=None):
+        if root:
+            location=Path(root)
+            if not location.is_absolute() or not location.is_dir():raise ValueError('请选择一个已存在的结果目录')
+            self._libraries.scan(location)
+        return self._libraries.entries()
     def save_template(self,name,payload):
         name=name.strip()
         if not name:raise ValueError('请输入方案名称')
@@ -179,12 +187,17 @@ class Api:
         samples=[]
         for item in items:
             root=Path(item)
-            candidates=sorted(root.iterdir()) if root.is_dir() and root.suffix.lower()!='.d' else [root]
+            scanning=root.is_dir() and root.suffix.lower()!='.d'
+            candidates=sorted(root.iterdir()) if scanning else [root]
             for file in candidates:
                 suffix=file.suffix.lower()
                 if file.is_file() and suffix=='.zip':
-                    members=archive_runs(file)
-                    if not members:raise ValueError('ZIP 中没有完整 Bruker .d：'+str(file))
+                    try:
+                        members=archive_runs(file)
+                        if not members and not scanning:raise ValueError('ZIP 中没有完整 Bruker .d：'+str(file))
+                    except (OSError,ValueError,zipfile.BadZipFile):
+                        if scanning:continue
+                        raise
                     samples.extend(str(file)+'::'+member for member in members)
                 elif (file.is_file() and suffix in ('.raw','.mzml','.dia')) or (file.is_dir() and suffix=='.d'):
                     samples.append(str(file))
@@ -236,7 +249,7 @@ class Api:
         stop_sampling=threading.Event()
         sampling=None
         try:
-            job=Batch(payload,item.get('resume'))
+            job=Batch(payload,item.get('resume'),self._libraries)
             with self._monitor_lock:self._peak={};self._sample=None
             with self._lock:
                 self._job=job

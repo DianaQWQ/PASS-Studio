@@ -192,19 +192,18 @@ async function checkEngine(){
  for(const id of ['sidebar-engine-dot','status-engine-dot'])$(id).className='status-dot '+(ok?'open':'failed')
 }
 function importer(){
- choices=[];$('candidates').replaceChildren();$('paths').hidden=true;$('paths').value='';$('toggle-all').hidden=true;
- label('pick-info','单独添加不同富集样品，或同时勾选几项来共用样品。');
+ choices=[];$('candidates').replaceChildren();$('paths').value='';$('toggle-all').hidden=true;
+ label('pick-info','浏览时选择 .d 目录本身，或选择存放样品文件和 ZIP 的文件夹。');
  $('targets').innerHTML=active().map(p=>'<label><input type="checkbox" value="'+p.id+'" checked>'+p.name+'</label>').join('');
  checkImport();$('importer').showModal()
 }
 $('add').onclick=importer;
-$('paste').onclick=()=>{$('paths').hidden=false;$('paths').focus()};
 $('toggle-all').onclick=()=>{const a=all('#candidates input');const v=a.some(e=>!e.checked);a.forEach(e=>e.checked=v);checkImport()};
-function addCandidates(items){
+function addCandidates(items,selectAll=false){
  for(const path of items){
   if(choices.includes(path))continue;
   const index=choices.push(path)-1,row=node('label');row.title=path;
-  row.innerHTML='<input type="checkbox" value="'+index+'" checked>'+escapeHtml(fileName(path))+' <span class="subtle">'+escapeHtml(path.includes('::')?fileName(path.split('::')[0]):'')+'</span>';
+  row.innerHTML='<input type="checkbox" value="'+index+'" '+(selectAll||items.length===1?'checked':'')+'>'+escapeHtml(fileName(path))+' <span class="subtle">'+escapeHtml(path.includes('::')?fileName(path.split('::')[0]):'')+'</span>';
   $('candidates').append(row)
  }
  $('toggle-all').hidden=!choices.length;label('pick-info',choices.length?'请核对勾选的样品及上方任务。':'未找到支持的样品。');
@@ -215,17 +214,31 @@ async function importDrop(paths){
  try{
   const items=await api.discover(paths);
   if(!$('importer').open){if($('project-dialog').open)$('project-dialog').close();importer()}
-  if($('importer').open)addCandidates(items)
- }catch(error){notice(error)}
+  if($('importer').open)addCandidates(items,paths.length===items.length)
+ }catch(error){if($('importer').open)label('pick-info',error.message);else notice(error)}
 }
-for(const b of all('[data-input]'))b.onclick=async()=>{
- const buttons=all('[data-input],#confirm-add');buttons.forEach(x=>x.disabled=true);label('pick-info','正在读取样品…');
+$('browse-samples').onclick=async()=>{
+ const buttons=[$('browse-samples'),$('confirm-add')];buttons.forEach(x=>x.disabled=true);label('pick-info','正在读取样品…');
  try{
-  addCandidates(await api.pick(b.dataset.input))
- }catch(e){label('pick-info',e.message)}finally{checkImport();buttons.forEach(x=>x.disabled=false)}
+  const selected=await api.pick('destination');
+  if(!selected.length){label('pick-info','请选择样品所在的文件夹。');return}
+  const candidates=await api.discover(selected);
+  if($('importer').open)addCandidates(candidates)
+ }catch(e){label('pick-info',e.message)}finally{buttons.forEach(x=>x.disabled=false);checkImport()}
 };
+function importPasted(text){
+ const paths=text.split(/\r?\n/).map(item=>item.trim().replace(/^"|"$/g,'')).filter(Boolean);
+ if(paths.length)importDrop(paths)
+}
+$('importer').addEventListener('paste',event=>{
+ const text=event.clipboardData?.getData('text/plain');
+ if(text){event.preventDefault();$('paths').value='';importPasted(text)}
+});
+$('paths').addEventListener('keydown',event=>{
+ if(event.key==='Enter'){event.preventDefault();event.stopPropagation();const text=$('paths').value;$('paths').value='';importPasted(text)}
+});
 $('confirm-add').onclick=()=>{
- const a=all('#targets input:checked').map(e=>e.value),paths=[...all('#candidates input:checked').map(e=>choices[e.value]),...pastedPaths()];
+ const a=all('#targets input:checked').map(e=>e.value),paths=all('#candidates input:checked').map(e=>choices[e.value]);
  if(!a.length||!paths.length)return label('pick-info','请至少选择一个任务和一个样品。');
  for(const p of active())if(a.includes(p.id))p.raw=[...new Set([...p.raw,...paths])];
  $('importer').close();sync()
@@ -342,6 +355,28 @@ async function drawQueue(data){
 }
 $('queue-open').onclick=async()=>{await drawQueue();$('queue-dialog').showModal()};
 $('queue-resume').onclick=async()=>drawQueue(await api.queue_action('resume'));
+async function drawLibraries(root){
+ const buttons=[$('scan-current-libraries'),$('scan-other-libraries')];
+ buttons.forEach(button=>button.disabled=true);
+ label('library-feedback',root?'正在扫描谱库…':'正在读取历史…');
+ try{
+  const records=await api.library_records(root||null);
+  const rows=records.map(record=>{
+   const row=node('tr');row.title=record.source;
+   for(const cell of [record.name,ps.find(p=>p.id===record.task)?.name||record.task,
+    new Date(record.created*1000).toLocaleString('zh-CN'),fmt(record.count),record.reason||'可自动匹配']){
+    row.append(node('td',cell))
+   }
+   return row
+  });
+  $('library-records').replaceChildren(...rows);
+  label('library-feedback',records.length?'共 '+records.length+' 条建库记录':'暂无记录。可扫描已有结果目录。')
+ }catch(error){label('library-feedback',error.message||String(error))}
+ finally{buttons.forEach(button=>button.disabled=false)}
+}
+$('nav-libraries').onclick=()=>{$('library-dialog').showModal();drawLibraries()};
+$('scan-current-libraries').onclick=()=>drawLibraries($('destination').value.trim());
+$('scan-other-libraries').onclick=async()=>{const roots=await api.pick('destination');if(roots.length)await drawLibraries(roots[0])};
 $('open-folder').onclick=()=>api.show(live.folder);
 $('cancel').onclick=$('status-stop-btn').onclick=async()=>{if(running&&await ask('停止当前任务','已写入的阶段结果和运行日志会保留。','停止任务'))await api.cancel()};
 function nameOf(s){return s.name||fileName(s.folder)}
@@ -472,7 +507,12 @@ function showDetails(s){
   const select=node('button',t.name+' · '+(statuses[t.stage]||t.stage));select.className='report-task-select';select.type='button';select.title='查看此分析的详细参数';select.setAttribute('aria-pressed','false');r.append(select,node('small',t.scoring+' · MBR '+(t.mbr?'开':'关')),node('span',t.detail||''));
   r.onclick=e=>{if(!e.target.closest('button:not(.report-task-select),details'))selectReportTask(s,id)};
   if(t.precursors)r.append(node('small','预测前体 '+fmt(t.precursors)));
-  if(t.libraryReused||t.quantReused)r.append(node('small',[t.libraryReused?'已复用预测谱库':'',t.quantReused?'已续用 '+t.quantReused+' 个样本':''].filter(Boolean).join(' · ')));
+  if(t.libraryReused||t.quantReused){
+   const reuse=node('small',[t.libraryReused?'已复用预测谱库':'',t.quantReused?'已续用 '+t.quantReused+' 个样本':''].filter(Boolean).join(' · '));
+   if(t.libraryOrigin)reuse.title=t.libraryOrigin;
+   r.append(reuse)
+  }
+  if(t.libraryIndexWarning)r.append(node('small','谱库未登记 · '+t.libraryIndexWarning));
   if(t.stageSeconds)r.append(node('small',Object.entries(t.stageSeconds).map(([stage,seconds])=>(statuses[stage]||stage)+' '+seconds+' 秒').join(' · ')));
   if(t.sampleQC?.final?.length){
    const qc=node('details');qc.append(node('summary','逐针质控'));
@@ -608,7 +648,7 @@ function bind(){
  for(const k of ['fasta','threads','jobs'])$(k).oninput=updateFields;
  q('[data-page=search]').onclick=$('brand-home').onclick=()=>navigate('search');$('nav-reports').onclick=()=>navigate('results');
  q('[data-page=settings]').onclick=()=>openSettings('engine');
- for(const [tab,ids] of Object.entries({engine:['sidebar-settings-icon','engine-status','sidebar-engine-btn','nav-params'],appearance:['nav-appearance','status-theme-btn'],resources:['status-resources-btn','summary-open-resources']}))for(const id of ids)$(id).onclick=()=>openSettings(tab);
+ for(const [tab,ids] of Object.entries({engine:['sidebar-settings-icon','engine-status','sidebar-engine-btn'],appearance:['nav-appearance','status-theme-btn'],resources:['status-resources-btn','summary-open-resources']}))for(const id of ids)$(id).onclick=()=>openSettings(tab);
  all('[data-settings-tab]').forEach(b=>b.onclick=()=>selectSettingsTab(b.dataset.settingsTab));
  $('settings-back').onclick=$('settings-done').onclick=closeSettings;
  window.addEventListener('keydown',e=>{

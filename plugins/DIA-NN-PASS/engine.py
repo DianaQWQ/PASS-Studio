@@ -8,7 +8,7 @@ from functools import lru_cache
 HERE=Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE/'runtime'))
 ROOT=HERE
-VERSION='0.4.13'
+VERSION='0.4.16'
 PRESETS={p['id']:p for p in json.loads((HERE/'profiles.json').read_text('utf-8-sig'))}
 DEFAULT_ENGINE=Path(os.environ.get('DIA_NN_EXE') or ROOT/'engine'/'2.7.0'/'diann.exe')
 DEFAULT_FASTA=ROOT/'databases'/'human-reviewed.fasta'
@@ -273,9 +273,120 @@ def inspect_report(folder,n,ptm,percent=1):
     if ptm and not site_rows:warnings.append('未生成有效位点报告')
     return dict(rows=pf.metadata.num_rows,runs=sorted(runs),fdr=percent,passed=passed,target=target if pat else None,site_rows=site_rows,p90=p90 if ptm else None,p99=p99 if ptm else None,warnings=warnings)
 
+def library_fingerprint(command,engine_hash,recorded_fasta=None):
+    args=command[1:]
+    args=list(args)
+    fasta_count=0
+    for i,flag in enumerate(args[:-1]):
+        if flag=='--fasta':
+            fasta_count+=1
+            if recorded_fasta is not None and fasta_count!=1:
+                raise ValueError('旧批次缺少污染物库校验记录')
+            args[i+1]=recorded_fasta if recorded_fasta is not None else digest(Path(args[i+1]))
+        if flag in ('--out','--out-lib','--temp','--threads'):args[i+1]=''
+    if not fasta_count or not engine_hash:raise ValueError('缺少引擎或 FASTA 校验记录')
+    return [engine_hash,*args]
+
+
+class LibraryHistory:
+    def __init__(self,home):
+        self.home=Path(home)
+        self.lock=threading.RLock()
+
+    def _record(self,folder,task):
+        identifier=hashlib.sha256(os.path.normcase(str(folder.resolve())).encode()+b'\0'+task.encode()).hexdigest()
+        return self.home/'records'/(identifier+'.json')
+
+    def entries(self):
+        with self.lock:
+            records=[]
+            for file in (self.home/'records').glob('*.json'):
+                try:records.append(read(file))
+                except (OSError,ValueError):continue
+            return sorted(records,key=lambda r:r['created'],reverse=True)
+
+    def _blob(self,sha):
+        if not re.fullmatch(r'[a-f0-9]{64}',sha):raise ValueError('谱库校验值无效')
+        return self.home/'spectral-libraries'/(sha+'.speclib')
+
+    def register(self,folder,task,name,source,checkpoint,reason=''):
+        record=self._record(folder,task)
+        with self.lock:
+            if record.exists():return
+            item=dict(name=name,task=task,source=str(source),folder=str(folder),
+                      created=source.stat().st_mtime,count=checkpoint['count'],reason=reason)
+            if not reason:
+                expected=checkpoint['sha256']
+                target=self._blob(expected)
+                target.parent.mkdir(parents=True,exist_ok=True)
+                if not target.is_file() or digest(target)!=expected:
+                    tmp=target.with_suffix('.'+uuid.uuid4().hex+'.tmp')
+                    try:
+                        shutil.copyfile(source,tmp)
+                        if digest(tmp)!=expected:raise ValueError('谱库 SHA-256 与建库记录不一致')
+                        tmp.replace(target)
+                    finally:tmp.unlink(missing_ok=True)
+                item.update(key=checkpoint['key'],sha256=expected)
+            record.parent.mkdir(parents=True,exist_ok=True)
+            save(record,item)
+
+    def scan(self,root):
+        root=Path(root)
+        if not root.is_dir():return 0
+        batches=[root] if (root/'status.json').is_file() else root.iterdir()
+        added=0
+        for folder in batches:
+            status=folder/'status.json'
+            if not status.is_file():continue
+            try:state=read(status)
+            except (OSError,ValueError):continue
+            for key in state.get('tasks',{}).keys() & PRESETS.keys():
+                prediction=folder/key/'prediction'
+                lib=prediction/'library.predicted.speclib'
+                marker=prediction/'checkpoint.json'
+                if state['tasks'][key].get('libraryReused') or self._record(folder,key).exists() or not lib.is_file():continue
+                try:
+                    reason=''
+                    if marker.is_file():
+                        info=read(marker)
+                    else:
+                        log=decode_log((prediction/'engine.log').read_bytes())
+                        match=re.search(r'([\d,]+) precursors generated',log)
+                        if not match or not re.search(r'(?m)^Finished\s*$',log):continue
+                        count=int(match[1].replace(',',''))
+                        info=dict(count=count,sha256=digest(lib))
+                        try:
+                            versions=read(folder/'versions.json')
+                            argv=read(prediction/'command.json')
+                            if not re.fullmatch(r'[a-f0-9]{64}',versions['fastaSHA256']):raise ValueError()
+                            info['key']=library_fingerprint(argv,versions['engineSHA256'],versions['fastaSHA256'])
+                        except (OSError,ValueError,KeyError) as error:
+                            reason=str(error) if isinstance(error,ValueError) and str(error) else '旧批次缺少可核验的建库记录'
+                    if info['count']>0 and lib.stat().st_size>=64:
+                        self.register(folder,key,state.get('name') or folder.name,lib,info,reason)
+                        added+=1
+                except (OSError,ValueError,KeyError,TypeError):
+                    continue
+        return added
+
+    def match(self,task,fingerprint,target):
+        for item in self.entries():
+            if item['task']!=task or item.get('key')!=fingerprint:continue
+            try:
+                source=self._blob(item['sha256'])
+                target.parent.mkdir(parents=True,exist_ok=True)
+                shutil.copyfile(source,target)
+                if digest(target)==item['sha256']:return item
+            except (OSError,ValueError,KeyError):
+                pass
+            target.unlink(missing_ok=True)
+        return None
+
+
 class Batch:
-    def __init__(self,config,resume=None):
+    def __init__(self,config,resume=None,library_history=None):
         self.cfg=prepare(config)
+        self.libraries=library_history or LibraryHistory(ROOT/'config'/'library-history')
         self.resume=Path(resume) if resume else None
         self.stop=threading.Event();self.lock=threading.RLock()
         self.io_lock=threading.Lock();self.cache={}
@@ -284,17 +395,6 @@ class Batch:
         self.folder.mkdir(parents=True,exist_ok=False)
         self.state=dict(name=self.cfg['name'],folder=str(self.folder),status='running',tasks={t['id']:dict(name=t['name'],stage='queued',scoring=t['scoring'],mbr=t['mbr']) for t in self.cfg['tasks']})
         save(self.folder/'config.json',self.cfg);self.set()
-    def published_library(self,key,fingerprint):
-        roots=sorted(self.folder.parent.glob('*/'+key+'/prediction/checkpoint.json'),reverse=True)
-        for marker in roots[:100]:
-            try:
-                saved=read(marker)
-                lib=marker.parent/'library.predicted.speclib'
-                if saved['key']==fingerprint and digest(lib)==saved['sha256']:
-                    return lib,saved['count']
-            except (OSError,ValueError,KeyError):
-                continue
-        return None
     def save_quant_checkpoint(self,folder,signature,copied):
         log=folder/'engine.log'
         if not log.is_file():return
@@ -445,16 +545,10 @@ class Batch:
                 staging=tempfile.TemporaryDirectory(dir=cache,prefix='raw-')
                 raw=self.compatible_raw(raw,d,key,Path(staging.name))
             pred,search,lib=commands(self.cfg,t,raw,d)
-            library_args=pred[:]
-            for i,flag in enumerate(pred[:-1]):
-                if flag=='--fasta':library_args[i+1]=digest(Path(pred[i+1]))
-                if flag in ('--out','--out-lib','--temp','--threads'):library_args[i+1]=''
-            fingerprint=[self.engine_hash,*library_args[1:]]
-            cached=self.published_library(key,fingerprint)
+            fingerprint=library_fingerprint(pred,self.engine_hash)
+            cached=self.libraries.match(key,fingerprint,lib)
             if cached:
-                previous,count=cached
-                lib.parent.mkdir(parents=True,exist_ok=True)
-                shutil.copyfile(previous,lib)
+                count=cached['count']
             else:
                 text=self.execute(key,pred,'prediction',d/'prediction')
                 n=re.search(r'([\d,]+) precursors generated',text)
@@ -463,8 +557,13 @@ class Batch:
             with lib.open('rb') as f:
                 if len(f.read(64))!=64:raise RuntimeError('预测库无法读取')
             library_hash=digest(lib)
-            save(lib.parent/'checkpoint.json',dict(key=fingerprint,count=count,sha256=library_hash))
-            self.set(key,precursors=count,library=str(lib),libraryReused=bool(cached))
+            checkpoint=dict(key=fingerprint,count=count,sha256=library_hash)
+            save(lib.parent/'checkpoint.json',checkpoint)
+            if not cached:
+                try:self.libraries.register(self.folder,key,self.cfg['name'],lib,checkpoint)
+                except (OSError,ValueError) as error:self.set(key,libraryIndexWarning=str(error))
+            self.set(key,precursors=count,library=str(lib),libraryReused=bool(cached),
+                     libraryOrigin=cached['source'] if cached else str(lib))
             opts=t['options']
             quant_safe=all(opts[k] for k in ('ms1','ms2','window')) and list(map(str,raw))==t['raw']
             signature=None;copies={}
@@ -504,6 +603,7 @@ class Batch:
             if staging and Path(staging.name).resolve().parent==(ROOT/'cache').resolve():staging.cleanup()
     def run(self):
         try:
+            self.libraries.scan(self.folder.parent)
             self.engine_hash=digest(path(self.cfg['engine']))
             save(self.folder/'versions.json',{'program':VERSION,'engineSHA256':self.engine_hash,'fastaSHA256':digest(path(self.cfg['fasta'])),'attribution':'Processed using DIA-NN'})
             if not self.cfg['fasta'].isascii():

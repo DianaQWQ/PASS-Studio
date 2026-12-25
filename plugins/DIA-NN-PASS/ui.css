@@ -115,7 +115,8 @@ dialog .pane-heading{position:sticky;top:0;z-index:3}dialog .pane-body{gap:16px}
 #profile-error{color:var(--danger);font-size:.86rem}
 #targets input,#candidates input{vertical-align:middle;margin-right:6px}
 #ask{width:min(448px,90vw)}#ask-message{line-height:1.7;white-space:pre-wrap;overflow-wrap:anywhere}
-#paths{width:100%;min-height:140px;background:var(--input);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:10px;font:var(--code-font-size) var(--code-font-family);resize:vertical}
+.sample-import-source button{flex:none}
+.sample-import-source input{flex:1;min-width:0}
 #candidates{max-height:33vh;overflow:auto}#candidates:empty{display:none}#candidates label{display:block;padding:8px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
 #numbers,#flags,#resource-edit{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:15px}
 #numbers label,#resource-edit label{font-size:.9rem;display:grid;gap:6px}#flags{margin-top:22px}

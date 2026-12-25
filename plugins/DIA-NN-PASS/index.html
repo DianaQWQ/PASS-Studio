@@ -30,7 +30,6 @@
             <span class="sidebar-badge" id="nav-sample-badge">0</span>
           </button>
           <button class="sidebar-link" id="nav-presets"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5v14M9 5v14M14 5v14m3-14 4 14"/></svg><span>预设库</span></button>
-          <button class="sidebar-link" id="nav-params"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h5m4 0h9M3 18h9m4 0h5M8 3v6m8 6v6M3 12h11m4 0h3m-7-3v6"/></svg><span>搜库参数</span></button>
           <button type="button" class="sidebar-link" id="nav-reports">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 13h4"/><path d="M10 17h4"/></svg>
             <span>结果报告</span>
@@ -43,6 +42,9 @@
           </button>
           <button type="button" class="sidebar-link" id="nav-performance" aria-controls="performance-panel" aria-expanded="false">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg><span>性能监控</span>
+          </button>
+          <button type="button" class="sidebar-link" id="nav-libraries">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 4h6v16H4zM14 4h6v16h-6zM6 8h2m8 0h2"/></svg><span>历史谱库</span>
           </button>
 
           <div class="sidebar-nav-divider" aria-hidden="true"></div>
@@ -335,7 +337,7 @@
       <div class="settings-section" data-settings-panel="engine">
           <div class="section-title"><h3>本机 DIA-NN</h3><p>请选择命令行程序 diann.exe。图形界面 DIA-NN.exe 不支持批量调用。</p></div>
           <div class="settings-card"><div class="settings-card-body"><div class="path-field"><label><span>DIA-NN 引擎</span><input id="engine" placeholder="请选择 diann.exe" autocomplete="off"></label><button data-pick="engine">浏览…</button></div><p id="engine-check"></p><div class="path-warnings" id="engine-warning" role="status" aria-live="polite" hidden></div></div></div>
-          <div class="section-title"><h3>搜库参数</h3><p>以下值用于尚未单独设置的任务。点击预设库可为各任务设置独立参数。精度和扫描窗填 0 由引擎确定。</p></div>
+          <div class="section-title"><h3>默认搜库参数</h3><p>任务单独设置的参数优先。要设置单项任务，请打开预设库。精度和扫描窗填 0 由引擎确定。</p></div>
           <div class="settings-card"><div class="settings-card-body"><div id="numbers"></div><div id="flags"></div></div></div></div>
           <div class="settings-section" data-settings-panel="resources" hidden><div class="section-title"><h3>运行资源</h3><p>每项线程数乘并行数不能超过本机逻辑处理器数。全人类库 PTM 建议先单任务运行。</p></div>
           <div class="settings-card"><div class="settings-card-body" id="resource-edit"></div></div></div>
@@ -492,7 +494,7 @@
           <div class="settings-row">
             <div class="settings-row-copy">
               <strong>当前版本</strong>
-              <small id="about-version">DIA-NN PASS v0.4.13</small>
+              <small id="about-version">DIA-NN PASS v0.4.16</small>
             </div>
             <span class="pane-pill">WebView2</span>
           </div>
@@ -524,9 +526,9 @@
 </div>
 <div class="preset-footer"><p id="profile-error" role="alert" hidden></p><div class="tools"><button id="default-profiles">恢复任务默认值</button><span class="spacer"></span><button data-close>取消</button><button class="primary" id="apply-profiles">应用预设</button></div></div></dialog>
 <dialog id="importer"><div class="pane-heading"><h2>添加样品</h2><button class="icon-button" data-close>×</button></div>
-<div class="pane-body"><div class="tools wrap" id="targets"></div><div class="tools wrap"><button data-input="run">添加 Bruker .d</button><button data-input="folder">扫描文件夹</button><button data-input="files">添加文件 / ZIP</button><button id="paste">粘贴路径</button></div>
-<textarea id="paths" hidden placeholder="每行一个绝对路径，多样本 ZIP 请通过添加文件选择。"></textarea>
-<div id="candidates"></div><div class="path-warnings" id="import-warning" role="status" aria-live="polite" hidden></div><p id="pick-info" class="subtle"></p><div class="tools"><button id="toggle-all">全选 / 清空</button><span class="spacer"></span><button data-close>取消</button><button class="primary" id="confirm-add">添加样品</button></div></div></dialog>
+<div class="pane-body"><div class="tools wrap" id="targets"></div>
+<div class="tools sample-import-source"><button type="button" id="browse-samples">浏览样品</button><input type="text" id="paths" aria-label="样品路径" placeholder="也可拖入样品，或粘贴路径" autocomplete="off"></div>
+<div id="candidates"></div><div class="path-warnings" id="import-warning" role="status" aria-live="polite" hidden></div><p id="pick-info" class="subtle" role="status"></p><div class="tools"><button id="toggle-all">全选 / 清空</button><span class="spacer"></span><button data-close>取消</button><button class="primary" id="confirm-add">添加选中样品</button></div></div></dialog>
 <dialog id="project-dialog" class="batch-dialog">
  <div class="pane-heading"><h2>样本与方案</h2><button data-close aria-label="关闭">×</button></div>
  <div class="pane-body">
@@ -542,6 +544,14 @@
 <dialog id="queue-dialog" class="batch-dialog">
  <div class="pane-heading"><h2>任务队列</h2><button data-close aria-label="关闭">×</button></div>
  <div class="pane-body"><button id="queue-resume">运行等待批次</button><div id="queue-list"></div></div>
+</dialog>
+<dialog id="library-dialog" class="batch-dialog">
+ <div class="pane-heading"><h2>历史谱库</h2><button data-close aria-label="关闭">×</button></div>
+ <div class="pane-body">
+  <div class="tools wrap"><button id="scan-current-libraries">扫描当前结果目录</button><button id="scan-other-libraries">选择结果目录并扫描</button></div>
+  <p id="library-feedback" role="status"></p>
+  <div class="table-scroll batch-table"><table><thead><tr><th>批次</th><th>分析类型</th><th>建库时间</th><th>前体</th><th>状态</th></tr></thead><tbody id="library-records"></tbody></table></div>
+ </div>
 </dialog>
 <dialog id="ask"><div class="pane-heading"><h2 id="ask-title"></h2></div><div class="pane-body"><p id="ask-message"></p><div class="tools"><span class="spacer"></span><button data-close>取消</button><button class="primary" id="ask-ok">确定</button></div></div></dialog>
 <script>/*SCRIPTS*/</script></body></html>
