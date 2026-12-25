@@ -11,7 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from core.catalog import BUILTIN_TOOLS, extract_version_label, find_entry_in_dir
-from core.github_updater import _safe_extract_zip
+from core.github_updater import _filesystem_path, _safe_extract_zip
 from release_tool import sha256_file, write_sha256_sidecar
 
 
@@ -61,7 +61,7 @@ def main() -> None:
     if output.suffix.lower() != '.zip' or output.exists():
         parser.error('--output must be a new .zip path')
     output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='pass-suite-', dir=output.parent) as temp:
+    with tempfile.TemporaryDirectory(prefix='pass-suite-', dir=_filesystem_path(output.parent)) as temp:
         bundle = Path(temp) / 'PASS Studio'
         bundle.mkdir()
         shutil.copy2(args.studio, bundle / args.studio.name)

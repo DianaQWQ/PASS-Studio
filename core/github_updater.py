@@ -241,6 +241,19 @@ def _parse_expected_sha256(text: str, filename: str) -> str:
     return fallback
 
 
+def _filesystem_path(path: Path) -> Path:
+    """Use Win32 extended paths for archive trees with deep vendor directories."""
+    resolved = path.resolve()
+    if sys.platform != 'win32':
+        return resolved
+    value = str(resolved)
+    if value.startswith('\\\\?\\'):
+        return resolved
+    if value.startswith('\\\\'):
+        return Path('\\\\?\\UNC\\' + value[2:])
+    return Path('\\\\?\\' + value)
+
+
 def _safe_extract_zip(zip_path: Path, dest_dir: Path) -> None:
     dest_resolved = dest_dir.resolve()
     with zipfile.ZipFile(zip_path, 'r') as zf:
@@ -248,7 +261,7 @@ def _safe_extract_zip(zip_path: Path, dest_dir: Path) -> None:
             target = (dest_resolved / member.filename).resolve()
             if dest_resolved != target and dest_resolved not in target.parents:
                 raise ValueError(f'压缩包包含不安全路径：{member.filename}')
-        zf.extractall(dest_resolved)
+        zf.extractall(_filesystem_path(dest_resolved))
 
 
 def install_module_release(
@@ -271,7 +284,7 @@ def install_module_release(
     releases_dir.mkdir(parents=True, exist_ok=True)
     target_dir = releases_dir / tag
 
-    with tempfile.TemporaryDirectory(prefix='pass-dl-', dir=mod_dir) as tmp:
+    with tempfile.TemporaryDirectory(prefix='pass-dl-', dir=_filesystem_path(mod_dir)) as tmp:
         tmp_path = Path(tmp)
         dl_file = tmp_path / asset['name']
 
@@ -343,8 +356,8 @@ def install_module_release(
         (stage_dir / 'pass-plugin.json').write_text(json.dumps(plugin_manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
 
         if target_dir.exists():
-            shutil.rmtree(target_dir)
-        shutil.move(str(stage_dir), str(target_dir))
+            shutil.rmtree(_filesystem_path(target_dir))
+        stage_dir.replace(_filesystem_path(target_dir))
 
     # 4. Atomic current.txt switch
     tmp_cur = mod_dir / 'current.txt.tmp'
@@ -442,8 +455,8 @@ def download_self_update(home: Path, release: dict, on_progress=None) -> dict:
             staged_name = dl_file.name
 
         if target_dir.exists():
-            shutil.rmtree(target_dir)
-        shutil.move(str(stage_dir), str(target_dir))
+            shutil.rmtree(_filesystem_path(target_dir))
+        stage_dir.replace(_filesystem_path(target_dir))
 
     final_exe = (target_dir / staged_name).resolve()
     return {

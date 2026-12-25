@@ -1,9 +1,11 @@
+import tempfile
 import unittest
+from zipfile import ZipFile
 from pathlib import Path
 from unittest.mock import patch
 
 from core.catalog import SPEC_BY_ID, detect_dev_installation, match_release_asset
-from core.github_updater import SELF_SPEC, fetch_module_releases
+from core.github_updater import SELF_SPEC, _filesystem_path, _safe_extract_zip, fetch_module_releases
 
 
 def release(tag, asset_name):
@@ -17,6 +19,17 @@ class MonorepoTests(unittest.TestCase):
             with self.subTest(tool=tool_id):
                 spec = SPEC_BY_ID[tool_id]
                 self.assertTrue(detect_dev_installation(spec, spec['defaultDevDir'])['found'])
+
+    def test_extract_portable_archive_with_deep_dependencies(self):
+        dependency = Path(*(["dependencies-resource-directory"] * 9), "example.jar")
+        with tempfile.TemporaryDirectory(dir=_filesystem_path(Path(tempfile.gettempdir()))) as scratch:
+            root = _filesystem_path(Path(scratch))
+            archive = root / "test.zip"
+            with ZipFile(archive, "w") as zipped:
+                zipped.writestr(dependency.as_posix(), b"package data")
+            output = root / "extracted"
+            _safe_extract_zip(archive, output)
+            self.assertEqual((output / dependency).read_bytes(), b"package data")
 
     def test_releases_are_isolated_by_tool(self):
         releases = [release('v0.5.0', 'PASS.Studio.v0.5.0.exe'),
