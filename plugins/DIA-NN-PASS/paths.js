@@ -48,16 +48,14 @@ function checkPaths(){
  drawPathWarnings($('path-warnings'),items);
  return items
 }
-function pastedPaths(){return $('paths').value.split(/\r?\n/).map(s=>s.trim().replace(/^"|"$/g,'')).filter(Boolean)}
 function checkImport(){
  const inputs=all('#candidates input');
  const selected=inputs.filter(t=>t.checked);
  const candidates=selected.length?selected:inputs;
- const issue=pathIssues([...candidates.map(t=>choices[t.value]),...pastedPaths()]);
+ const issue=pathIssues(candidates.map(t=>choices[t.value]));
  drawPathWarnings($('import-warning'),issue?[['raw',issue]]:[]);
 }
 function bindPathWarnings(){
  for(const k of ['destination','engine','fasta'])$(k).addEventListener('input',checkPaths);
  $('candidates').addEventListener('change',checkImport);
- $('paths').addEventListener('input',checkImport);
 }

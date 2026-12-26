@@ -10,7 +10,7 @@ import zipfile
 
 from engine import HERE, VERSION
 
-FILES = ('desktop.py','engine.py','index.html','paths.js','profiles.json','theme.js',
+FILES = ('desktop.py','engine.py','performance.py','recycle_bin.py','index.html','paths.js','profiles.json','theme.js',
          'ui.css','ui.js','workbench.css','README.md','LICENSE-proxy_tools.txt')
 DEPS = {'webview','pyarrow','pyarrow.libs','bottle.py','clr.py','typing_extensions.py',
         'cffi','pycparser','clr_loader','pythonnet','proxy_tools','_cffi_backend.cp312-win_amd64.pyd'}

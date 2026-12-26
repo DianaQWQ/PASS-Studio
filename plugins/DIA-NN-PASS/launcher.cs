@@ -4,7 +4,7 @@ using System.Diagnostics;
 using System.Windows.Forms;
 using System.Reflection;
 [assembly: AssemblyTitle("DIA-NN PASS")]
-[assembly: AssemblyVersion("0.4.11.0")]
+[assembly: AssemblyVersion("0.4.16.0")]
 class Launch {
  [STAThread] static int Main(string[] args){
     try{

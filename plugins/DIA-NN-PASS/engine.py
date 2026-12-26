@@ -1,5 +1,6 @@
 """Local DIA-NN PASS. Each run is immutable except for its own progress and output."""
 import concurrent.futures as cf
+import csv
 import ctypes, hashlib, json, math, os, re, shutil, sqlite3, subprocess, sys, threading, time, uuid, zipfile, tempfile
 from pathlib import Path, PurePosixPath
 from collections import Counter
@@ -7,7 +8,7 @@ from functools import lru_cache
 HERE=Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE/'runtime'))
 ROOT=HERE
-VERSION='0.4.11'
+VERSION='0.4.16'
 PRESETS={p['id']:p for p in json.loads((HERE/'profiles.json').read_text('utf-8-sig'))}
 DEFAULT_ENGINE=Path(os.environ.get('DIA_NN_EXE') or ROOT/'engine'/'2.7.0'/'diann.exe')
 DEFAULT_FASTA=ROOT/'databases'/'human-reviewed.fasta'
@@ -194,7 +195,8 @@ def prepare(data):
             contaminants=str(contaminant_file) if options['contaminants'] else '',
             scoring='Proteoforms' if is_ptm else 'Generic',mbr=options['mbr'] and len(files)>1))
     if not tasks:raise ValueError('请至少启用一个任务')
-    return dict(version=VERSION,name=name,engine=str(engine),fasta=str(fa),destination=str(dest),threads=threads,jobs=jobs,tasks=tasks)
+    groups={str(k):str(v).strip() for k,v in data.get('groups',{}).items() if str(v).strip()}
+    return dict(version=VERSION,name=name,engine=str(engine),fasta=str(fa),destination=str(dest),threads=threads,jobs=jobs,tasks=tasks,groups=groups,template=data.get('template'))
 def dimensions(raw,opts):
     if opts['low']:return [opts['low'],opts['high']]
     limits=[]
@@ -271,9 +273,121 @@ def inspect_report(folder,n,ptm,percent=1):
     if ptm and not site_rows:warnings.append('未生成有效位点报告')
     return dict(rows=pf.metadata.num_rows,runs=sorted(runs),fdr=percent,passed=passed,target=target if pat else None,site_rows=site_rows,p90=p90 if ptm else None,p99=p99 if ptm else None,warnings=warnings)
 
+def library_fingerprint(command,engine_hash,recorded_fasta=None):
+    args=command[1:]
+    args=list(args)
+    fasta_count=0
+    for i,flag in enumerate(args[:-1]):
+        if flag=='--fasta':
+            fasta_count+=1
+            if recorded_fasta is not None and fasta_count!=1:
+                raise ValueError('旧批次缺少污染物库校验记录')
+            args[i+1]=recorded_fasta if recorded_fasta is not None else digest(Path(args[i+1]))
+        if flag in ('--out','--out-lib','--temp','--threads'):args[i+1]=''
+    if not fasta_count or not engine_hash:raise ValueError('缺少引擎或 FASTA 校验记录')
+    return [engine_hash,*args]
+
+
+class LibraryHistory:
+    def __init__(self,home):
+        self.home=Path(home)
+        self.lock=threading.RLock()
+
+    def _record(self,folder,task):
+        identifier=hashlib.sha256(os.path.normcase(str(folder.resolve())).encode()+b'\0'+task.encode()).hexdigest()
+        return self.home/'records'/(identifier+'.json')
+
+    def entries(self):
+        with self.lock:
+            records=[]
+            for file in (self.home/'records').glob('*.json'):
+                try:records.append(read(file))
+                except (OSError,ValueError):continue
+            return sorted(records,key=lambda r:r['created'],reverse=True)
+
+    def _blob(self,sha):
+        if not re.fullmatch(r'[a-f0-9]{64}',sha):raise ValueError('谱库校验值无效')
+        return self.home/'spectral-libraries'/(sha+'.speclib')
+
+    def register(self,folder,task,name,source,checkpoint,reason=''):
+        record=self._record(folder,task)
+        with self.lock:
+            if record.exists():return
+            item=dict(name=name,task=task,source=str(source),folder=str(folder),
+                      created=source.stat().st_mtime,count=checkpoint['count'],reason=reason)
+            if not reason:
+                expected=checkpoint['sha256']
+                target=self._blob(expected)
+                target.parent.mkdir(parents=True,exist_ok=True)
+                if not target.is_file() or digest(target)!=expected:
+                    tmp=target.with_suffix('.'+uuid.uuid4().hex+'.tmp')
+                    try:
+                        shutil.copyfile(source,tmp)
+                        if digest(tmp)!=expected:raise ValueError('谱库 SHA-256 与建库记录不一致')
+                        tmp.replace(target)
+                    finally:tmp.unlink(missing_ok=True)
+                item.update(key=checkpoint['key'],sha256=expected)
+            record.parent.mkdir(parents=True,exist_ok=True)
+            save(record,item)
+
+    def scan(self,root):
+        root=Path(root)
+        if not root.is_dir():return 0
+        batches=[root] if (root/'status.json').is_file() else root.iterdir()
+        added=0
+        for folder in batches:
+            status=folder/'status.json'
+            if not status.is_file():continue
+            try:state=read(status)
+            except (OSError,ValueError):continue
+            for key in state.get('tasks',{}).keys() & PRESETS.keys():
+                prediction=folder/key/'prediction'
+                lib=prediction/'library.predicted.speclib'
+                marker=prediction/'checkpoint.json'
+                if state['tasks'][key].get('libraryReused') or self._record(folder,key).exists() or not lib.is_file():continue
+                try:
+                    reason=''
+                    if marker.is_file():
+                        info=read(marker)
+                    else:
+                        log=decode_log((prediction/'engine.log').read_bytes())
+                        match=re.search(r'([\d,]+) precursors generated',log)
+                        if not match or not re.search(r'(?m)^Finished\s*$',log):continue
+                        count=int(match[1].replace(',',''))
+                        info=dict(count=count,sha256=digest(lib))
+                        try:
+                            versions=read(folder/'versions.json')
+                            argv=read(prediction/'command.json')
+                            if not re.fullmatch(r'[a-f0-9]{64}',versions['fastaSHA256']):raise ValueError()
+                            info['key']=library_fingerprint(argv,versions['engineSHA256'],versions['fastaSHA256'])
+                        except (OSError,ValueError,KeyError) as error:
+                            reason=str(error) if isinstance(error,ValueError) and str(error) else '旧批次缺少可核验的建库记录'
+                    if info['count']>0 and lib.stat().st_size>=64:
+                        self.register(folder,key,state.get('name') or folder.name,lib,info,reason)
+                        added+=1
+                except (OSError,ValueError,KeyError,TypeError):
+                    continue
+        return added
+
+    def match(self,task,fingerprint,target):
+        for item in self.entries():
+            if item['task']!=task or item.get('key')!=fingerprint:continue
+            try:
+                source=self._blob(item['sha256'])
+                target.parent.mkdir(parents=True,exist_ok=True)
+                shutil.copyfile(source,target)
+                if digest(target)==item['sha256']:return item
+            except (OSError,ValueError,KeyError):
+                pass
+            target.unlink(missing_ok=True)
+        return None
+
+
 class Batch:
-    def __init__(self,config):
+    def __init__(self,config,resume=None,library_history=None):
         self.cfg=prepare(config)
+        self.libraries=library_history or LibraryHistory(ROOT/'config'/'library-history')
+        self.resume=Path(resume) if resume else None
         self.stop=threading.Event();self.lock=threading.RLock()
         self.io_lock=threading.Lock();self.cache={}
         slug=re.sub(r'[^A-Za-z0-9_-]+','_',self.cfg['name']).strip('_') or 'DIA'
@@ -281,11 +395,48 @@ class Batch:
         self.folder.mkdir(parents=True,exist_ok=False)
         self.state=dict(name=self.cfg['name'],folder=str(self.folder),status='running',tasks={t['id']:dict(name=t['name'],stage='queued',scoring=t['scoring'],mbr=t['mbr']) for t in self.cfg['tasks']})
         save(self.folder/'config.json',self.cfg);self.set()
+    def save_quant_checkpoint(self,folder,signature,copied):
+        log=folder/'engine.log'
+        if not log.is_file():return
+        temp=folder/'temp'
+        quant={name:hash_value for name,hash_value in copied.items()
+               if (temp/name).is_file() and digest(temp/name)==hash_value}
+        for line in decode_log(log.read_bytes()).splitlines():
+            if 'Second pass:' in line:break
+            prefix='Quantification information saved to '
+            if prefix not in line:continue
+            source=Path(line.split(prefix,1)[1].strip()).resolve()
+            if source.parent==temp.resolve() and source.suffix=='.quant' and source.is_file() and source.stat().st_size:
+                quant[source.name]=digest(source)
+        save(folder/'quant-checkpoint.json',dict(signature=signature,files=quant))
+    def copy_quant(self,key,folder,signature):
+        if not self.resume:return {}
+        source=self.resume/key/'search'
+        try:
+            saved=read(source/'quant-checkpoint.json')
+            if saved['signature']!=signature:return {}
+        except (OSError,ValueError,KeyError):return {}
+        copied={}
+        for name,hash_value in saved['files'].items():
+            if Path(name).name!=name or not name.endswith('.quant'):continue
+            existing=source/'temp'/name
+            try:
+                if digest(existing)!=hash_value:continue
+                temp=folder/'temp';temp.mkdir(parents=True,exist_ok=True)
+                shutil.copyfile(existing,temp/name);copied[name]=hash_value
+            except FileNotFoundError:continue
+        return copied
     def snapshot(self):
         with self.lock:return json.loads(json.dumps(self.state))
     def set(self,key='',**patch):
         with self.lock:
             item=self.state['tasks'][key] if key else self.state
+            if key and 'stage' in patch and patch['stage']!=item['stage']:
+                now=time.time()
+                if 'stageStarted' in item:
+                    timings=item.setdefault('stageSeconds',{})
+                    timings[item['stage']]=round(now-item['stageStarted'],1)
+                patch['stageStarted']=now
             item.update(patch)
             save(self.folder/'status.json',self.state)
     def check(self):
@@ -328,6 +479,7 @@ class Batch:
             try:
                 self.set(key,pid=proc.pid)
                 last=''
+                second_pass=False
                 while proc.poll() is None:
                     if self.stop.wait(.6):raise InterruptedError('用户已取消')
                     with logfile.open('rb') as r:
@@ -335,7 +487,14 @@ class Batch:
                         lines=decode_log(r.read()).splitlines()
                     line=next((s.strip() for s in reversed(lines) if s.strip()),'')
                     if line and line!=last:
-                        last=line;self.set(key,detail=line[:320])
+                        last=line
+                        progress={}
+                        if stage=='search':
+                            second_pass=second_pass or any('Second pass:' in entry for entry in lines)
+                            match=next((m for entry in reversed(lines) if (m:=re.search(r'File #(\d+)/(\d+)',entry))),None)
+                            if match:progress=dict(currentSample=int(match[1]),sampleCount=int(match[2]))
+                            progress['searchPass']=2 if second_pass else 1
+                        self.set(key,detail=line[:320],**progress)
             finally:
                 if proc.poll() is None:
                     proc.terminate()
@@ -386,18 +545,52 @@ class Batch:
                 staging=tempfile.TemporaryDirectory(dir=cache,prefix='raw-')
                 raw=self.compatible_raw(raw,d,key,Path(staging.name))
             pred,search,lib=commands(self.cfg,t,raw,d)
-            save(d/'plan.json',{'prediction':pred,'search':search})
-            text=self.execute(key,pred,'prediction',d/'prediction')
-            n=re.search(r'([\d,]+) precursors generated',text)
-            count=int(n[1].replace(',','')) if n else 0
+            fingerprint=library_fingerprint(pred,self.engine_hash)
+            cached=self.libraries.match(key,fingerprint,lib)
+            if cached:
+                count=cached['count']
+            else:
+                text=self.execute(key,pred,'prediction',d/'prediction')
+                n=re.search(r'([\d,]+) precursors generated',text)
+                count=int(n[1].replace(',','')) if n else 0
             if not count or not lib.is_file() or lib.stat().st_size<64:raise RuntimeError('预测库生成失败或前体数为 0')
             with lib.open('rb') as f:
                 if len(f.read(64))!=64:raise RuntimeError('预测库无法读取')
-            self.set(key,precursors=count,library=str(lib))
-            search_log=self.execute(key,search,'search',d/'search')
+            library_hash=digest(lib)
+            checkpoint=dict(key=fingerprint,count=count,sha256=library_hash)
+            save(lib.parent/'checkpoint.json',checkpoint)
+            if not cached:
+                try:self.libraries.register(self.folder,key,self.cfg['name'],lib,checkpoint)
+                except (OSError,ValueError) as error:self.set(key,libraryIndexWarning=str(error))
+            self.set(key,precursors=count,library=str(lib),libraryReused=bool(cached),
+                     libraryOrigin=cached['source'] if cached else str(lib))
+            opts=t['options']
+            quant_safe=all(opts[k] for k in ('ms1','ms2','window')) and list(map(str,raw))==t['raw']
+            signature=None;copies={}
+            if quant_safe:
+                source_files=[p/k for p in raw if p.is_dir() for k in ('analysis.tdf','analysis.tdf_bin')]
+                source_files.extend(p for p in raw if p.is_file())
+                signature=dict(library=library_hash,prediction=fingerprint,task=t,inputs=[digest(p) for p in source_files])
+                copies=self.copy_quant(key,d/'search',signature)
+                if copies:
+                    search.insert(search.index('--f'),'--use-quant')
+                    self.set(key,quantReused=len(copies))
+            save(d/'plan.json',{'prediction':pred,'search':search})
+            try:
+                search_log=self.execute(key,search,'search',d/'search')
+            finally:
+                if signature:self.save_quant_checkpoint(d/'search',signature,copies)
             self.check()
             self.set(key,stage='checking',detail='校验主报告和位点报告')
             summary=inspect_report(d/'search',len(raw),key if t['scoring']=='Proteoforms' else None,t['options']['fdr'])
+            qc={}
+            for phase,filename in [('first','report-first-pass.stats.tsv'),('final','report.stats.tsv')]:
+                stats=d/'search'/filename
+                if stats.is_file():
+                    with stats.open(encoding='utf-8-sig',newline='') as stream:
+                        qc[phase]=[{k:row.get(k,'') for k in ('File.Name','Precursors.Identified','Proteins.Identified')}
+                                   for row in csv.DictReader(stream,delimiter='\t')]
+            summary['sampleQC']=qc
             summary['engineWarnings']=list(dict.fromkeys(line for line in search_log.split('The following warnings or errors')[0].splitlines() if line.startswith('WARNING:')))
             save(d/'summary.json',summary)
             self.set(key,stage='review' if summary['warnings'] else 'done',detail='；'.join(summary['warnings']) or '已验证报告',**summary)
@@ -410,7 +603,9 @@ class Batch:
             if staging and Path(staging.name).resolve().parent==(ROOT/'cache').resolve():staging.cleanup()
     def run(self):
         try:
-            save(self.folder/'versions.json',{'program':VERSION,'engineSHA256':digest(path(self.cfg['engine'])),'fastaSHA256':digest(path(self.cfg['fasta'])),'attribution':'Processed using DIA-NN'})
+            self.libraries.scan(self.folder.parent)
+            self.engine_hash=digest(path(self.cfg['engine']))
+            save(self.folder/'versions.json',{'program':VERSION,'engineSHA256':self.engine_hash,'fastaSHA256':digest(path(self.cfg['fasta'])),'attribution':'Processed using DIA-NN'})
             if not self.cfg['fasta'].isascii():
                 local=self.folder/'reference.fasta'
                 shutil.copyfile(self.cfg['fasta'],local)
@@ -421,6 +616,46 @@ class Batch:
             self.set(status=next((s for s in ('failed','cancelled','review') if s in stages),'done'))
         except Exception as exc:self.set(status='failed',error=str(exc))
         return self.snapshot()
+
+
+def export_results(folder):
+    folder=Path(folder)
+    config=read(folder/'config.json')
+    state=read(folder/'status.json')
+    target=folder/'delivery'
+    target.mkdir(exist_ok=True)
+    for name in ('config.json','status.json','versions.json','performance.json'):
+        if (folder/name).is_file():shutil.copy2(folder/name,target/name)
+    with (target/'samples.tsv').open('w',encoding='utf-8-sig',newline='') as stream:
+        writer=csv.writer(stream,delimiter='\t')
+        writer.writerow(['Task','Sample','Group','Raw path'])
+        for task in config['tasks']:
+            for raw in task['raw']:
+                sample=Path(raw.split('::')[-1]).stem
+                writer.writerow([task['id'],sample,config.get('groups',{}).get(sample,''),raw])
+    for key in state['tasks'].keys() & PRESETS.keys():
+        task=target/key;task.mkdir(exist_ok=True)
+        for source in [*(folder/key/'search').glob('report*'), folder/key/'summary.json',folder/key/'plan.json',
+                       folder/key/'sample-map.json',folder/key/'inputs.json']:
+            if source.is_file():shutil.copy2(source,task/source.name)
+    protein=target/'global'/'report.pg_matrix.tsv'
+    if protein.is_file():
+        with protein.open(encoding='utf-8-sig',newline='') as stream:
+            columns=next(csv.reader(stream,delimiter='\t'),[])
+        group_map=config.get('groups',{})
+        samples=[]
+        aliases=folder/'global'/'sample-map.json'
+        # Preserve the original column header for the custom-matrix picker.
+        names={alias:Path(original).stem for alias,original in read(aliases).items()} if aliases.is_file() else {}
+        for column in columns:
+            short=Path(column).stem
+            sample=names.get(short,short)
+            if sample in group_map:
+                samples.append(dict(column=column,sample=sample,group=group_map[sample],order=len(samples)+1))
+        if samples and 'Protein.Group' in columns:
+            save(target/'proms-matrix-rules.json',dict(id_column='Protein.Group',
+                 label_column='Genes' if 'Genes' in columns else '',samples=samples))
+    return target
 if __name__=='__main__':
     batch=Batch(read(Path(sys.argv[1])))
     print(batch.folder,flush=True);res=batch.run();print(json.dumps(res,ensure_ascii=False))
