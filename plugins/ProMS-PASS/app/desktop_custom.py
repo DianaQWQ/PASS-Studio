@@ -191,11 +191,11 @@ def check_module(key, value):
             previews.append(info)
         return {'valid':True,'summary':'两份鉴定表已按所选编号列预览；集合清理与计算由原 R 运行器执行。','tables':previews}
     if graph and graph.source_kind=='protein+acetyl':
-        from app.graph_joint import _verify_inputs
+        from app.graph_joint import _verify_inputs, composition_site_file
         pro,ace=_verify_inputs(inputs.get('preprocess_dir',''),inputs.get('acetyl_dir',''),key)
         paths=[pro.run_dir/('pro_centered.xlsx' if key in {'gene_venn','composition'} else 'pro_DE.xlsx'),ace.run_dir/'ace_pro_merged.xlsx']
-        if key=='composition': paths.append(ace.run_dir/'ace.xlsx')
-        previews=[_fixed_preview(path, 2 if path.name=='ace.xlsx' else 1) for path in paths]
+        previews=[_fixed_preview(path, 1) for path in paths]
+        if key=='composition': previews.append(_fixed_preview(composition_site_file(ace.run_dir), 2))
         return {'valid':True,'summary':'原联合图输入定位器检查通过。按原固定工作表和列读取，不要求来源绑定。','tables':previews}
     if key=='site_volcano':
         from app.graph_site import load_site_count_result

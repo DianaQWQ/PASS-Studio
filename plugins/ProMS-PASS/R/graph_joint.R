@@ -403,16 +403,11 @@ graph_joint_gene_venn <- function(inputs, settings) {
        width = 6.8, height = 5.0)
 }
 
-graph_joint_ace_raw <- function(acetyl_dir) {
-  graph_joint_read_table(file.path(acetyl_dir, "ace.xlsx"), 1L,
-                         "Protein accession", skip = 1L)
-}
-
-graph_joint_composition <- function(inputs, acetyl_dir, settings) {
+graph_joint_composition <- function(inputs, site_file, settings) {
   font_size <- graph_joint_font_size(settings)
   pro <- inputs$pro_centered
   ace <- inputs$ace_all
-  ace_raw <- graph_joint_ace_raw(acetyl_dir)
+  ace_raw <- graph_joint_read_table(site_file, 1L, "Protein accession", skip = 1L)
   ace_sites <- graph_joint_keys(ace_raw[["Protein accession"]])
   data <- data.frame(
     category = rep(c("Total entries", "Unique proteins", "Unique genes"), 2L),
@@ -975,14 +970,15 @@ graph_joint_de_venn <- function(shared, settings) {
        width = 15.0, height = 5.2)
 }
 
-graph_joint_build <- function(kind, protein_dir, acetyl_dir, settings) {
+graph_joint_build <- function(kind, protein_dir, acetyl_dir, settings,
+                              site_file = file.path(acetyl_dir, "ace.xlsx")) {
   inputs <- graph_joint_read(protein_dir, acetyl_dir, kind)
   parsed <- graph_joint_settings(settings)
   if (identical(kind, "gene_venn")) {
     return(graph_joint_gene_venn(inputs, parsed))
   }
   if (identical(kind, "composition")) {
-    return(graph_joint_composition(inputs, acetyl_dir, parsed))
+    return(graph_joint_composition(inputs, site_file, parsed))
   }
   shared <- graph_joint_shared(inputs, parsed)
   if (identical(kind, "nine_quadrant")) {

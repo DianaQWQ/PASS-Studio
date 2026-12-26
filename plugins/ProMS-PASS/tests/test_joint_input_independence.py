@@ -1,8 +1,10 @@
 from pathlib import Path
 import tempfile
 import unittest
-from app.graph_joint import _verify_inputs
-from app.proteomics import PipelineError
+from hashlib import md5
+from unittest.mock import patch
+from app.graph_joint import _verify_inputs, composition_site_file
+from app.proteomics import PipelineError, RunResult
 
 class JointInputTests(unittest.TestCase):
     def setUp(self):
@@ -29,6 +31,26 @@ class JointInputTests(unittest.TestCase):
         for kind in ('gene_venn','composition'):
             pro,ace=_verify_inputs(self.root,self.root,kind)
             self.assertEqual(pro.run_dir,self.protein)
+
+    def test_composition_prefers_standalone_workbook_even_with_invalid_metadata(self):
+        direct = self.acetyl / 'ace.xlsx'
+        direct.touch()
+        (self.acetyl / 'run_info.tsv').write_text('invalid')
+        self.assertEqual(composition_site_file(self.acetyl), direct)
+
+    def test_composition_uses_only_matching_recorded_sites(self):
+        raw = self.root / 'original sites.xlsx'
+        raw.write_bytes(b'sites')
+        result = RunResult(self.acetyl, {'ace_input': str(raw), 'ace_md5': md5(b'sites').hexdigest()}, {}, '')
+        with patch('app.acetylation.load_acetyl_preprocess_result', return_value=result):
+            self.assertEqual(composition_site_file(self.acetyl), raw)
+            raw.write_bytes(b'changed')
+            with self.assertRaisesRegex(PipelineError, 'ace.xlsx'):
+                composition_site_file(self.acetyl)
+
+    def test_composition_rejects_missing_sites_without_verified_result(self):
+        with self.assertRaisesRegex(PipelineError, 'ace.xlsx'):
+            composition_site_file(self.acetyl)
 
     def test_missing_and_ambiguous_directories_are_explicit(self):
         with self.assertRaisesRegex(PipelineError,'absent'):

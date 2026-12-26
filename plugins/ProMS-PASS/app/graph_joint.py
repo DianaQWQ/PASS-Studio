@@ -176,6 +176,22 @@ def _verify_inputs(protein_dir: str | Path, acetyl_dir: str | Path,
     return locate(protein_dir, protein_file), locate(acetyl_dir, 'ace_pro_merged.xlsx')
 
 
+def composition_site_file(acetyl_dir: Path) -> Path:
+    """Prefer standalone Excel inputs, then a verified preprocessing result."""
+    direct = acetyl_dir / "ace.xlsx"
+    if direct.is_file():
+        return direct
+    from app.acetylation import load_acetyl_preprocess_result
+    from app.rsd_compute import find_ace_site_input
+    try:
+        return find_ace_site_input(load_acetyl_preprocess_result(acetyl_dir))
+    except PipelineError as exc:
+        raise PipelineError(
+            "数据组成柱图找不到可核对的原始位点表。请在乙酰化目录提供 ace.xlsx，"
+            "或恢复预处理时使用的原始位点表。"
+        ) from exc
+
+
 @output_session
 def run_joint_graph(
     kind: str,
@@ -197,6 +213,7 @@ def run_joint_graph(
     if cancel_event is not None and cancel_event.is_set():
         raise PipelineError("本次绘图已取消。")
 
+    site_file = composition_site_file(acetyl.run_dir) if kind == "composition" else None
     executable = find_rscript()
     script = PROJECT_DIR / "scripts" / "run_graph_joint.R"
     if not script.is_file():
@@ -210,6 +227,8 @@ def run_joint_graph(
             str(protein.run_dir), str(acetyl.run_dir),
             str(settings_file), str(run_dir),
         ]
+        if site_file is not None:
+            command.append(str(site_file))
         from app.david_timing import span
         with span("R子进程", "联合图R绘制", location="scripts/run_graph_joint.R") as timing:
             try:

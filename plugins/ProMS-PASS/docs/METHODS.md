@@ -279,7 +279,7 @@ PNAD 等特殊集合应导入明确前景及配套背景，不能用上下调按
 
 ## 兼容性边界
 
-蛋白组结果复用先验证完整任务内唯一候选、完成标记及数据接口哈希；新输出 `sample-contract.json` 保存样本身份和实验/对照角色。旧输出读取同目录样本设计及可核对的原整理映射，来源不足则明确报错。乙酰化按身份与角色对应并适配已有六样本内核；名称不同须显式一对一映射。新输出 `protein-reuse.json` 记录原蛋白哈希、实际矫正哈希及样本对应，联合图仅按文件名定位目录并直接读Excel，不读取输入run_info.tsv、任务状态、输入MD5或来源绑定；不要求同一次运行。仅验证文件可读、必要工作表和列。九象限及差异图读取 pro_DE.xlsx/All 与 ace_pro_merged.xlsx/Merged_Data；全基因Venn读取 pro_centered.xlsx/Normalized_FC_Pval 与 Merged_Data 的 Gene name；组成柱图另从同一乙酰化目录读取 ace.xlsx 第一个工作表（跳过首行）的原始 Protein accession，继续原有位点计数。LFQ列与FC比较列直接按Excel表头读取，保留原有计算与FC/P阈值。新输出记录和输出校验照常保存。适配只重排并重命名输入列，不改数值或统计规则。
+蛋白组结果复用先验证完整任务内唯一候选、完成标记及数据接口哈希；新输出 `sample-contract.json` 保存样本身份和实验/对照角色。旧输出读取同目录样本设计及可核对的原整理映射，来源不足则明确报错。乙酰化按身份与角色对应并适配已有六样本内核；名称不同须显式一对一映射。新输出 `protein-reuse.json` 记录原蛋白哈希、实际矫正哈希及样本对应，联合图在所需 Excel 齐全时仅按文件名定位目录并直接读 Excel，不读取输入run_info.tsv、任务状态、输入MD5或来源绑定；不要求同一次运行。仅验证文件可读、必要工作表和列。九象限及差异图读取 pro_DE.xlsx/All 与 ace_pro_merged.xlsx/Merged_Data；全基因Venn读取 pro_centered.xlsx/Normalized_FC_Pval 与 Merged_Data 的 Gene name；组成柱图另从同一乙酰化目录读取 ace.xlsx 第一个工作表（跳过首行）的原始 Protein accession，继续原有位点计数。仅在缺少同目录 ace.xlsx 时，组成柱图与预览可复用已完成的乙酰化预处理记录，按样本质控的规则核实结果和原始位点表校验值，找不到匹配文件则停止。LFQ列与FC比较列直接按Excel表头读取，保留原有计算与FC/P阈值。新输出记录和输出校验照常保存。适配只重排并重命名输入列，不改数值或统计规则。
 
 已有结果须核对阶段、完成状态和哈希；流式 Excel 行尾空缺按列宽补齐，不能因 Peptide_quant 大就删除第二部分。旧注释结果只读，旧项目忽略已移除 LOC 页，旧预设在内存迁移，不改写原 JSON。软件更新、输入/结果变化或搬迁可使旧检查点不能复用，详见[开发文档](DEVELOPMENT.md#数据接口与失败续跑)。
 

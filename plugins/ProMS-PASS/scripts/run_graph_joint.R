@@ -46,11 +46,12 @@ write_graph_manifest <- function(path, info) {
 
 main <- function(args) {
   kinds <- c("nine_quadrant", "gene_venn", "composition", "de_bar", "de_venn")
-  if (length(args) != 5L || !args[[1L]] %in% kinds) {
+  if (!length(args) || !args[[1L]] %in% kinds ||
+      !(length(args) == 5L || (length(args) == 6L && args[[1L]] == "composition"))) {
     stop("Usage: Rscript scripts/run_graph_joint.R ",
          "<nine_quadrant|gene_venn|composition|de_bar|de_venn> ",
          "<protein_preprocess_dir> <acetyl_preprocess_dir> ",
-         "<settings.csv> <new_empty_output_dir>")
+         "<settings.csv> <new_empty_output_dir> [composition_site_file]")
   }
   kind <- args[[1L]]
   protein_dir <- normalizePath(args[[2L]], winslash = "/", mustWork = TRUE)
@@ -65,7 +66,8 @@ main <- function(args) {
   acetyl_workbook <- file.path(acetyl_dir, "ace_pro_merged.xlsx")
   settings <- read_graph_settings(settings_file)
   parsed <- graph_joint_settings(settings)
-  result <- graph_joint_build(kind, protein_dir, acetyl_dir, settings)
+  site_file <- if (length(args) == 6L) normalizePath(args[[6L]], winslash = "/", mustWork = TRUE) else file.path(acetyl_dir, "ace.xlsx")
+  result <- graph_joint_build(kind, protein_dir, acetyl_dir, settings, site_file)
   if (nzchar(parsed$title)) {
     result$plot <- result$plot + ggplot2::labs(title = parsed$title)
   }
@@ -126,6 +128,9 @@ main <- function(args) {
     r_version = as.character(getRversion()),
     readxl_version = as.character(utils::packageVersion("readxl")),
     ggplot2_version = as.character(utils::packageVersion("ggplot2")))
+  if (kind == "composition") {
+    info <- c(info, ace_input = site_file, ace_md5 = unname(tools::md5sum(site_file)))
+  }
   manifest <- file.path(run_dir, "run_info.tsv")
   write_graph_manifest(manifest, info)
   cat("Graph kind: ", kind, "; plotted data rows: ",
