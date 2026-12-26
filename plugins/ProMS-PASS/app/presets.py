@@ -47,6 +47,7 @@ DAVID_DEFAULTS = {
     "id_type": "REFSEQ_PROTEIN",
     "connection_mode": "system",
     "background_mode": "david", "background_file": "", "foreground_file": "", "loc_policy": "keep",
+    "background_import": "",
 }
 
 
@@ -244,6 +245,9 @@ def _run_david_stage(context: _StageContext) -> RunResult:
         min_count = int(settings["min_count"])
     except ValueError as exc:
         raise PipelineError("DAVID EASE 阈值和最小基因数须填写数字。") from exc
+    background_import = {}
+    if settings["analysis_mode"] == "preprocessed" and settings["background_mode"] == "file" and settings["background_import"]:
+        background_import["background_import"] = json.loads(settings["background_import"])
     result = run_david_analysis(
         context.inputs.get(source_key,""), "custom" if settings["analysis_mode"]=="custom" else settings["dataset"], "custom" if settings["analysis_mode"]=="custom" else settings["direction"],
         settings["species"], context.david_email,
@@ -253,6 +257,7 @@ def _run_david_stage(context: _StageContext) -> RunResult:
         **({"connection_mode": settings["connection_mode"]} if settings["connection_mode"] != "system" else {}),
         **({"resume_from": context.resume_from} if context.resume_from else {}),
         **({key: settings[key] for key in ("background_mode", "background_file", "foreground_file", "loc_policy") if settings[key] != DAVID_DEFAULTS[key]}),
+        **background_import,
         **({"id_type": settings["id_type"]} if settings["id_type"] != "OFFICIAL_GENE_SYMBOL" else {}),
     )
     return result
@@ -389,6 +394,28 @@ def _graph_required_inputs(key: str, source_kind: str) -> tuple[str, ...]:
         "external_pair": ("external_file", "external_file_2"),
         "enrichment": ("enrichment_path",),
     }[source_kind]
+
+
+def _automatic_sample_qc(preset, inputs, dataset, source_dir):
+    """Use an explicit chart in place of the automatic one for the same data."""
+    from app.custom_inputs import effective
+    from app.matrix_input import CUSTOM, QC_SITE, SAMPLE_QC_KINDS
+
+    field = "preprocess_dir" if dataset == "protein" else "acetyl_dir"
+    pending = []
+    for kind in SAMPLE_QC_KINDS:
+        chart = f"{dataset}_{kind}"
+        if chart in preset.stages:
+            configured, bound = effective(preset, inputs, chart)
+            settings = configured.graph_settings.get(chart, {})
+            if (
+                settings.get("matrix_source") != CUSTOM
+                and (dataset == "protein" or settings.get("qc_level", QC_SITE) == QC_SITE)
+                and Path(bound.get(field, "")).resolve() == source_dir.resolve()
+            ):
+                continue
+        pending.append(kind)
+    return tuple(pending)
 
 
 for _graph in graph_catalog():
@@ -544,8 +571,19 @@ def _validate_preset(
             if not isinstance(rules,dict):raise PipelineError('自定义导入规则须为对象。')
             david_settings['custom_rules']=_json.dumps(reusable_rules(rules,preserve_removed=True),ensure_ascii=False,sort_keys=True)
             david_settings['foreground_file']='';david_settings['background_file']='';david_settings['loc_policy']='keep'
+            david_settings['background_import'] = ''
         if david_settings['analysis_mode']!='custom' and david_settings["background_mode"] == "file" and not david_settings["background_file"]:
             raise PipelineError("请选择自定义背景文件。")
+        if not david_settings["background_import"]:
+            david_settings.pop("background_import")
+        elif david_settings["background_mode"] == "file":
+            try:
+                selection = json.loads(david_settings["background_import"])
+            except ValueError as exc:
+                raise PipelineError("DAVID 背景工作表与编号列设置无效。") from exc
+            if not isinstance(selection, dict) or selection.keys() - {"sheet", "header_row", "has_header", "column", "column_header"}:
+                raise PipelineError("DAVID 背景工作表与编号列设置无效。")
+            david_settings["background_import"] = json.dumps(selection, ensure_ascii=False, sort_keys=True)
         if david_settings["id_type"] not in {"OFFICIAL_GENE_SYMBOL", "ENTREZ_GENE_ID", "REFSEQ_PROTEIN"}:
             raise PipelineError("DAVID 编号类型无效。")
         if david_settings["id_type"]=="OFFICIAL_GENE_SYMBOL" and not allow_removed_id:
@@ -616,7 +654,8 @@ def built_in_presets() -> tuple[WorkflowPreset, ...]:
          ("preprocess", "acetyl", "volcano", "acetyl_volcano")),
         ("两组预处理 + PCA 与质量控制",
          ("preprocess", "acetyl", "protein_pca", "protein_pearson",
-          "protein_rsd", "acetyl_pca", "acetyl_pearson", "acetyl_rsd")),
+          "protein_rsd", "protein_intensity_boxplot", "protein_sample_detection",
+          "acetyl_pca", "acetyl_pearson", "acetyl_rsd", "acetyl_intensity_boxplot", "acetyl_sample_detection")),
         ("两组预处理 + 联合图",
          ("preprocess", "acetyl", "nine_quadrant", "gene_venn",
           "composition", "de_bar", "de_venn")),
@@ -959,14 +998,17 @@ def run_batch(
                             try:
                                 summary_result = checkpoint.get(f"{index}:{summary_key}")
                                 if summary_result is None:
+                                    dataset = "protein" if stage == "preprocess" else "acetyl"
                                     summary_result = render_preprocess_summary(
-                                        stage_result, "protein" if stage == "preprocess" else "acetyl",
+                                        stage_result, dataset,
+                                        sample_qc=_automatic_sample_qc(preset, inputs, dataset, stage_result.run_dir),
+                                        cancel_event=cancel_event,
                                     )
                                     checkpoint.put(f"{index}:{summary_key}", summary_result)
                                 completed[summary_key] = summary_result
-                                log_lines.append(f"[{index}/{len(rows)}] {label} · 预处理柱状图：{summary_result.run_dir}")
+                                log_lines.append(f"[{index}/{len(rows)}] {label} · 预处理汇总图：{summary_result.run_dir}")
                             except Exception as exc:
-                                message = "统计结果已保留；预处理柱状图未完成：" + _safe_message(exc, david_email)
+                                message = "统计结果已保留；预处理汇总或样本质控图未完成：" + _safe_message(exc, david_email)
                                 failures.append((summary_key, message))
                                 steps.append({"stage":summary_key,"status":"failed","reason":message})
                                 status = "failed"

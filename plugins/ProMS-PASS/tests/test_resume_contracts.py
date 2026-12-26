@@ -55,6 +55,40 @@ class DatasetContractTests(unittest.TestCase):
         data['assets']['../outside.xlsx'] = 'x'; file.write_text(json.dumps(data), encoding='utf-8')
         with self.assertRaises(PipelineError): analysis_data.validate(result, 'protein')
 
+    def test_publish_and_validate_supplemental_tables_backward_compatible(self):
+        for dataset in ('protein', 'acetyl'):
+            with self.subTest(dataset=dataset):
+                folder = self.root / f'supp_{dataset}'; folder.mkdir()
+                tables = analysis_data.TABLES[dataset]
+                extras = analysis_data.SUPPLEMENTAL_TABLES[dataset]
+                for name in {pair[0] for pair in (*tables.values(), *extras.values())}:
+                    book = Workbook(write_only=True)
+                    sheets = {pair[1] for pair in (*tables.values(), *extras.values()) if pair[0] == name}
+                    for sheet in sheets:
+                        tab = book.create_sheet(sheet)
+                        headers = ['Protein accession' if dataset == 'protein' else 'ACE protein accession', 'Gene name']
+                        if sheet == '未校正补充比较':
+                            headers.append('原阈值判定')
+                        tab.append(headers)
+                        tab.append(['XP_1', 'g1', *(['上调'] if sheet == '未校正补充比较' else [])])
+                    book.save(folder / name)
+                result = analysis_data.publish(RunResult(folder, {}, {}, ''), dataset)
+                contract = folder / analysis_data.NAME
+                payload = json.loads(contract.read_text(encoding='utf-8'))
+                self.assertEqual(payload['schema_version'], 1)
+                self.assertEqual(set(payload['tables']), set(tables))
+                self.assertEqual(set(payload['supplemental_tables']), set(extras))
+                self.assertEqual(set(payload['supplemental_headers']), set(extras))
+                # Legacy v1 manifests without supplemental_tables remain valid.
+                legacy = {k: v for k, v in payload.items() if k not in {'supplemental_tables', 'supplemental_headers'}}
+                contract.write_text(json.dumps(legacy, ensure_ascii=False), encoding='utf-8')
+                analysis_data.validate(result, dataset)
+                # Tampered supplemental_tables are rejected.
+                bad = {**payload, 'supplemental_tables': {**payload['supplemental_tables'], 'case_specific': {'file': 'pro_DE.xlsx', 'sheet': 'Wrong'}}}
+                contract.write_text(json.dumps(bad, ensure_ascii=False), encoding='utf-8')
+                with self.assertRaisesRegex(PipelineError, '补充工作表'):
+                    analysis_data.validate(result, dataset)
+
 
 class DavidResumeTests(unittest.TestCase):
     def setUp(self):

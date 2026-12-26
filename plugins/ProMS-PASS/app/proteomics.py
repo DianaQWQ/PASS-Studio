@@ -82,6 +82,15 @@ def find_rscript() -> Path:
     if env_path:
         candidates.append(Path(env_path))
     candidates.append(BUNDLED_R_HOME / "bin" / "x64" / "Rscript.exe")
+    pass_r_env = (os.environ.get("PASS_R_EXE") or "").strip()
+    if pass_r_env:
+        p = Path(pass_r_env).expanduser()
+        if p.is_dir():
+            for rel in ("bin/x64/Rscript.exe", "bin/Rscript.exe", "Rscript.exe"):
+                if (p / rel).is_file():
+                    p = p / rel
+                    break
+        candidates.append(p)
     found = shutil.which("Rscript")
     if found:
         candidates.append(Path(found))

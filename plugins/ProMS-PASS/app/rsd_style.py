@@ -89,6 +89,8 @@ def render_rsd_style(
     output_stem: str = "graph",
     font_size: float = 10.0,
     group_order: tuple[str, ...] | None = None,
+    detection_counts: dict[str, tuple[int, ...]] | None = None,
+    maximum_percent: float | None = None,
 ) -> dict[str, Path]:
     """Create PNG, PDF and SVG RSD boxplots without overwriting any file."""
     source = Path(data_csv).expanduser().resolve()
@@ -118,12 +120,12 @@ def render_rsd_style(
     all_values = np.concatenate(tuple(groups.values()))
     # The source plot clips the top 2% from the visible panel, while retaining
     # every observation in the sample count and summary statistics.
-    ymax = float(np.quantile(all_values, 0.98) * 1.05)
+    ymax = maximum_percent if maximum_percent is not None else float(np.quantile(all_values, 0.98) * 1.05)
     if ymax <= 0:
         ymax = 1.0
 
     settings = {
-        "font.family": ["Arial", "DejaVu Sans"],
+        "font.family": ["Arial", "Microsoft YaHei", "DejaVu Sans"],
         "pdf.fonttype": 42,
         "svg.fonttype": "none",
         "axes.unicode_minus": False,
@@ -133,7 +135,7 @@ def render_rsd_style(
                             facecolor="white")
         try:
             top = 0.928 if not title else 0.86
-            bottom = 0.076
+            bottom = 0.17 if detection_counts else 0.076
             number=len(display_groups)
             axes = [figure.add_axes(((0.102*2+i)/number, bottom, 0.365*2/number, top-bottom)) for i in range(number)]
             if title:
@@ -172,23 +174,38 @@ def render_rsd_style(
                     ax.axhline(value, color=line_color, linewidth=0.2,
                                linestyle=(0, (3, 3)), alpha=opacity,
                                zorder=0)
-                ax.text(1, ymax * 0.83, f"n = {len(values):,}",
-                        ha="center", va="center", fontsize=8.5 * font_scale,
-                        fontstyle="italic", color="#666666", zorder=5)
-                ax.text(1.38, median + ymax * 0.015, f"{median:.2f}%",
-                        ha="left", va="bottom", fontsize=7.1 * font_scale,
-                        fontweight="bold", color="#222222", zorder=5)
-                ax.text(1.28, q1 + ymax * 0.015, f"Q1 = {q1:.2f}%",
-                        ha="left", va="bottom", fontsize=5.4 * font_scale,
-                        color="#666666", zorder=5)
-                ax.text(1.28, q3 + ymax * 0.015, f"Q3 = {q3:.2f}%",
-                        ha="left", va="bottom", fontsize=5.4 * font_scale,
-                        color="#666666", zorder=5)
+                if detection_counts:
+                    ax.text(0.06, 0.94, f"n = {len(values):,}", transform=ax.transAxes,
+                            va="top", fontsize=8.5 * font_scale, color="#555555")
+                    for y, name, value in ((0.82, "Q3", q3), (0.76, "Median", median), (0.70, "Q1", q1)):
+                        ax.text(0.96, y, f"{name} = {value:.2f}%", transform=ax.transAxes,
+                                ha="right", va="top", fontsize=6.5 * font_scale,
+                                fontweight="bold" if name == "Median" else "normal",
+                                color="#222222" if name == "Median" else "#666666")
+                else:
+                    ax.text(1, ymax * 0.83, f"n = {len(values):,}",
+                            ha="center", va="center", fontsize=8.5 * font_scale,
+                            fontstyle="italic", color="#666666", zorder=5)
+                    ax.text(1.38, median + ymax * 0.015, f"{median:.2f}%",
+                            ha="left", va="bottom", fontsize=7.1 * font_scale,
+                            fontweight="bold", color="#222222", zorder=5)
+                    ax.text(1.28, q1 + ymax * 0.015, f"Q1 = {q1:.2f}%",
+                            ha="left", va="bottom", fontsize=5.4 * font_scale,
+                            color="#666666", zorder=5)
+                    ax.text(1.28, q3 + ymax * 0.015, f"Q3 = {q3:.2f}%",
+                            ha="left", va="bottom", fontsize=5.4 * font_scale,
+                            color="#666666", zorder=5)
 
                 ax.set_xlim(0.4, 1.6)
                 ax.set_ylim(-0.5, ymax)
                 ax.set_xticks([1], [group])
                 ax.tick_params(axis="x", length=0, labelsize=10 * font_scale, pad=3)
+                if detection_counts:
+                    counts = detection_counts[group]
+                    labels = [f"{i}/{len(counts)-1}: {n:,}" for i, n in enumerate(counts)]
+                    coverage = "     ".join(labels[:2]) + "\n" + "     ".join(labels[2:])
+                    ax.text(0.5, -0.095, coverage, transform=ax.transAxes, ha="center",
+                            va="top", fontsize=7 * font_scale, color="#555555")
                 ax.tick_params(axis="y", direction="out", length=2.5,
                                width=0.22, labelsize=8 * font_scale, pad=2)
                 for label in ax.get_xticklabels():

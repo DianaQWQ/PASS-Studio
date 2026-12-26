@@ -17,18 +17,20 @@ ALIASES.update({'蛋白质组': 'protein', '联合': 'joint'})
 INFO = {
     'pca': ('质量控制', 'PCA主成分图', '查看样本整体差异和同组样本的聚集情况。'),
     'pearson': ('质量控制', 'Pearson相关热图', '查看样本两两之间的丰度相关性。'),
-    'rsd': ('质量控制', 'RSD重复性箱线图', '查看组内重复的相对波动，使用原始丰度计算。'),
+    'rsd': ('质量控制', 'RSD重复性箱线图', '查看组内重复的相对波动和各档检出覆盖。'),
+    'intensity_boxplot': ('质量控制', '样本强度箱线图', '查看各样本正强度的 log10 分布与检出数。'),
+    'sample_detection': ('质量控制', '样本检出数柱状图', '查看各样本正值、零值和缺失的条目数。'),
     'volcano': ('差异分析', '火山图', '按本次FC和P值阈值展示上调、下调及其余条目。'),
     'heatmap_six': ('差异分析', '差异热图_六样本', '展示所选差异特征在六个样本中的逐行标准化丰度。'),
     'heatmap_mean': ('差异分析', '差异热图_组均值', '展示所选差异特征在两组中的平均丰度。'),
-    'summary_bar': ('差异分析', '上下调数量柱图', '统计已完成预处理结果中的上调和下调条目数。'),
+    'summary_bar': ('差异分析', '上下调数量柱图', '按来源堆叠展示预处理结果的上调与下调条目数（含组特异检出及乙酰化未校正补充）。'),
     'go_bubble': ('富集分析', 'GO富集气泡图', '展示所选GO条目；横轴为富集倍数，点大小为命中数。'),
     'kegg_bubble': ('富集分析', 'KEGG富集气泡图', '展示所选KEGG通路；颜色表示Benjamini校正值的负对数。'),
     'nine_quadrant': ('联合分析', '蛋白与乙酰化九象限图', '比较共同基因的蛋白和乙酰化变化方向。'),
     'gene_venn': ('联合分析', '鉴定基因Venn图', '查看蛋白组和乙酰化组鉴定基因的交集与差集。'),
     'composition': ('联合分析', '数据组成柱图', '比较鉴定条目、位点、蛋白及基因等不同层级的数量。'),
-    'de_bar': ('联合分析', '差异基因数量柱图', '比较两类组学差异基因的上调与下调数量。'),
-    'de_venn': ('联合分析', '差异基因Venn图', '查看两类组学差异基因集合的交集与差集。'),
+    'de_bar': ('联合分析', '差异基因数量柱图', '按来源堆叠比较两类组学去重差异基因的上调与下调数量（含组特异检出及乙酰化未校正补充）。'),
+    'de_venn': ('联合分析', '差异基因Venn图', '查看两类组学差异基因集合（含组特异检出及乙酰化未校正补充）的交集与差集。'),
     'site_volcano': ('位点分析', '乙酰化位点数量火山图', '展示按蛋白统计的乙酰化位点数量变化。'),
     'external_venn': ('专项图', '外部鉴定表Venn图', '比较两份外部表格中所选编号的交集与差集。'),
     'enzyme_coverage': ('专项图', '酶家族覆盖柱图', '展示人工注释输入中的酶家族覆盖数量。'),
@@ -90,6 +92,10 @@ def describe_metrics(metrics):
     if dataset=='custom':direction=str(metrics.get('set_name') or metrics.get('direction',''))
     elif kind in {'go_bubble','kegg_bubble'} and not direction:direction=str(metrics.get('direction',''))
     parts = [DATASETS.get(dataset, dataset), direction, name]
+    if kind == 'rsd' and metrics.get('rsd_rule') == '公司报告对照':
+        parts.append(metrics['rsd_rule'])
+    if kind in {'rsd', 'intensity_boxplot', 'sample_detection'} and metrics.get('intensity_label'):
+        description += ' 使用' + str(metrics['intensity_label']) + '。'
     title = ' · '.join(part for part in parts if part)
     if metrics.get('source_mode')=='自定义文件':
         title += ' · 自定义文件'

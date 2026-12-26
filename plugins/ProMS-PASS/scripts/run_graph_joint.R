@@ -116,6 +116,8 @@ main <- function(args) {
     width_in = result$width, height_in = result$height, dpi = parsed$dpi,
     representative_protein_rule =
       "Within pro_DE/All, one protein per exact trimmed gene; maximum sum of six raw LFQ intensities; first row wins ties",
+    de_inclusion_rule = if (kind %in% c("de_bar", "de_venn"))
+      "Conventional DE prioritized per gene; non-DE or absent genes incorporate group-specific sheets and acetyl uncorrected supplemental FC/P when present" else "N/A",
     gene_key_rule = "Exact case-sensitive trimmed Gene name; blank and NA excluded",
     correlation_method = if (kind == "nine_quadrant")
       "Pearson correlation of log2 positive FC values" else "N/A",

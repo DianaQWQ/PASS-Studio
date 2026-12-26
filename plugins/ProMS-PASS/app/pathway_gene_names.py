@@ -39,23 +39,28 @@ def member_mapping(source_dir, dataset, species, id_type):
     try:
         if not source_dir or dataset not in {'protein','acetyl'}:raise PipelineError('未选择可选结果映射。')
         result, workbook, sheet = _source(source_dir, dataset, 'up')
-        if result.metrics.get('stage') != 'gene-annotation':
+        annotated = result.metrics.get('stage') == 'gene-annotation'
+        if not annotated:
             workbook, sheet = table_for(result, dataset, 'all')
         else:
             sheet = 'All' if dataset == 'protein' else 'All_Filtered'
         book = load_workbook(workbook, read_only=True, data_only=True)
         try:
-            rows = book[sheet].iter_rows(values_only=True)
-            headers = tuple(next(rows, ()))
-            identifier = ('ACE protein accession' if dataset == 'acetyl' and 'ACE protein accession' in headers else 'Protein accession') if id_type == 'REFSEQ_PROTEIN' else 'NCBI GeneID' if id_type == 'ENTREZ_GENE_ID' else 'Gene name'
-            gene = 'Gene name annotated' if 'Gene name annotated' in headers else 'Gene name'
-            if headers.count(identifier) == 1 and headers.count(gene) == 1:
-                for row in rows:
-                    values = dict(zip(headers, row))
-                    taxon = _description_species(str(values.get('Protein description') or ''))
-                    if taxon and taxon.casefold() != species.casefold():
-                        continue
-                    add(values.get(identifier), values.get(gene), values.get('Annotation status') == 'ambiguous')
+            from app.david_inputs import selection_sheets
+            for sheet_name, _, _ in selection_sheets(book, dataset, 'up', sheet, background=True, annotated=annotated):
+                if sheet_name not in book.sheetnames:
+                    continue
+                rows = book[sheet_name].iter_rows(values_only=True)
+                headers = tuple(next(rows, ()))
+                identifier = ('ACE protein accession' if dataset == 'acetyl' and 'ACE protein accession' in headers else 'Protein accession') if id_type == 'REFSEQ_PROTEIN' else 'NCBI GeneID' if id_type == 'ENTREZ_GENE_ID' else 'Gene name'
+                gene = 'Gene name annotated' if 'Gene name annotated' in headers else 'Gene name'
+                if headers.count(identifier) == 1 and headers.count(gene) == 1:
+                    for row in rows:
+                        values = dict(zip(headers, row))
+                        taxon = _description_species(str(values.get('Protein description') or ''))
+                        if taxon and taxon.casefold() != species.casefold():
+                            continue
+                        add(values.get(identifier), values.get(gene), values.get('Annotation status') == 'ambiguous')
         finally:
             book.close()
     except (PipelineError, OSError, ValueError, KeyError):

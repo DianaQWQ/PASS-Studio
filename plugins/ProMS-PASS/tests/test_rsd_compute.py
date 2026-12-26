@@ -10,8 +10,9 @@ from pathlib import Path
 
 from openpyxl import Workbook
 
+from app.matrix_input import RSD_COMPANY
 from app.proteomics import PipelineError, RunResult
-from app.rsd_compute import compute_rsd_data
+from app.rsd_compute import compute_rsd_data, read_qc_input
 
 
 _SAMPLES = ("SCRaV_1", "SCRaV_2", "SCRaV_3", "Con_1", "Con_2", "Con_3")
@@ -82,11 +83,24 @@ def _source(root: Path, dataset: str) -> RunResult:
 
 
 def _data(path: Path) -> list[dict[str, str]]:
-    with path.open("r", encoding="utf-8", newline="") as handle:
+    with path.open("r", encoding="utf-8-sig", newline="") as handle:
         return list(csv.DictReader(handle))
 
 
 class RsdComputeTests(unittest.TestCase):
+    def test_sample_plots_use_the_actual_protein_design(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="proms-qc-design-") as folder:
+            source = _source(Path(folder) / "protein", "protein")
+            design = source.run_dir / "sample-design.csv"
+            design.write_text("\n".join(design.read_text(encoding="utf-8").splitlines()[:5]) + "\n",
+                              encoding="utf-8")
+            source.metrics["design_md5"] = _md5(design)
+            qc = read_qc_input(source, "protein", sample_plot=True)
+            self.assertEqual(qc.matrix.shape, (4, 4))
+            self.assertEqual(qc.samples, ["SCRaV_1", "Con_1", "SCRaV_2", "Con_2"])
+            with self.assertRaisesRegex(PipelineError, "每组各三个"):
+                read_qc_input(source, "protein")
+
     def test_protein_groupwise_sample_sd_and_non_overwrite(self) -> None:
         with tempfile.TemporaryDirectory(prefix="proms-rsd-compute-") as folder:
             root = Path(folder)
@@ -111,6 +125,9 @@ class RsdComputeTests(unittest.TestCase):
             self.assertEqual(metadata["features_dropped_after_selection"], "4")
             self.assertEqual(metadata["case_rows"], "2")
             self.assertEqual(metadata["control_rows"], "2")
+            coverage = _data(output / "rsd_coverage.csv")
+            self.assertEqual([int(row["features"]) for row in coverage[:4]], [1, 0, 1, 2])
+            self.assertEqual([int(row["included_in_rsd"]) for row in coverage[:4]], [0, 0, 0, 2])
             original_data = data_path.read_bytes()
             with self.assertRaises(FileExistsError):
                 compute_rsd_data(source, "protein", output)
@@ -119,6 +136,36 @@ class RsdComputeTests(unittest.TestCase):
             with self.assertRaisesRegex(PipelineError, "不能位于预处理结果目录内"):
                 compute_rsd_data(source, "protein", source.run_dir)
             self.assertFalse((source.run_dir / "plot_data.csv").exists())
+
+    def test_company_reads_verified_sites_and_limits_rsd_values(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="proms-rsd-sites-") as folder:
+            root = Path(folder)
+            source = _source(root / "source", "acetyl")
+            upstream = root / "prepared"
+            upstream.mkdir()
+            workbook = upstream / "ace.xlsx"
+            book = Workbook()
+            sheet = book.active
+            sheet.append(["ACE input"])
+            sheet.append(["Protein accession", "Position", "Gene name", "Description",
+                          "Protein count", "Peptide count", *["Intensity " + s for s in _SAMPLES]])
+            sheet.append(["p1", 2, "g", "", 1, 2, 2, 0, 4, 2, 2, 2])
+            sheet.append(["p1", 5, "g", "", 1, 2, 1, None, 10, 2, 2, 2])
+            sheet.append([None] * 6 + [3, 0, 14, 4, 4, 4])
+            book.save(workbook)
+            source.metrics.update(ace_input=str(root / "moved" / "ace.xlsx"),
+                                  ace_md5=_md5(workbook), input_rows="2")
+            output = root / "plot"
+            output.mkdir()
+            data_path, metadata = compute_rsd_data(source, "acetyl", output, RSD_COMPANY)
+            data = _data(data_path)
+            self.assertAlmostEqual(float(data[0]["RSD_percent"]), 100 * 2**0.5 / 3)
+            self.assertEqual([(row["feature_id"], row["group"]) for row in data],
+                             [("p1:2 (row 3)", "SCRaV"), ("p1:2 (row 3)", "Con"), ("p1:5 (row 4)", "Con")])
+            self.assertEqual(Path(metadata["source_workbook"]), workbook.resolve())
+            self.assertEqual(metadata["source_rows"], "2")
+            coverage = _data(output / "rsd_coverage.csv")
+            self.assertEqual((coverage[2]["features"], coverage[2]["included_in_rsd"]), ("2", "1"))
 
     def test_acetyl_uses_merged_sheet_and_rejects_changed_workbook(self) -> None:
         with tempfile.TemporaryDirectory(prefix="proms-rsd-compute-") as folder:

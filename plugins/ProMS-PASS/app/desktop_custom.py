@@ -17,6 +17,23 @@ _preview_tables = OrderedDict()
 _preview_lock = RLock()
 _preview_cache_bytes = 64 * 1024**2
 _preview_max_file_bytes = 32 * 1024**2
+_FIXED_PREVIEW_SHEETS = {
+    'pro_centered.xlsx': ('Normalized_FC_Pval',),
+    'pro_DE.xlsx': ('All',),
+    'ace_pro_merged.xlsx': ('Merged_Data', 'All_Filtered'),
+}
+
+
+def _fixed_preview(path: Path, header_row: int = 1):
+    preferred = _FIXED_PREVIEW_SHEETS.get(path.name, ())
+    info = table({'path': str(path), 'header_row': header_row})
+    if info['needs_sheet']:
+        from app.desktop_tables import _default_sheet
+        chosen = next((name for name in preferred if name in info['sheets']), None)
+        if chosen is None:
+            chosen = _default_sheet(info['sheets'])
+        info = table({'path': str(path), 'sheet': chosen, 'header_row': header_row})
+    return info
 
 
 def module_catalog(scope='omics'):
@@ -143,10 +160,11 @@ def check_module(key, value):
     if graph:
         for p in graph.parameters: p.validate(settings[p.key])
     if is_matrix(key) and settings.get('matrix_source')=='自定义文件':
-        from app.matrix_input import preview, options
+        from app.matrix_input import RSD_COMPLETE, preview, options
         from app.custom_inputs import effective
         source = inputs.get(key.split('_',1)[0]+'_matrix_file','')
-        result = preview(source,options(settings.get('matrix_import','{}')),key.split('_',1)[1])
+        result = preview(source,options(settings.get('matrix_import','{}')),key.split('_',1)[1],
+                         rsd_rule=settings.get('rsd_rule',RSD_COMPLETE))
         return {'valid':True,'summary':result['processing_rule'],'details':{k:v for k,v in result.items() if k!='preview'},'columns':['原始行','编号','标签',*result['columns'],'FC','P'],'rows':[[None if isinstance(x,float) and not math.isfinite(x) else x for x in row] for row in result['preview']]}
     if key in {'volcano','acetyl_volcano'} and Path(inputs.get('preprocess_dir' if key=='volcano' else 'acetyl_dir','')).is_file():
         from app.graph_custom_volcano import read_custom_volcano, custom_thresholds
@@ -177,12 +195,7 @@ def check_module(key, value):
         pro,ace=_verify_inputs(inputs.get('preprocess_dir',''),inputs.get('acetyl_dir',''),key)
         paths=[pro.run_dir/('pro_centered.xlsx' if key in {'gene_venn','composition'} else 'pro_DE.xlsx'),ace.run_dir/'ace_pro_merged.xlsx']
         if key=='composition': paths.append(ace.run_dir/'ace.xlsx')
-        previews=[]
-        for path in paths:
-            info=table({'path':str(path),'header_row':2 if path.name=='ace.xlsx' else 1})
-            if info['needs_sheet']:
-                info=table({'path':str(path),'sheet':info['sheets'][0],'header_row':2 if path.name=='ace.xlsx' else 1})
-            previews.append(info)
+        previews=[_fixed_preview(path, 2 if path.name=='ace.xlsx' else 1) for path in paths]
         return {'valid':True,'summary':'原联合图输入定位器检查通过。按原固定工作表和列读取，不要求来源绑定。','tables':previews}
     if key=='site_volcano':
         from app.graph_site import load_site_count_result
@@ -209,10 +222,7 @@ def check_module(key, value):
             if not candidates: raise PipelineError('目录中没有可预览表格：'+str(p))
             p=candidates[0]
         if not p.is_file(): raise PipelineError('输入不存在：'+str(p))
-        info=table({'path':str(p),'header_row':2 if key=='site_count' else 1})
-        if info['needs_sheet']:
-            info=table({'path':str(p),'sheet':info['sheets'][0],'header_row':2 if key=='site_count' else 1})
-        previews.append(info)
+        previews.append(_fixed_preview(p, 2 if key=='site_count' else 1))
     if not previews: raise PipelineError('请选择模块输入。')
     return {'valid':True,'summary':'固定格式输入已读取。完整字段及数值校验由原运行器执行；不新增或改变列含义。','tables':previews}
 

@@ -25,13 +25,16 @@ class DatasetWorkflowTests(unittest.TestCase):
         workflow._CHART_REGISTRY.clear()
         workflow._CHART_REGISTRY.update(self.charts)
 
-    def test_two_datasets_share_six_chart_keys_and_preserve_all_legacy_parameters(self) -> None:
+    def test_two_datasets_share_eight_chart_keys_and_preserve_all_legacy_parameters(self) -> None:
         self.assertEqual([s.key for s in workflow.dataset_catalog()], ["protein", "acetyl"])
         old = {s.key: s for s in catalog()}
         for dataset in workflow.dataset_catalog():
             charts = workflow.chart_catalog(dataset.key)
             self.assertEqual(tuple(s.key for s in charts), dataset.supported_charts)
-            self.assertEqual(len(charts), 6)
+            self.assertEqual([c.key for c in charts], [
+                "volcano", "pca", "pearson", "rsd", "intensity_boxplot",
+                "sample_detection", "heatmap_six", "heatmap_mean",
+            ])
             for chart in charts:
                 legacy_key = workflow.resolve_graph_key(dataset.key, chart.key)
                 self.assertEqual(workflow.dataset_from_legacy_graph(legacy_key), (dataset.key, chart.key))

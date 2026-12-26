@@ -38,7 +38,7 @@ class PresetBatchTests(unittest.TestCase):
         context.start()
         self.addCleanup(context.stop)
 
-    def _summary(self, source, dataset):
+    def _summary(self, source, dataset, *, sample_qc=(), cancel_event=None):
         folder = self.root / (source.run_dir.name + "-summary")
         folder.mkdir(exist_ok=True)
         data = folder / "plot_data.csv"

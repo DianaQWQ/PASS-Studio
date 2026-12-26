@@ -15,6 +15,9 @@ from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from app.acetylation import load_acetyl_preprocess_result
+from app.matrix_input import (
+    KINDS as GRAPH_KINDS, CustomMatrix, QC_GENE, QC_SITE, RSD_COMPANY, RSD_COMPLETE, SAMPLE_QC_KINDS,
+)
 from app.proteomics import (
     RUNS_DIR,
     PipelineError,
@@ -24,7 +27,6 @@ from app.proteomics import (
     load_preprocess_result,
 )
 
-GRAPH_KINDS = ("pca", "pearson", "rsd", "heatmap_six", "heatmap_mean")
 GRAPH_DATASETS = ("protein", "acetyl")
 GRAPH_MATRIX_FILES = {
     "图像 PNG": "graph.png",
@@ -119,14 +121,14 @@ def _pca_settings(settings: dict[str, str], dataset: str) -> dict[str, str]:
     return selected
 
 
-def _rsd_settings(settings: dict[str, str]) -> dict[str, str]:
+def _qc_settings(kind: str, dataset: str, settings: dict[str, str]) -> dict[str, str]:
     # The user's reference boxplots are title-free by default. An entered
     # title is still supported, including through saved graph presets.
     selected = {
         "title": str(settings.get("title", "")),
         "dpi": str(settings.get("dpi", "300")),
-        "width_in": str(settings.get("width_in", "4.2")),
-        "height_in": str(settings.get("height_in", "3.8")),
+        "width_in": str(settings.get("width_in", "4.2" if kind == "rsd" else "7")),
+        "height_in": str(settings.get("height_in", "3.8" if kind == "rsd" else "4.6")),
         "font_size": str(settings.get("font_size", "10")),
     }
     for key, low, high, integer in (
@@ -138,11 +140,19 @@ def _rsd_settings(settings: dict[str, str]) -> dict[str, str]:
         try:
             value = float(selected[key])
         except (TypeError, ValueError) as exc:
-            raise PipelineError(f"RSD 参数 {key} 必须是数字。") from exc
+            raise PipelineError(f"质控绘图参数 {key} 必须是数字。") from exc
         if not math.isfinite(value) or not low <= value <= high or (
             integer and value != int(value)
         ):
-            raise PipelineError(f"RSD 参数 {key} 超出允许范围。")
+            raise PipelineError(f"质控绘图参数 {key} 超出允许范围。")
+    if kind == "rsd":
+        selected["rsd_rule"] = settings.get("rsd_rule", RSD_COMPLETE)
+        if selected["rsd_rule"] not in (RSD_COMPLETE, RSD_COMPANY):
+            raise PipelineError("未知的 RSD 计算口径。")
+    elif dataset == "acetyl":
+        selected["qc_level"] = settings.get("qc_level", QC_SITE)
+        if selected["qc_level"] not in (QC_SITE, QC_GENE):
+            raise PipelineError("未知的乙酰化质控层级。")
     return selected
 
 
@@ -175,11 +185,6 @@ def _pearson_settings(settings: dict[str, str]) -> dict[str, str]:
 def _new_pca_run_dir(dataset):
     from app.output_paths import new_run_dir
     return new_run_dir('pca', dataset=dataset, root=RUNS_DIR)
-
-
-def _new_rsd_run_dir(dataset):
-    from app.output_paths import new_run_dir
-    return new_run_dir('rsd', dataset=dataset, root=RUNS_DIR)
 
 
 def _new_pearson_run_dir(dataset):
@@ -408,7 +413,8 @@ def _run_python_pearson(
     )
 
 
-def _run_python_rsd(
+def _run_python_qc(
+    kind: str,
     source: RunResult,
     dataset: str,
     settings: dict[str, str],
@@ -418,15 +424,23 @@ def _run_python_rsd(
     import numpy
     import openpyxl
 
-    from app.rsd_compute import compute_rsd_data
+    from app.rsd_compute import compute_rsd_data, read_qc_input
     from app.rsd_style import render_rsd_style
+    from app.sample_qc import draw_sample_qc
+    from app.output_paths import new_run_dir
 
-    selected = _rsd_settings(settings)
+    selected = _qc_settings(kind, dataset, settings)
+    custom = isinstance(source, CustomMatrix)
+    if custom:
+        selected.pop("qc_level", None)
+    site_source = not custom and dataset == "acetyl" and (
+        selected.get("rsd_rule") == RSD_COMPANY or selected.get("qc_level") == QC_SITE
+    )
     if cancel_event is not None and cancel_event.is_set():
         raise PipelineError("本次分析已取消。")
     source_files = _python_matrix_source_files(source, dataset)
     before = _source_hashes(source_files)
-    run_dir = _new_rsd_run_dir(dataset)
+    run_dir = new_run_dir(kind, dataset=dataset, root=RUNS_DIR)
     settings_file = run_dir / "settings.csv"
     with settings_file.open("x", encoding="utf-8-sig", newline="") as handle:
         writer = csv.writer(handle)
@@ -434,35 +448,43 @@ def _run_python_rsd(
         writer.writerows(selected.items())
 
     try:
-        data_csv, details = compute_rsd_data(source, dataset, run_dir)
-        if cancel_event is not None and cancel_event.is_set():
-            raise PipelineError("本次分析已取消。")
+        extra_files = {}
+        if kind == "rsd":
+            data_csv, details = compute_rsd_data(source, dataset, run_dir, selected["rsd_rule"])
+            outputs = render_rsd_style(
+                data_csv, run_dir,
+                title=selected["title"] or (RSD_COMPANY if selected["rsd_rule"] == RSD_COMPANY else ""),
+                case_group=details["case_group"], control_group=details["control_group"],
+                dpi=int(float(selected["dpi"])),
+                width_in=float(selected["width_in"]), height_in=float(selected["height_in"]),
+                font_size=float(selected["font_size"]),
+                detection_counts={
+                    details[f"{role}_group"]: tuple(map(int, details[f"{role}_detection_counts"].split("|")))
+                    for role in ("case", "control")
+                },
+                maximum_percent=60 if selected["rsd_rule"] == RSD_COMPANY else None,
+            )
+            extra_files["RSD 检出覆盖 CSV"] = run_dir / "rsd_coverage.csv"
+        else:
+            qc = read_qc_input(source, dataset, sites=site_source, sample_plot=True)
+            data_csv, outputs, details = draw_sample_qc(qc, kind, run_dir, selected)
         if data_csv != run_dir / "plot_data.csv":
-            raise PipelineError("RSD 计算模块返回了无效的数据表路径。")
-        if Path(details["source_workbook"]).resolve() != source_files[
+            raise PipelineError("质控模块返回了无效的数据表路径。")
+        if not site_source and Path(details["source_workbook"]).resolve() != source_files[
             "source_workbook_md5"
         ][0].resolve():
-            raise PipelineError("RSD 计算模块使用的工作簿与已校验输入不一致。")
-        outputs = render_rsd_style(
-            data_csv,
-            run_dir,
-            title=selected["title"],
-            case_group=details["case_group"],
-            control_group=details["control_group"],
-            dpi=int(float(selected["dpi"])),
-            width_in=float(selected["width_in"]),
-            height_in=float(selected["height_in"]),
-            font_size=float(selected["font_size"]),
-        )
+            raise PipelineError("质控模块使用的工作簿与已校验输入不一致。")
         if cancel_event is not None and cancel_event.is_set():
             raise PipelineError("本次分析已取消。")
         if _source_hashes(source_files) != before:
-            raise PipelineError("RSD 输入文件在运行期间发生变化。")
+            raise PipelineError("质控输入文件在运行期间发生变化。")
+        if _md5(Path(details["source_workbook"])) != details["source_workbook_md5"]:
+            raise PipelineError("实际使用的强度表在绘图期间发生变化。")
         manifest = {
             "status": "complete",
             "module": "graph_matrix",
             "stage": "graph_matrix",
-            "kind": "rsd",
+            "kind": kind,
             "dataset": dataset,
             "calculation": "python",
             "renderer": "python",
@@ -470,11 +492,7 @@ def _run_python_rsd(
             "source_dir": str(source.run_dir),
             **before,
             **{key: str(value) for key, value in details.items()},
-            "title": selected["title"],
-            "dpi": selected["dpi"],
-            "width_in": selected["width_in"],
-            "height_in": selected["height_in"],
-            "font_size": selected["font_size"],
+            **selected,
             "python_version": sys.version.split()[0],
             "numpy_version": numpy.__version__,
             "openpyxl_version": openpyxl.__version__,
@@ -485,6 +503,8 @@ def _run_python_rsd(
             "graph_pdf_md5": _md5(outputs["pdf"]),
             "graph_svg_md5": _md5(outputs["svg"]),
         }
+        if kind == "rsd":
+            manifest["rsd_coverage_md5"] = _md5(extra_files["RSD 检出覆盖 CSV"])
         info_file = run_dir / "run_info.tsv"
         with info_file.open("x", encoding="utf-8", newline="") as handle:
             writer = csv.writer(handle, delimiter="\t")
@@ -493,7 +513,7 @@ def _run_python_rsd(
     except PipelineError:
         raise
     except Exception as exc:
-        raise PipelineError(f"Python RSD 运行失败：{exc}") from exc
+        raise PipelineError(f"Python 质控图运行失败：{exc}") from exc
 
     return RunResult(
         run_dir=run_dir,
@@ -505,8 +525,9 @@ def _run_python_rsd(
             "绘图数据 CSV": data_csv,
             "参数快照 CSV": settings_file,
             "运行记录 TSV": info_file,
+            **extra_files,
         },
-        log=(f"Python RSD 完成：{dataset}，{details['plotted_rows']} 个有效点。"),
+        log=f"质控图完成：{kind}，{details['intensity_label']}，{details['plotted_rows']} 条绘图记录。",
     )
 
 
@@ -546,11 +567,7 @@ def run_matrix_graph(
 ) -> RunResult:
     """Create one figure in a fresh run directory without modifying source files.
 
-    ``kind`` is pca, pearson, rsd, heatmap_six or heatmap_mean.
-    ``dataset`` is protein or acetyl. Optional settings are ``title``,
-    ``top_n``, ``dpi``, ``width_in``, ``height_in``, ``font_size`` and
-    ``ellipse_level``.
-    PCA, RSD and Pearson use Python. The two heatmaps use R.
+    PCA and the quality control figures use Python. The two heatmaps use R.
     """
     if kind not in GRAPH_KINDS:
         raise PipelineError(f"不支持的矩阵图类型：{kind}")
@@ -558,33 +575,44 @@ def run_matrix_graph(
         raise PipelineError(f"不支持的数据类型：{dataset}")
     if not source_dir:
         raise PipelineError("请选择已完成的数据预处理结果目录。")
+    settings = settings or {}
+    if not isinstance(settings, dict):
+        raise PipelineError("绘图设置必须是键值表。")
     if input_options is not None:
         from app.matrix_input import load_matrix
-        source = load_matrix(source_dir, input_options, kind, cancel_event)
+        source = load_matrix(
+            source_dir, input_options, kind, cancel_event,
+            rsd_rule=settings.get("rsd_rule", RSD_COMPLETE),
+        )
     else:
         source = (
             load_preprocess_result(source_dir)
             if dataset == "protein"
             else load_acetyl_preprocess_result(source_dir)
         )
-    settings = settings or {}
-    if not isinstance(settings, dict):
-        raise PipelineError("绘图设置必须是键值表。")
     allowed = {"title", "top_n", "dpi", "width_in", "height_in",
                "font_size", "ellipse_level"}
+    if kind == "rsd":
+        allowed.add("rsd_rule")
+    if kind in SAMPLE_QC_KINDS and dataset == "acetyl":
+        allowed.add("qc_level")
     unknown = set(settings) - allowed
     if unknown:
         raise PipelineError("未知矩阵图设置：" + "、".join(sorted(unknown)))
     if input_options is not None and kind.startswith('heatmap_'):
         return _run_custom_heatmap(kind, source, dataset, settings, cancel_event)
+    if kind in ("rsd", *SAMPLE_QC_KINDS):
+        result = _run_python_qc(kind, source, dataset, settings, cancel_event)
+        if input_options is not None:
+            from app.matrix_input import finish
+            return finish(result, source)
+        return result
     if input_options is not None:
         from app.matrix_input import finish
-        runner = {'pca': _run_python_pca, 'pearson': _run_python_pearson, 'rsd': _run_python_rsd}[kind]
+        runner = {'pca': _run_python_pca, 'pearson': _run_python_pearson}[kind]
         return finish(runner(source, dataset, settings, cancel_event), source)
     if kind == "pca":
         return _run_python_pca(source, dataset, settings, cancel_event)
-    if kind == "rsd":
-        return _run_python_rsd(source, dataset, settings, cancel_event)
     if kind == "pearson":
         return _run_python_pearson(source, dataset, settings, cancel_event)
     with TemporaryDirectory(prefix="proms-pass-matrix-") as temp_name:

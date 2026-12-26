@@ -7,7 +7,7 @@ from app.result_figures import DATASETS
 from app.results_library import _component, native_path
 
 
-TEMPLATE_META = '<meta name="proms-report-template-version" content="5">'
+TEMPLATE_META = '<meta name="proms-report-template-version" content="6">'
 
 STYLES = """
 :root{color-scheme:light;--ink:#152b30;--muted:#475e63;--accent:#145849;
@@ -135,20 +135,22 @@ ARTIFACTS = (
     ("figures", "其他结果图"),
 )
 
-QUALITY = {"pca", "pearson", "rsd", "generic_pca", "generic_pearson", "generic_rsd"}
+QUALITY = {"pca", "pearson", "rsd", "intensity_boxplot", "sample_detection", "generic_pca", "generic_pearson", "generic_rsd"}
 HEATMAP = {"heatmap_six", "heatmap_mean", "generic_heatmap", "generic_mean_heatmap"}
 DIFFERENTIAL = {"volcano", "generic_volcano", "summary_bar", "site_volcano"}
 DIFFERENTIAL_HEATMAP = {"heatmap_six", "heatmap_mean"}
 DIRECTIONS = {"up": "上调", "down": "下调", "both": "上下调", "all": "全部"}
 
 PLOT_TABLES = {
-    "summary_bar": {"plot_data.csv": "上下调数量 · 统计数据"},
+    "summary_bar": {"plot_data.csv": "上下调数量 · 分来源统计数据"},
     "volcano": {"volcano_data.csv": "火山图 · FC、P 值及差异分类",
                 "acetyl_volcano_data.csv": "乙酰化火山图 · FC、P 值及差异分类"},
     "site_volcano": {"site_volcano_data.csv": "位点数量火山图 · 位点数和变化量"},
     "pca": {"plot_data.csv": "PCA · 样本坐标"},
     "pearson": {"plot_data.csv": "Pearson · 样本相关系数"},
-    "rsd": {"plot_data.csv": "RSD · 各组重复性数值"},
+    "rsd": {"plot_data.csv": "RSD · 各组重复性数值", "rsd_coverage.csv": "RSD · 检出覆盖与纳入数"},
+    "intensity_boxplot": {"plot_data.csv": "样本强度 · 正值与 log10 绘图数据"},
+    "sample_detection": {"plot_data.csv": "样本检出数 · 正值、零值与缺失数"},
     "heatmap_six": {"plot_data.csv": "六样本热图 · 样本值与标准化值"},
     "heatmap_mean": {"plot_data.csv": "组均值热图 · 分组均值及绘图值"},
     "generic_volcano": {"volcano_data.csv": "火山图 · FC、P 值及差异分类"},
@@ -163,9 +165,9 @@ PLOT_TABLES = {
                       "venn_membership.csv": "Venn 图 · 集合成员"},
     "nine_quadrant": {"plot_data.csv": "九象限图 · 变化量及象限分类"},
     "gene_venn": {"plot_data.csv": "鉴定基因 Venn 图 · 集合数据"},
-    "de_venn": {"plot_data.csv": "差异基因 Venn 图 · 集合数据"},
+    "de_venn": {"plot_data.csv": "差异基因 Venn 图 · 集合与来源数据"},
     "composition": {"plot_data.csv": "数据组成 · 各层级数量"},
-    "de_bar": {"plot_data.csv": "差异基因数量 · 分组统计"},
+    "de_bar": {"plot_data.csv": "差异基因数量 · 分组及来源统计"},
     "enzyme_coverage": {"plot_data.csv": "酶家族覆盖 · 分组统计"},
     "enzyme_scatter_protein": {"plot_data.csv": "酶蛋白表达 · 散点数据"},
     "enzyme_scatter_acetyl": {"plot_data.csv": "酶乙酰化 · 散点数据"},
@@ -268,11 +270,33 @@ def primary_files(task, folder, preview_folder, href, export_table):
     }
 
 
+def _optional_nonnegative(metrics, key):
+    raw = metrics.get(key)
+    if raw in (None, ""):
+        return None
+    try:
+        value = int(raw)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return value if value >= 0 else None
+
+
+def _pair_cell(up, down):
+    return f'<span class="up">{up:,}</span> / <span class="down">{down:,}</span>'
+
+
 def counts_table(records):
-    rows = []
+    summary_by_source = {}
     for record in records:
         metrics = record.get("metrics", {})
-        if metrics.get("stage") not in {"preprocess", "acetyl"}:
+        if metrics.get("stage") == "summary_bar" and metrics.get("source_run_dir"):
+            summary_by_source[str(native_path(metrics["source_run_dir"]))] = metrics
+
+    parsed = []
+    for record in records:
+        metrics = record.get("metrics", {})
+        stage = metrics.get("stage")
+        if stage not in {"preprocess", "acetyl"}:
             continue
         try:
             kept, up, down = (int(metrics[key]) for key in ("kept_rows", "up_rows", "down_rows"))
@@ -280,22 +304,130 @@ def counts_table(records):
             continue
         if min(kept, up, down) < 0 or up + down > kept:
             continue
-        dataset = "蛋白组" if metrics["stage"] == "preprocess" else "乙酰化组"
-        name = comparison(metrics) or record.get("label", "")
+
+        sibling = {}
+        if record.get("source_dir"):
+            sibling = summary_by_source.get(str(native_path(record["source_dir"])), {})
+        merged = {**sibling, **metrics}
+        case_specific = _optional_nonnegative(merged, "case_specific_rows")
+        control_specific = _optional_nonnegative(merged, "control_specific_rows")
+        has_specific = case_specific is not None and control_specific is not None
+        uncorrected_rows = _optional_nonnegative(merged, "uncorrected_rows") if stage == "acetyl" else None
+        uncorrected_up = _optional_nonnegative(merged, "uncorrected_up_rows") if stage == "acetyl" else None
+        uncorrected_down = _optional_nonnegative(merged, "uncorrected_down_rows") if stage == "acetyl" else None
+        if stage == "acetyl" and uncorrected_rows == 0 and uncorrected_up is None and uncorrected_down is None:
+            uncorrected_up = uncorrected_down = 0
+
+        final_up = final_down = None
+        if has_specific:
+            if stage == "preprocess":
+                final_up = up + case_specific
+                final_down = down + control_specific
+            elif uncorrected_up is not None and uncorrected_down is not None:
+                final_up = up + case_specific + uncorrected_up
+                final_down = down + control_specific + uncorrected_down
+            elif uncorrected_rows is None:
+                final_up = up + case_specific
+                final_down = down + control_specific
+            recorded_up = _optional_nonnegative(merged, "final_up_rows")
+            recorded_down = _optional_nonnegative(merged, "final_down_rows")
+            if recorded_up is not None and final_up is not None and recorded_up != final_up:
+                final_up = None
+            if recorded_down is not None and final_down is not None and recorded_down != final_down:
+                final_down = None
+
         threshold = "，".join(f"{operator}{metrics[key]}" for key, operator in (
             ("up_fc", "上调 FC ≥ "), ("down_fc", "下调 FC ≤ "), ("p_threshold", "P < ")
         ) if metrics.get(key) not in (None, ""))
-        rows.append(f'<tr><th scope="row">{text(name)}<br><span class="muted">{dataset}</span></th><td class="num">{kept:,}</td>'
-                    f'<td class="num up">{up:,}</td><td class="num down">{down:,}</td>'
-                    f'<td>{text(threshold or "—")}</td></tr>')
-    if not rows:
+        if not threshold and stage == "acetyl":
+            threshold = "上调 FC ≥ 1.5，下调 FC ≤ 0.667，P < 0.05"
+        parsed.append({
+            "stage": stage,
+            "dataset": "蛋白组" if stage == "preprocess" else "乙酰化组",
+            "name": comparison(metrics) or record.get("label", ""),
+            "kept": kept, "up": up, "down": down,
+            "has_specific": has_specific,
+            "case_specific": case_specific, "control_specific": control_specific,
+            "uncorrected_rows": uncorrected_rows,
+            "uncorrected_up": uncorrected_up, "uncorrected_down": uncorrected_down,
+            "final_up": final_up, "final_down": final_down,
+            "threshold": threshold or "—",
+        })
+    if not parsed:
         return ""
+
+    if not any(item["has_specific"] for item in parsed):
+        rows = [
+            f'<tr><th scope="row">{text(item["name"])}<br><span class="muted">{item["dataset"]}</span></th>'
+            f'<td class="num">{item["kept"]:,}</td>'
+            f'<td class="num up">{item["up"]:,}</td><td class="num down">{item["down"]:,}</td>'
+            f'<td>{text(item["threshold"])}</td></tr>'
+            for item in parsed
+        ]
+        return (
+            '<div class="table-scroll panel" role="region" aria-label="差异分析统计" tabindex="0">'
+            '<table><thead><tr><th scope="col">组别</th><th scope="col" class="num">纳入筛选</th>'
+            '<th scope="col" class="num">上调</th><th scope="col" class="num">下调</th>'
+            '<th scope="col">本次阈值</th></tr></thead>'
+            f'<tbody>{"".join(rows)}</tbody></table></div>'
+        )
+
+    show_uncorrected = any(item["stage"] == "acetyl" and item["has_specific"] for item in parsed)
+    headers = [
+        '<th scope="col">组别</th>',
+        '<th scope="col" class="num">常规比较</th>',
+        '<th scope="col" class="num">常规差异（上 / 下）</th>',
+        '<th scope="col" class="num">组特异（实验 / 对照）</th>',
+    ]
+    if show_uncorrected:
+        headers.append('<th scope="col" class="num">未校正补充（上 / 下）</th>')
+    headers.extend((
+        '<th scope="col" class="num">最终上调</th>',
+        '<th scope="col" class="num">最终下调</th>',
+        '<th scope="col">本次阈值</th>',
+    ))
+
+    rows = []
+    for item in parsed:
+        specific_cell = (
+            _pair_cell(item["case_specific"], item["control_specific"])
+            if item["has_specific"] else "—"
+        )
+        cells = [
+            f'<th scope="row">{text(item["name"])}<br><span class="muted">{item["dataset"]}</span></th>',
+            f'<td class="num">{item["kept"]:,}</td>',
+            f'<td class="num">{_pair_cell(item["up"], item["down"])}</td>',
+            f'<td class="num">{specific_cell}</td>',
+        ]
+        if show_uncorrected:
+            if item["stage"] != "acetyl" or not item["has_specific"]:
+                uncorrected_cell = "—"
+            elif item["uncorrected_up"] is not None and item["uncorrected_down"] is not None:
+                uncorrected_cell = _pair_cell(item["uncorrected_up"], item["uncorrected_down"])
+            elif item["uncorrected_rows"] is not None:
+                uncorrected_cell = f'共 {item["uncorrected_rows"]:,}（见总览）'
+            else:
+                uncorrected_cell = "—"
+            cells.append(f'<td class="num">{uncorrected_cell}</td>')
+        final_up_cell = f'<strong>{item["final_up"]:,}</strong>' if item["final_up"] is not None else "—"
+        final_down_cell = f'<strong>{item["final_down"]:,}</strong>' if item["final_down"] is not None else "—"
+        cells.extend((
+            f'<td class="num up">{final_up_cell}</td>',
+            f'<td class="num down">{final_down_cell}</td>',
+            f'<td>{text(item["threshold"])}</td>',
+        ))
+        rows.append(f'<tr>{"".join(cells)}</tr>')
+
+    note = (
+        "说明：最终合计 = 常规（或蛋白校正后）差异 + 组特异检出（实验组计入上调、对照组计入下调）+ 乙酰化未校正补充比较。"
+        if show_uncorrected else
+        "说明：最终合计 = 常规差异 + 组特异检出（实验组特异计入上调，对照组特异计入下调）。"
+    )
     return (
         '<div class="table-scroll panel" role="region" aria-label="差异分析统计" tabindex="0">'
-        '<table><thead><tr><th scope="col">组别</th><th scope="col" class="num">纳入筛选</th>'
-        '<th scope="col" class="num">上调</th><th scope="col" class="num">下调</th>'
-        '<th scope="col">本次阈值</th></tr></thead>'
+        f'<table><thead><tr>{"".join(headers)}</tr></thead>'
         f'<tbody>{"".join(rows)}</tbody></table></div>'
+        f'<p class="muted" style="margin:6px 2px 10px">{note}</p>'
     )
 
 

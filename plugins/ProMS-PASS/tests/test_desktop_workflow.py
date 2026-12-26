@@ -170,6 +170,21 @@ class DesktopWorkflowTests(unittest.TestCase):
         with patch.dict(os.environ,{'PROMS_PASS_RSCRIPT':str(chosen)}), patch('app.proteomics.BUNDLED_R_HOME',bundled):
             self.assertEqual(find_rscript(),chosen.resolve())
 
+    def test_studio_r_follows_bundled_r_and_precedes_path(self):
+        studio = self.root / 'studio' / 'bin' / 'x64' / 'Rscript.exe'
+        studio.parent.mkdir(parents=True)
+        studio.touch()
+        bundled = self.root / 'bundled'
+        local = bundled / 'bin' / 'x64' / 'Rscript.exe'
+        with patch('app.proteomics.BUNDLED_R_HOME', bundled), patch.dict(os.environ, {'PROMS_PASS_RSCRIPT': ''}):
+            for path in (studio, studio.parents[2]):
+                with self.subTest(path=path), patch.dict(os.environ, {'PASS_R_EXE': str(path)}):
+                    self.assertEqual(find_rscript(), studio.resolve())
+            local.parent.mkdir(parents=True)
+            local.touch()
+            with patch.dict(os.environ, {'PASS_R_EXE': str(studio)}):
+                self.assertEqual(find_rscript(), local.resolve())
+
     def test_configuration_rejects_unregistered_fields_and_chart_parameters(self):
         with self.assertRaisesRegex(PipelineError,'版本'): recipe({**self.config,'schema_version':2})
         with self.assertRaisesRegex(PipelineError,'未知参数'): recipe({**self.config,'analysis':{'email':'private@example.invalid'}})
@@ -254,6 +269,76 @@ class DesktopWorkflowTests(unittest.TestCase):
         self.assertEqual({item['source_dir'] for item in result},{str(self.root/'protein_pca'),str(self.root/'protein_rsd')})
         self.assertTrue(any('PCA' in item['label'] for item in result))
         self.assertEqual({path for item in result for path in item['figure_files']},{str(self.root/module/'plot.png') for module in ('protein_pca','protein_rsd')})
+
+    def test_overview_first_workbooks_open_primary_data_sheet_and_allow_switching_to_overview(self):
+        pro_de = self.root / 'pro_DE.xlsx'
+        book = Workbook()
+        overview = book.active
+        overview.title = '蛋白组统计总览'
+        overview['B2'] = '蛋白组统计总览'
+        overview['B6'], overview['C6'], overview['D6'], overview['E6'], overview['F6'], overview['G6'] = (
+            '比较口径', '条目数', '上调', '下调', '未达阈值', '无法计算'
+        )
+        overview['B7'], overview['C7'], overview['D7'], overview['E7'], overview['F7'], overview['G7'] = (
+            '常规差异比较', 10, 2, 3, 5, 0
+        )
+        overview['B9'], overview['D9'], overview['E9'] = '最终合计（含组特异）', 4, 6
+        data_sheet = book.create_sheet('All')
+        data_sheet.append(['Protein accession', 'Gene name', *self.columns, 'FC (SCRaV/Con)', 'P-value'])
+        data_sheet.append(['XP_001', 'Gene1', 10, 12, 14, 4, 5, 6, 2.4, 0.01])
+        book.create_sheet('Up').append(['Protein accession', 'Gene name'])
+        book.create_sheet('实验组特异检出').append(['Protein accession', 'Gene name'])
+        book.save(pro_de)
+
+        ace_merged = self.root / 'ace_pro_merged.xlsx'
+        ace_book = Workbook()
+        ace_overview = ace_book.active
+        ace_overview.title = '乙酰化统计总览'
+        ace_overview['B2'] = '乙酰化统计总览'
+        ace_overview['B7'], ace_overview['C7'], ace_overview['D7'], ace_overview['E7'] = (
+            '比较口径', '基因数', '上调', '下调'
+        )
+        ace_overview['B11'], ace_overview['D11'], ace_overview['E11'] = '最终合计（三项来源）', 9, 15
+        ace_book.create_sheet('Merged_Data').append(['ACE protein accession', 'Gene name', 'FC (Corrected)', 'P-value (Corrected)'])
+        ace_filtered = ace_book.create_sheet('All_Filtered')
+        ace_filtered.append(['ACE protein accession', 'Gene name', 'FC (Corrected)', 'P-value (Corrected)'])
+        ace_filtered.append(['XP_101', 'AceGene1', 2.0, 0.02])
+        ace_book.save(ace_merged)
+
+        blank_other = self.root / 'blank_header.xlsx'
+        blank_book = Workbook()
+        blank_book.active.title = 'CustomSheet'
+        blank_book.active['B2'] = 'not row 1'
+        blank_book.save(blank_other)
+
+        store = TableStore()
+        pro_default = store.view(pro_de)
+        self.assertEqual(pro_default['sheet'], 'All')
+        self.assertEqual(pro_default['sheets'][0], '蛋白组统计总览')
+        self.assertEqual(pro_default['rows'][0][:2], ['XP_001', 'Gene1'])
+
+        pro_summary = store.view(pro_de, {'sheet': '蛋白组统计总览'})
+        self.assertEqual(pro_summary['sheet'], '蛋白组统计总览')
+        self.assertEqual(pro_summary['columns'], ['B 列', 'C 列', 'D 列', 'E 列', 'F 列', 'G 列'])
+        self.assertIn(['最终合计（含组特异）', None, 4, 6, None, None], pro_summary['rows'])
+        pro_search = store.view(pro_de, {'sheet': '蛋白组统计总览', 'query': '最终合计'})
+        self.assertEqual(pro_search['total'], 1)
+
+        pro_explicit_header = store.view(pro_de, {'sheet': '蛋白组统计总览', 'header_row': 6})
+        self.assertEqual(pro_explicit_header['columns'][1:], ['比较口径', '条目数', '上调', '下调', '未达阈值', '无法计算'])
+
+        ace_default = store.view(ace_merged)
+        self.assertEqual(ace_default['sheet'], 'All_Filtered')
+        self.assertEqual(ace_default['sheets'][0], '乙酰化统计总览')
+        self.assertEqual(ace_default['rows'], [['XP_101', 'AceGene1', 2.0, 0.02]])
+
+        ace_summary = store.view(ace_merged, {'sheet': '乙酰化统计总览'})
+        self.assertEqual(ace_summary['sheet'], '乙酰化统计总览')
+        self.assertEqual(ace_summary['columns'], ['B 列', 'C 列', 'D 列', 'E 列'])
+        self.assertIn(['最终合计（三项来源）', None, 9, 15], ace_summary['rows'])
+
+        with self.assertRaisesRegex(PipelineError, '所选表头为空'):
+            store.view(blank_other)
 
 
 if __name__ == '__main__': unittest.main()

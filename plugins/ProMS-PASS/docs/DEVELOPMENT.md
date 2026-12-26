@@ -4,13 +4,17 @@
 
 ## 接手项目先看什么
 
-1. 本轮工作目录为 `D:\xukaiqi\ProMS-PASS`，保留原 `D:\ProMS PASS\workspace`，而非只读参考 `C:\Users\dianaqwq\OneDrive\shiyan\毕设\figure`。
+1. 在 `DianaQWQ/PASS-Studio` 的 `plugins/ProMS-PASS` 开发。先同步统一仓库主线，旧独立工作区和发行目录仅供追溯。
 2. 读取 AGENTS、README，再按任务查本文或 METHODS。历史文档和实验脚本不能代替当前需求。
 3. 查看本地 Git 改动及用户正在进行的工作，不覆盖其他对话的未提交内容。修改前备份要改的文件。
 4. 明确改的是输入适配、统计、绘图还是界面；只改视觉不改 FC/P、样本筛选或基因集合。
 5. 用对应测试验证，保留来源和输出校验。需要打包、切换软件入口、推送或发布时，应在用户授权范围内进行。
 
 ## 版本与本地位置
+
+版本从 `app/version.py` 读取。统一仓库已补齐 v2026.12.03.1 的源码、前端和测试。正式包清单覆盖 `app`、`R`、`scripts`、`config`。核对历史包时先比较原文件哈希，再排除 Git 换行差异并单独核对前端构建产物。该版发布后，`app/proteomics.py` 增加了 `PASS_R_EXE` 兼容，查找顺序为手动指定、内置 R、Studio 配置、系统环境。
+
+以下旧版本的路径和验证数字仅用于追溯。日常操作见[环境与源码运行](#环境与源码运行)、[测试](#测试)和[构建与发布](#构建与发布)。
 
 ### 统一结果总览（v2026.11.25.1）
 
@@ -24,7 +28,7 @@
 
 ## React 完整工作区（v2026.11.12.1）
 
-当前任务源码为 `D:\xukaiqi\ProMS-PASS`。本轮在 v2026.11.11.5 候选上继续完成，备份在 `.work/backups/react-complete-20261112-files`（包括此前未提交的候选改动与 DAVID 名称修复）。下文 v5/v4 及旧固定入口均为历史记录，不能替代本版的路径与验证。
+当时的源码为 `D:\xukaiqi\ProMS-PASS`。本轮在 v2026.11.11.5 候选上继续完成，备份在 `.work/backups/react-complete-20261112-files`（包括此前未提交的候选改动与 DAVID 名称修复）。下文 v5/v4 及旧固定入口均为历史记录，不能替代本版的路径与验证。
 
 主布局是应用导航、紧凑模块列表、配置、预览、全局性能栏。配置与预览分别滚动，拖动分隔线或用左右方向键调整宽度；窄窗默认折叠模块和性能栏。绘图按探索性、通用、富集结果、专项分组，同名原组学图合并到图形菜单，来源继续调用各自原运行器。工作台、结果库、固定左下设置和独立批处理保留，无旧 Tk 跳转或嵌入。
 
@@ -33,6 +37,8 @@
 草稿位于 settings 同级 `*-workflow-modules.json`、`*-separated-analysis.json`、`*-separated-plot.json`，均按项目与结果根目录分区。新任务的 `analysis-job.json`／`custom-job.json` 绑定运行身份；切页切模块不重启任务或监控，完成状态写入所属来源而非当前可见模块，失败／取消不会用旧成功结果回填。旧绘图主流程草稿首次载入、图形预设和历史任务参数可恢复到统一绘图表单；位置不一致的候选分析草稿按原执行模式重新归位，冲突则停止并保留原文。损坏草稿不得自动覆盖；显式重建先备份，转换时保留源文件。旧批次、预设和严格缓存契约沿用原引擎，跨版本签名不一致时仍拒绝不安全复用，不跳过检查。
 
 DAVID 自定义与原结果来源分别保存；原结果预览沿用 `select_table/apply_file`，展示全部实际列表与过滤计数。邮箱不写入草稿、预设或任务配置，需本地预览有效并明确确认才联网。结果优先显示 `DAVID_results.xlsx`，分别传递 GO/KEGG 的库来源表单；位点统计传递位点火山图，预处理传递原结果 PCA／火山图，MaxQuant 可传递标准输入至预处理。传递只更改明确目标来源，保留其已有图形参数。
+
+批处理「DAVID 在线 GO/KEGG 分析 → 预处理结果 → 指定背景文件」复用基因集选表选列控件。背景文件及其工作表、表头行、编号列位置随预设保存。选列后运行读取该列的全部编号，沿用预处理背景的编号匹配和前景包含校验。旧预设未保存选列配置时沿用原来的自动识别。单向和双向运行在各自的 DAVID 记录中保存实际背景工作表和编号列。
 
 性能栏由 App 唯一的 progress 轮询驱动。`desktop_resources` 用 Windows 只读进程 API 采样 Python 主进程和其 R 后代，唯一 PID 去重并核对进程创建时间，CPU 100% 表示一个逻辑核。内存为 RSS，包含共享页，不是任务独占物理内存；峰值是本任务期间的采样峰值，未捕获短进程显示“—”，结束后保留末次采样。阶段及 DAVID 等待时间来自原运行事件；已知步骤显示真实数量，未知进度不估算百分比／剩余时间。全局取消仍使用原事件与运行器取消机制。环境路径、依赖及开发诊断只在设置，便携版固定使用随包环境。
 
@@ -116,6 +122,8 @@ DAVID 自定义与原结果来源分别保存；原结果预览沿用 `select_ta
 | protein_pca（蛋白组 · PCA 主成分图） | 绘图 → PCA |
 | protein_pearson（蛋白组 · Pearson 相关热图） | 绘图 → Pearson |
 | protein_rsd（蛋白组 · RSD 箱线图） | 绘图 → RSD |
+| protein_intensity_boxplot、acetyl_intensity_boxplot | 绘图 → 样本强度箱线图 |
+| protein_sample_detection、acetyl_sample_detection | 绘图 → 样本检出数柱状图 |
 | protein_heatmap_six（蛋白组 · 差异热图 · 六样本） | 绘图 → 矩阵热图 |
 | protein_heatmap_mean（蛋白组 · 差异热图 · 组均值） | 绘图 → 分组均值热图 |
 | acetyl_pca（乙酰化组 · PCA 主成分图） | 绘图 → PCA |
@@ -165,7 +173,7 @@ Windows R 的临时目录不能含字面空格。_run_cli 仅为 R 子进程选�
 
 本轮最终回归 **182 项通过**，前端构建通过；原 R 火山图 PNG 逐像素、绘图 CSV 逐字节对照及三个原 Python 模板的两组 PNG 对照通过。最终便携候选在 `D:\xukaiqi\output\ProMS-PASS-portable-20261111-v4`；之前 inline-v4/inline-v4-final 是保留的中间构建，不作为交付入口。最终 EXE 的九类表单、旁侧自动显示、刷新/切换恢复、取消清图、批处理续跑补图与 1080 像素布局均通过；仅系统 PATH、中文空格 profile 下的原生 GUI、原 Python/R 全流程及 writexl 两接口读回通过，输入哈希保持不变。确切状态见随包 verification；干净 Windows 和真实在线 DAVID 本轮未执行。
 
-当前源码和便携候选版为 `2026.11.11.3`，本次修改与前端构建在 `D:\xukaiqi\ProMS-PASS` 完成。按用户后续授权构建新的独立便携包，并将源码及 ZIP 一并上传 `codex/react-general-v2026.11.11.3` 分支，不修改 main。下文 `2026.11.11.1` 为此前便携候选版，旧安装位置和发布记录继续留存。
+当时的源码和便携候选版为 `2026.11.11.3`，本次修改与前端构建在 `D:\xukaiqi\ProMS-PASS` 完成。按用户后续授权构建新的独立便携包，并将源码及 ZIP 一并上传 `codex/react-general-v2026.11.11.3` 分支，不修改 main。下文 `2026.11.11.1` 为此前便携候选版，旧安装位置和发布记录继续留存。
 
 ## 通用绘图（源码 v2026.11.11.3）
 
@@ -187,7 +195,7 @@ Windows R 的临时目录不能含字面空格。_run_cli 仅为 R 子进程选�
 
 | 位置 | 用途 |
 | --- | --- |
-| `D:\ProMS PASS\workspace` | 唯一日常源码/Git 仓库，远程为私有 `DianaQWQ/ProMS-PASS` |
+| `D:\ProMS PASS\workspace` | 历史独立源码仓库，原远程为 `DianaQWQ/ProMS-PASS` |
 | `D:\ProMS PASS\.venv` | 保留的开发环境；workspace 的 `.venv` 指向此处 |
 | `D:\ProMS PASS\releases` | 每版独立程序、便携/源码 ZIP 和验证记录；本版目录为 `2026-11-09-enrichment-sources` |
 | `D:\ProMS PASS\ProMS PASS.lnk`、`启动最新版.cmd` | 固定日常启动入口 |
@@ -239,7 +247,7 @@ MaxQuant txt + 本次 FASTA/同版参考
 本机从源码启动：
 
 ```powershell
-Set-Location 'D:\ProMS PASS\workspace'
+Set-Location (Join-Path (git rev-parse --show-toplevel) 'plugins/ProMS-PASS')
 & '.\.venv\Scripts\python.exe' -m app.desktop
 ```
 
@@ -285,7 +293,9 @@ Windows 桌面壳使用 WebView2。构建前端后，`Start-ProMS-PASS.cmd` 启�
 | --- | --- | --- |
 | protein_pca、acetyl_pca | 独立矩阵，选表/表头/编号/标签/六样本/分组/顺序/尺度 | graph_matrix.run_matrix_graph → Python PCA |
 | protein_pearson、acetyl_pearson | 同上；保留非负线性强度规则 | graph_matrix.run_matrix_graph → Python Pearson |
-| protein_rsd、acetyl_rsd | 同上；两组各 3 重复 | graph_matrix.run_matrix_graph → Python RSD |
+| protein_rsd、acetyl_rsd | 同上；两组各 3 重复，可选公司报告对照，保存检出覆盖和 RSD 值 | graph_matrix.run_matrix_graph → Python RSD |
+| protein_intensity_boxplot、acetyl_intensity_boxplot | 预处理目录或显式映射的六样本线性强度 | graph_matrix.run_matrix_graph → sample_qc |
+| protein_sample_detection、acetyl_sample_detection | 同上；逐列导出正值、零值、缺失和总数 | graph_matrix.run_matrix_graph → sample_qc |
 | protein_heatmap_six、acetyl_heatmap_six | 矩阵加 FC/P 列、尺度、比较方向及阈值 | graph_matrix.run_matrix_graph → 原 R 热图 |
 | protein_heatmap_mean、acetyl_heatmap_mean | 同上；所选尺度的组均值 | graph_matrix.run_matrix_graph → 原 R 组均值热图 |
 | volcano、acetyl_volcano | 独立 FC/P 表，选表/表头/编号/标签/FC/P/方向及原阈值 | graph_custom_volcano.run_custom_volcano |
@@ -384,6 +394,8 @@ DAVID 的 `connection_mode` 取 `system` 或 `direct`，由单次和批处理界
 
 新预处理结果的 `analysis-data.json` 使用 schema_version=1，声明数据类型、逻辑用途、相对文件/工作表、表头和 SHA256。旧结果由版本零适配器只读载入；未知版本或文件变化应停止，不回写补齐旧结果。逻辑表映射见[方法文档](METHODS.md#标准结果接口)。
 
+单次分析与批处理调用 `preprocess_summary.render_preprocess_summary` 生成预处理汇总图。它通过原矩阵绘图入口在本次汇总目录下输出两张样本质控图，批处理的图形输出归入现有汇总检查点并与统计结果独立记录。批处理仅在独立绘图使用同一输入和强度层级时跳过对应自动图。
+
 `resume.json` 是预设批处理和 DAVID 双方向任务的检查点，每个完成步骤后原子保存。预设页从当前项目索引定位未完成批次，最近任务详情可以直接关联相应检查点。续跑恢复原输入、参数和任务模式，核对引擎签名、输入内容和成功输出，再复用通过校验的步骤。每次创建新运行目录。邮箱不进入检查点。
 
 旧结果没有检查点、输入/参数/引擎改变、输出丢失或改变时，应开始新任务。新任务会引用旧成功结果，因此不得随意清理被引用目录。DAVID 只重试未完成方向，不自动重复上传；成功方向保持原分析时间，新方向采用当前响应，服务数据库更新可能带来时间差异。准备列表不算在线完成。
@@ -417,7 +429,7 @@ React 运行侧栏从桌面接口接收运行事件。计数进度用于已知�
 先跑受影响模块的测试，再在涉及共享接口时跑完整集。测试 DAVID 使用模拟服务和本地 Chart；真实实验列表的上传范围须另行获准。
 
 ```powershell
-Set-Location 'D:\ProMS PASS\workspace'
+Set-Location (Join-Path (git rev-parse --show-toplevel) 'plugins/ProMS-PASS')
 $env:PROMS_PASS_USER_SETTINGS = Join-Path $env:TEMP ('proms-test-' + [guid]::NewGuid().ToString() + '.json')
 & '.\.venv\Scripts\python.exe' -X utf8 -m unittest discover -s tests -v
 ```
@@ -430,27 +442,16 @@ R 边界测试直接用已配置的 Rscript 执行，如 `tests/test_proteomics_
 
 ## 构建与发布
 
-常规构建入口为 `packaging/build.ps1`，默认使用 workspace/dist 与 workspace/build，并拒绝覆盖已存在的程序目录。文档复制清单只携带五份核心文档，归档不进入正常使用包。
-
-本机正式版本建议指定独立目录；版本名和工作目录应换成本次新的名称：
+从已提交且干净的统一主线构建。先按上文用 `npm ci` 和 `npm run build` 在当前组件的 `frontend` 目录重建界面。复用已准备的隔离运行时，显式指定本次构建的前端和新的输出目录，避免沿用旧界面。首次准备环境见下文 `packaging/prepare_windows.py` 的说明。
 
 ```powershell
-Set-Location 'D:\ProMS PASS\workspace'
-$env:PROMS_PASS_R_HOME = 'C:\Users\dianaqwq\AppData\Local\Programs\R\R-4.6.1'
-& '.\.venv\Scripts\python.exe' -m PyInstaller '.\packaging\ProMS-PASS.spec' --distpath 'D:\ProMS PASS\releases\新版本目录' --workpath '.\.work\新版本构建'
+# 在组件目录运行，$BuildRoot 和 $OutputRoot 分别指向已准备的环境和新的输出位置
+& (Join-Path $BuildRoot 'build-env/Scripts/python.exe') .\packaging\build_portable.py --root $BuildRoot --output-root $OutputRoot --frontend .\frontend\dist
 ```
 
-直接调用 PyInstaller 只完成程序构建；还需复制用户说明、核心文档与示例，生成根目录启动入口及快捷方式，核对模块和数据文件，完成 ZIP、CRC/SHA256 及启动/正常退出检查。`packaging/make_portable_zip.py` 仅针对默认 dist 布局，不自动承担上述正式发布验收。
+核对 `release/ProMS PASS/RELEASE.json` 的版本与 `source_commit`，用独立的 `PROMS_PASS_DATA_DIR` 运行新 EXE 的 `--verify-portable` 和 `--verify-portable-ui`，检查退出码及验证记录。保留旧安装、历史记录和预设。禁止把用户偏好、邮箱、实验输入和结果打入发布包。
 
-发布检查按顺序进行：
-
-1. 确认源码范围与测试证据，保留源码哈希和变更清单；不要打包用户偏好、邮箱、预设、原始实验输入或运行结果。
-2. 构建到新目录，核对 EXE 内嵌模块及 R/scripts/config 文件与冻结源码一致，检查图像和程序。
-3. 输出 RELEASE.json、验证记录、源码/便携 ZIP 和 SHA256SUMS。实际交付程序要与记录的提交一致。
-4. 在获得授权时提交、推送已有私有仓库并发布新标签；不强推，不改写旧发布。网络中断先查询草稿和已上传资产，不盲目重复上传。
-5. 验证新包后备份并更新 current-release.txt 与固定入口。软件包根目录保留便捷启动入口；旧版本、预设和成果保留。
-
-历次 `.work` 内的打包/发布脚本包含对应日期、测试数和哈希，只是该次操作记录，不是可直接复用的通用脚本。标准脚本还没有整合完整的正式发布流水线。
+正式发布遵循仓库根目录 README 的“开发与正式发布”，使用 `scripts/release_tool.py proms-pass` 并传入 `--proms-package`。只在用户要求发版时发布。历史包和标签保持原样，不补写提交号。
 
 ## 验证基线与待办
 

@@ -34,13 +34,23 @@ main <- function() {
       if (any(nzchar(tab$label))) graph <- graph + ggrepel::geom_text_repel(ggplot2::aes(label=label),seed=1,size=3, max.overlaps=20)
     } else {
       tab$index <- factor(seq_len(nrow(tab)), levels=seq_len(nrow(tab)))
-      graph <- ggplot2::ggplot(tab,ggplot2::aes(x=index,y=y)) + ggplot2::geom_col(width=0.63,fill="#8DBAF0") +
-        ggplot2::scale_x_discrete(labels=as.character(tab$x))
+      fills <- if (nrow(tab) == 3L) c("#90BFF9", "#F94040", "#FFE0E0") else "#90BFF9"
+      tab$bar_label <- format(tab$y, trim = TRUE, scientific = FALSE)
+      graph <- ggplot2::ggplot(tab, ggplot2::aes(x = index, y = y)) +
+        ggplot2::geom_col(width = 0.64, fill = fills) +
+        ggplot2::geom_text(ggplot2::aes(label = bar_label, vjust = ifelse(y < 0, 1.35, -0.35)),
+                           family = "Arial", size = settings$font_size / ggplot2::.pt) +
+        ggplot2::scale_x_discrete(labels = as.character(tab$x)) +
+        ggplot2::scale_y_continuous(expand = ggplot2::expansion(mult =
+          c(if (any(tab$y < 0)) .12 else 0, .13)))
     }
-    graph <- graph + ggplot2::labs(title=settings$title,x=settings$x_column,y=settings$y_column) +
-      ggplot2::theme_classic(base_size=settings$font_size) +
-      ggplot2::theme(plot.title=ggplot2::element_text(hjust=0.5,face="bold"),
-                     axis.text.x=ggplot2::element_text(angle=if(kind=="generic_bar")45 else 0,hjust=if(kind=="generic_bar")1 else 0.5))
+    graph <- graph + ggplot2::labs(title=settings$title,x=settings$x_column,y=settings$y_column)
+    if (kind == "generic_bar") {
+      graph <- graph + prism_bar_theme(settings$font_size)
+    } else {
+      graph <- graph + ggplot2::theme_classic(base_size=settings$font_size) +
+        ggplot2::theme(plot.title=ggplot2::element_text(hjust=0.5,face="bold"))
+    }
     for (ext in c("png","pdf","svg")) paper_save(filename=file.path(run_dir,paste0("plot.",ext)),plot=graph,
       width=settings$width_in,height=settings$height_in,units="in",dpi=settings$dpi)
   }

@@ -21,6 +21,7 @@ from pathlib import Path
 from types import MappingProxyType
 
 from app.graphs import GraphParameter, GraphSource, GraphSpec, catalog, run_graph
+from app.matrix_input import SAMPLE_QC_KINDS
 from app.proteomics import RUNS_DIR, PipelineError, RunResult
 
 
@@ -82,7 +83,7 @@ class GraphBatchResult:
 _ADAPTERS: dict[str, DatasetAdapter] = {}
 _CHART_REGISTRY: dict[str, ChartSpec] = {}
 _REGISTRY_LOCK = threading.RLock()
-_COMMON_CHART_KEYS = ("volcano", "pca", "pearson", "rsd", "heatmap_six", "heatmap_mean")
+_COMMON_CHART_KEYS = ("volcano", "pca", "pearson", "rsd", *SAMPLE_QC_KINDS, "heatmap_six", "heatmap_mean")
 _SINGLE_DATASET_LEGACY_KEYS = frozenset(
     "volcano" if dataset == "protein" and chart == "volcano"
     else f"{dataset}_{chart}"

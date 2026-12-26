@@ -7,6 +7,7 @@ from app.output_paths import output_session
 from app.runtime_progress import emit, communicate_live
 
 import ctypes
+import csv
 import hashlib
 import os
 import subprocess
@@ -15,6 +16,7 @@ import threading
 from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
+from zipfile import BadZipFile
 
 from app.proteomics import (
     BUNDLED_R_HOME,
@@ -24,6 +26,7 @@ from app.proteomics import (
     PipelineError,
     RunResult,
     _require_file,
+    _read_manifest,
     _verified_result,
     _run_cli,
     _write_settings,
@@ -97,6 +100,43 @@ def _r_error(log: str, return_code: int) -> str:
     )
 
 
+def _finalize_preprocess_workbook(
+    run_dir: Path, cancel_event: threading.Event | None, log: str,
+) -> None:
+    from app.acetyl_overview import format_acetyl_overview
+
+    def check_cancelled():
+        if cancel_event is not None and cancel_event.is_set():
+            raise PipelineError("本次分析已取消。", log)
+
+    check_cancelled()
+    pending = run_dir / "run_info.pending.tsv"
+    workbook = run_dir / ACETYL_FILES["乙酰化结果 Excel"]
+    try:
+        info = _read_manifest(pending)
+        if info.get("status") != "complete" or info.get("stage") != "acetyl":
+            raise ValueError("R 计算未完成")
+        with workbook.open("rb") as handle:
+            if hashlib.file_digest(handle, "md5").hexdigest() != info.get("workbook_md5"):
+                raise ValueError("乙酰化计算工作簿校验失败")
+        with tempfile.TemporaryDirectory(prefix=".overview-", dir=run_dir) as work:
+            staged_workbook = Path(work) / workbook.name
+            format_acetyl_overview(workbook, staged_workbook)
+            with staged_workbook.open("rb") as handle:
+                info["workbook_md5"] = hashlib.file_digest(handle, "md5").hexdigest()
+            staged_manifest = Path(work) / "run_info.tsv"
+            with staged_manifest.open("x", encoding="utf-8", newline="") as handle:
+                writer = csv.writer(handle, delimiter="\t")
+                writer.writerow(("key", "value"))
+                writer.writerows(info.items())
+            check_cancelled()
+            staged_workbook.replace(workbook)
+            staged_manifest.replace(pending)
+            pending.replace(run_dir / "run_info.tsv")
+    except (OSError, ValueError, KeyError, BadZipFile) as exc:
+        raise PipelineError(f"无法生成乙酰化统计总览：{exc}", log) from exc
+
+
 @output_session
 def run_acetyl_preprocess(
     ace_file: str,
@@ -133,7 +173,7 @@ def run_acetyl_preprocess(
     run_dir = _new_run_dir()
     command = [
         str(executable), "--vanilla", str(script),
-        str(ace_path), str(protein_path), str(run_dir),
+        str(ace_path), str(protein_path), str(run_dir), "--defer-manifest",
     ]
     from app.david_timing import span, close_phase
     with span("R子进程", "Rscript 执行", location="scripts/run_acetyl_preprocess.R") as timing:
@@ -168,6 +208,8 @@ def run_acetyl_preprocess(
     log = log or ""
     if return_code != 0:
         raise PipelineError(_r_error(log, return_code), log)
+    emit("正在排版乙酰化统计总览", "app/acetyl_overview.py")
+    _finalize_preprocess_workbook(run_dir, cancel_event, log)
     result = _verified_result(
         run_dir, ACETYL_FILES, log, expected_stage="acetyl"
     )

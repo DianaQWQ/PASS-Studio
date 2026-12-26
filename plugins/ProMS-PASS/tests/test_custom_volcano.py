@@ -40,7 +40,11 @@ class CustomVolcanoTests(unittest.TestCase):
         self.assertEqual(read_custom_volcano(p,'protein',{'fc_column':'FC (C/D)'})['data'][0]['fc'],3)
     def test_duplicate_headers_and_missing_sheet_fail(self):
         p=self.file('FC,FC,P-value\n2,3,.01\n')
-        with self.assertRaisesRegex(PipelineError,'重复列名'):read_custom_volcano(p,'protein')
+        with self.assertRaisesRegex(PipelineError, 'fc_column'):
+            read_custom_volcano(p, 'protein')
+        with self.assertRaisesRegex(PipelineError,'重复列名'):read_custom_volcano(p,'protein',{'fc_column':'FC'})
+        selected = read_custom_volcano(p, 'protein', {'fc_column': '@col:2:FC'})
+        self.assertEqual(selected['data'][0]['fc'], 3)
         p=self.root/'book.xlsx';b=Workbook();b.save(p)
         with self.assertRaisesRegex(PipelineError,'不存在'):read_custom_volcano(p,'protein',{'input_sheet':'absent'})
     def test_empty_or_all_unplottable_input_fails(self):

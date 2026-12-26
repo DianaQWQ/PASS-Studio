@@ -109,7 +109,7 @@ stopifnot(external_venn_settings(external_path)$font_size == 18)
 coverage <- data.frame(class = "Writer", family = "A", detected = 4L)
 enzyme <- enzyme_graph(coverage, "coverage", "test", 1.5, 0.667, 0.05, 18)
 stopifnot(enzyme$theme$text$size == 18,
-          enzyme$layers[[2L]]$aes_params$size == 3.5 * 18 / 11)
+          isTRUE(all.equal(enzyme$layers[[2L]]$aes_params$size * ggplot2::.pt, 18)))
 
 cat("All R graph families accept font_size; defaults and bounds passed\n")
 cat("Both differential heatmaps label Up and Down below the clustered columns\n")

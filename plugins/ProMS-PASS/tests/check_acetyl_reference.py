@@ -13,7 +13,7 @@ from pathlib import Path
 from openpyxl import load_workbook
 
 
-SHEETS = (
+REFERENCE_SHEETS = (
     "Filter_Summary",
     "Merged_Data",
     "All_Summary",
@@ -23,7 +23,14 @@ SHEETS = (
     "Down_Summary",
     "Down (FC<=0.667 & P<0.05)",
 )
-DATA_SHEETS = (SHEETS[1], SHEETS[3], SHEETS[5], SHEETS[7])
+DATA_SHEETS = tuple(REFERENCE_SHEETS[i] for i in (1, 3, 5, 7))
+RUN_SHEETS = (
+    "乙酰化统计总览",
+    *DATA_SHEETS,
+    "实验组特异检出",
+    "对照组特异检出",
+    "未校正补充比较",
+)
 EXPECTED_ACCESSION_MISMATCHES = 598
 
 
@@ -127,9 +134,9 @@ def compare(run, reference, protein=None):
     run_book = load_workbook(run / "ace_pro_merged.xlsx", read_only=True, data_only=True)
     reference_book = load_workbook(reference, read_only=True, data_only=True)
     try:
-        if tuple(run_book.sheetnames) != SHEETS:
+        if tuple(run_book.sheetnames) != RUN_SHEETS:
             fail(f"Unexpected run sheet names/order: {run_book.sheetnames}")
-        if tuple(reference_book.sheetnames) != SHEETS:
+        if tuple(reference_book.sheetnames) != REFERENCE_SHEETS:
             fail(f"Unexpected reference sheet names/order: {reference_book.sheetnames}")
 
         data = {}
@@ -200,8 +207,8 @@ def compare(run, reference, protein=None):
             "gene_rows": len(merged),
             "matched_rows": matched,
             "kept_rows": len(data["All_Filtered"][1]),
-            "up_rows": len(data[SHEETS[5]][1]),
-            "down_rows": len(data[SHEETS[7]][1]),
+            "up_rows": len(data[DATA_SHEETS[2]][1]),
+            "down_rows": len(data[DATA_SHEETS[3]][1]),
         }
         for key, expected in expected_counts.items():
             try:

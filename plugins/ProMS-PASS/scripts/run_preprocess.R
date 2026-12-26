@@ -14,6 +14,7 @@ if (dir.exists(project_lib)) .libPaths(c(project_lib, .libPaths()))
 
 source(file.path(project_dir, "R", "config.R"), encoding = "UTF-8")
 source(file.path(project_dir, "R", "proteomics.R"), encoding = "UTF-8")
+source(file.path(project_dir, "R", "protein_report.R"), encoding = "UTF-8")
 source(file.path(project_dir, "R", "runner.R"), encoding = "UTF-8")
 
 main <- function() {
@@ -44,7 +45,7 @@ main <- function() {
   tracked_files <- c(
     input, design_path, analysis_path,
     file.path(project_dir, "R", c("config.R", "proteomics.R",
-                                   "runner.R")),
+                                   "protein_report.R", "runner.R")),
     script_file
   )
   tracked_hashes <- unname(tools::md5sum(tracked_files))
@@ -60,6 +61,7 @@ main <- function() {
   design <- read_sample_design(design_path, analysis)
   raw <- read_protein_input(input, design)
   result <- process_proteomics(raw, design, analysis)
+  metrics <- protein_report_metrics(result)
   assert_module_hashes(tracked_files, tracked_hashes, "Input, config or code")
 
   run_dir <- choose_module_run_dir(runs_root, "preprocess")
@@ -72,8 +74,7 @@ main <- function() {
     file.path(run_dir, "pro_centered.xlsx"), na = "N/A")
   message("PROMS_PROGRESS|scripts/run_preprocess.R|\u5199\u51fa\u9884\u5904\u7406 Excel \u7ed3\u679c")
   writexl::write_xlsx(
-    protein_workbook_sheets(list(Summary = result$summary, All = result$all,
-         Up = result$up, Down = result$down)),
+    protein_differential_sheets(result, design, analysis, metrics),
     file.path(run_dir, "pro_DE.xlsx"), na = "N/A")
 
   assert_module_hashes(tracked_files, tracked_hashes, "Input, config or code")
@@ -88,16 +89,16 @@ main <- function() {
     run_dir,
     c("status", "module", "stage", "created_at", "input",
       "input_md5", "design_md5", "analysis_md5",
-      "config_code_md5", "proteomics_code_md5", "runner_code_md5",
+      "config_code_md5", "proteomics_code_md5", "protein_report_code_md5", "runner_code_md5",
       "script_code_md5",
       "r_version", "readxl_version", "writexl_version",
-      paste0(names(outputs), "_md5"), result$summary$metric),
+      paste0(names(outputs), "_md5"), metrics$metric),
     c("complete", "preprocess", "preprocess",
       format(Sys.time(), "%Y-%m-%d %H:%M:%S %Z"), input,
       tracked_hashes,
       as.character(getRversion()), module_package_version("readxl"),
       module_package_version("writexl"), output_hashes,
-      as.character(result$summary$value))
+      as.character(metrics$value))
   )
   cat("Run completed: ", run_dir, "\n",
       "Kept: ", sum(result$keep),

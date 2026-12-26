@@ -478,6 +478,7 @@ class DesktopState:
 
     def _execute(self, payload):
         from app.data_workflow import run_dataset_graph
+        from app.matrix_input import SAMPLE_QC_KINDS
         from app.preparation import PreparationPlan, run_preparation
         from app.proteomics import run_preprocess
         from app.acetylation import run_acetyl_preprocess
@@ -501,7 +502,9 @@ class DesktopState:
         else:
             result = run_acetyl_preprocess(payload['source'], payload['protein'], cancel_event=self.cancel_event)
         if not self.cancel_event.is_set():
-            render_preprocess_summary(result, dataset)
+            render_preprocess_summary(
+                result, dataset, sample_qc=SAMPLE_QC_KINDS, cancel_event=self.cancel_event,
+            )
         return result
 
     def start(self, payload):
@@ -512,7 +515,8 @@ class DesktopState:
         if not str(payload.get('source', '')).strip():
             raise ValueError('请先选择输入数据。')
         payload = recipe(payload)
-        needs_r = payload['mode'] == 'preprocess' or (payload['mode'] == 'graph' and bool(set(payload['charts']) - {'pca','pearson','rsd'}))
+        from app.matrix_input import SAMPLE_QC_KINDS
+        needs_r = payload['mode'] == 'preprocess' or (payload['mode'] == 'graph' and bool(set(payload['charts']) - {'pca','pearson','rsd',*SAMPLE_QC_KINDS}))
         if needs_r: rscript_path(self.settings.get('rscript', ''))
         if payload['mode'] == 'graph' and not payload.get('charts'):
             raise ValueError('请至少选择一种图形。')

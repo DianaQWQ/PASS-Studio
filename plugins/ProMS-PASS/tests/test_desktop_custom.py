@@ -154,5 +154,59 @@ class CustomDesktopTests(unittest.TestCase):
         with self.assertRaisesRegex(PipelineError,'不一致'):
             check_module('go_bubble',{'inputs':{'enrichment_path':str(path)},'settings':{'input_sheet':'Down','direction':'Up'}})
 
+    def test_joint_graph_preview_uses_actual_data_sheets_not_overview(self):
+        pro_dir = self.root / 'pro_run'
+        ace_dir = self.root / 'ace_run'
+        pro_dir.mkdir()
+        ace_dir.mkdir()
+
+        centered = Workbook()
+        centered.active.title = 'Summary'
+        centered.active.append(['metric', 'value'])
+        centered.active.append(['input_rows', 1])
+        norm = centered.create_sheet('Normalized_FC_Pval')
+        norm.append(['Protein accession', 'Gene name', 'LFQ intensity SCRaV_1'])
+        norm.append(['XP_001', 'GeneA', 100])
+        centered.save(pro_dir / 'pro_centered.xlsx')
+
+        pro_de = Workbook()
+        pro_de.active.title = '蛋白组统计总览'
+        pro_de.active['B2'] = '蛋白组统计总览'
+        all_sheet = pro_de.create_sheet('All')
+        all_sheet.append(['Protein accession', 'Gene name', 'FC (SCRaV/Con)', 'P-value'])
+        all_sheet.append(['XP_001', 'GeneA', 2.0, 0.01])
+        pro_de.save(pro_dir / 'pro_DE.xlsx')
+
+        ace_merged = Workbook()
+        ace_merged.active.title = '乙酰化统计总览'
+        ace_merged.active['B2'] = '乙酰化统计总览'
+        merged = ace_merged.create_sheet('Merged_Data')
+        merged.append(['ACE protein accession', 'Gene name', 'FC (Corrected)', 'P-value (Corrected)'])
+        merged.append(['XP_001', 'GeneA', 1.8, 0.02])
+        filtered = ace_merged.create_sheet('All_Filtered')
+        filtered.append(['ACE protein accession', 'Gene name', 'FC (Corrected)', 'P-value (Corrected)'])
+        ace_merged.save(ace_dir / 'ace_pro_merged.xlsx')
+
+        ace_raw = Workbook()
+        ace_raw.active.title = 'Sites'
+        ace_raw.active.append(['Synthetic note'])
+        ace_raw.active.append(['Protein accession', 'Position', 'Gene name'])
+        ace_raw.active.append(['XP_001', 12, 'GeneA'])
+        ace_raw.save(ace_dir / 'ace.xlsx')
+
+        joint_inputs = {'preprocess_dir': str(pro_dir), 'acetyl_dir': str(ace_dir)}
+        nine = check_module('nine_quadrant', {'inputs': joint_inputs, 'settings': {}})
+        self.assertTrue(nine['valid'])
+        self.assertEqual([t['sheet'] for t in nine['tables']], ['All', 'Merged_Data'])
+        self.assertEqual(nine['tables'][0]['headers'], ['Protein accession', 'Gene name', 'FC (SCRaV/Con)', 'P-value'])
+        self.assertEqual(nine['tables'][1]['headers'], ['ACE protein accession', 'Gene name', 'FC (Corrected)', 'P-value (Corrected)'])
+
+        venn = check_module('gene_venn', {'inputs': joint_inputs, 'settings': {}})
+        self.assertEqual([t['sheet'] for t in venn['tables']], ['Normalized_FC_Pval', 'Merged_Data'])
+
+        comp = check_module('composition', {'inputs': joint_inputs, 'settings': {}})
+        self.assertEqual([t['sheet'] for t in comp['tables']], ['Normalized_FC_Pval', 'Merged_Data', 'Sites'])
+        self.assertEqual(comp['tables'][2]['headers'], ['Protein accession', 'Position', 'Gene name'])
+
 
 if __name__=='__main__':unittest.main()

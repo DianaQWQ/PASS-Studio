@@ -16,7 +16,13 @@ import {
 import { api } from "./api";
 import { discardDraft, scheduleDraft } from "./draftSaves";
 import BatchCustomInputs from "./BatchCustomInputs";
-import { ParameterFields, FileField } from "./CustomInputForm";
+import {
+  ParameterFields,
+  FileField,
+  ListInput,
+  parseObject,
+  type ListSpec,
+} from "./CustomInputForm";
 import type { WorkflowConfig } from "./workspace";
 import type {
   BatchCatalog,
@@ -490,6 +496,7 @@ export default function BatchWorkbench({
   const requiredMissing = plan.rows.filter((r) => r.missing.length).length;
   const selectedHistory = history.find((h) => h.id === historyId);
   const david = { ...catalog.david_defaults, ...preset.david_settings };
+  const backgroundImport = parseObject<ListSpec>(david.background_import);
   const inspectSamples = async () => {
     await perform(async () => {
       if (!mapSource.trim())
@@ -1141,13 +1148,6 @@ export default function BatchWorkbench({
                     ...(david.analysis_mode === "preprocessed"
                       ? [
                           {
-                            key: "background_file",
-                            label: "背景文件",
-                            default: "",
-                            choices: [],
-                            kind: "file",
-                          },
-                          {
                             key: "foreground_file",
                             label: "额外前景文件",
                             default: "",
@@ -1171,6 +1171,42 @@ export default function BatchWorkbench({
                   disabled={structural}
                   choose={choose}
                 />
+                {david.analysis_mode === "preprocessed" &&
+                  david.background_mode === "file" && (
+                    <>
+                      {backgroundImport.error && (
+                        <p className="batch-error" role="alert">
+                          {backgroundImport.error}
+                        </p>
+                      )}
+                      <ListInput
+                        label="背景"
+                        spec={{
+                          ...backgroundImport.data,
+                          path: david.background_file,
+                        }}
+                        onChange={({ path = "", ...selection }) => {
+                          const hasSelection =
+                            !!selection.sheet ||
+                            !!selection.header_row ||
+                            selection.has_header !== undefined ||
+                            selection.column !== undefined;
+                          editPreset({
+                            david_settings: {
+                              ...david,
+                              background_file: path,
+                              background_import:
+                                path === david.background_file && hasSelection
+                                  ? JSON.stringify(selection)
+                                  : "",
+                            },
+                          });
+                        }}
+                        disabled={structural}
+                        fileOnly
+                      />
+                    </>
+                  )}
                 <label className="batch-property">
                   <span>DAVID 注册邮箱</span>
                   <div>

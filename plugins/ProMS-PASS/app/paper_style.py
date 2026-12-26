@@ -84,6 +84,24 @@ def apply_mpl(figure):
             legend.get_title().set_fontsize(style['legend_size'])
 
 
+def apply_prism_bar_axes(ax):
+    """Apply the common bar geometry after the optional paper settings."""
+    style = current()
+    width = style["paper_line_width"] if style else 0.6
+    width = 1.44 if width == 0.6 else width
+    ax.spines[["top", "right"]].set_visible(False)
+    for direction in ("left", "bottom"):
+        ax.spines[direction].set_linewidth(width)
+        ax.spines[direction].set_color("black")
+    ax.tick_params(axis="both", direction="out", length=5, width=width, colors="black")
+    ax.grid(False)
+    for label in ax.get_xticklabels():
+        label.set(rotation=45, ha="right", rotation_mode="anchor", fontweight="bold")
+    for label in ax.get_yticklabels():
+        label.set_fontweight("bold")
+    ax.yaxis.label.set_fontweight("bold")
+
+
 def attach_export_record(result, settings):
     from PIL import Image
     from app.proteomics import RunResult

@@ -10,10 +10,15 @@ from app.proteomics import PipelineError, RunResult
 from app.david_custom import inspect_source
 from app.david_timing import timed_step
 
-KINDS = ('pca', 'pearson', 'rsd', 'heatmap_six', 'heatmap_mean')
+SAMPLE_QC_KINDS = ('intensity_boxplot', 'sample_detection')
+KINDS = ('pca', 'pearson', 'rsd', *SAMPLE_QC_KINDS, 'heatmap_six', 'heatmap_mean')
 CUSTOM = '自定义文件'
 RESULT = '本软件分析结果'
 SCALES = ('原始强度', '归一化强度', 'log2值')
+RSD_COMPLETE = '完整三重复'
+RSD_COMPANY = '公司报告对照'
+QC_SITE = '位点原始强度'
+QC_GENE = '基因汇总原始强度'
 
 
 def convert_fc(value, scale, reverse=False):
@@ -49,15 +54,19 @@ def inspect_file(path, rules):
     return inspect_source(dict(path=str(path),sheet=rules.get('sheet',''),
                                header_row=rules.get('header_row',1),has_header=True))
 
-def processing_rule(kind, scale):
+def processing_rule(kind, scale, rsd_rule=RSD_COMPLETE):
     if kind not in KINDS:raise PipelineError('不支持的矩阵图：'+str(kind))
     if scale not in SCALES:raise PipelineError('请明确选择数据尺度：原始强度、归一化强度或log2值。')
-    if kind in ('pca','pearson','rsd') and scale=='log2值':
+    if kind in ('pca','pearson','rsd', *SAMPLE_QC_KINDS) and scale=='log2值':
         raise PipelineError(f'{kind}当前算法使用非负线性强度；不接受log2值，避免重复log2或改变零值/RSD规则。')
+    if kind == 'rsd' and rsd_rule == RSD_COMPANY:
+        return '每组独立使用至少2个正值；样本SD/均值×100；RSD≤60%进入绘图。'
     return {
         'pca':'任一组至少2个正重复的特征；非正值视为缺失，log2后以特征均值填补，再按特征中心化/样本SD缩放做PCA。',
         'pearson':'使用所选强度直接计算Pearson；按样本对保留有限观测，零值保留；不取log2、不归一化。',
         'rsd':'每组独立保留完整正值三重复；样本SD/均值×100；不取log2、不归一化。',
+        'intensity_boxplot':'逐样本绘制正强度的 log10 分布，零值和缺失保留在输入统计中。',
+        'sample_detection':'逐样本统计正值、零值和缺失，分母是输入矩阵的总条目数。',
         'heatmap_six':'仅按指定FC/P阈值筛选，上下调各前N；所选数值逐特征Z-score，沿用原聚类和缺失规则；不再log2、归一化或中心化输入。',
         'heatmap_mean':'仅按指定FC/P阈值筛选，上下调各前N；展示所选尺度的组均值（缺失按原na.rm规则）；不再log2、归一化或中心化。',
     }[kind]
@@ -109,9 +118,9 @@ class CustomMatrix:
         return {'自定义矩阵导入设置':settings,'自定义矩阵原始所选数据':raw}
 
 @timed_step('读取及校验自定义矩阵')
-def load_matrix(path, rules, kind, cancel_event=None):
+def load_matrix(path, rules, kind, cancel_event=None, *, rsd_rule=RSD_COMPLETE):
     rules=options(rules);file=Path(path).expanduser().resolve()
-    rule=processing_rule(kind,rules.get('scale',''))
+    rule=processing_rule(kind,rules.get('scale',''),rsd_rule)
     try:data=file.read_bytes()
     except OSError as exc:raise PipelineError(f'无法读取自定义矩阵文件：{file}；{exc}') from exc
     checksum=hashlib.sha256(data).hexdigest();md5=hashlib.md5(data).hexdigest();del data
@@ -183,8 +192,8 @@ def load_matrix(path, rules, kind, cancel_event=None):
     result=CustomMatrix(file,rules,sheet,np.asarray(matrix,dtype=float),ids,genes,numbers,samples,groups,columns,case,control,md5,checksum,raw,fc,pv,thresholds,rule)
     result.verify();return result
 
-def preview(path,rules,kind):
-    source=load_matrix(path,rules,kind)
+def preview(path,rules,kind,*,rsd_rule=RSD_COMPLETE):
+    source=load_matrix(path,rules,kind,rsd_rule=rsd_rule)
     return dict(**source.provenance(),samples=source.samples,groups=source.groups,columns=source.columns,
                 missing=int(np.isnan(source.matrix).sum()),zero=int((source.matrix==0).sum()),
                 thresholds=source.thresholds,missing_FC=sum(math.isnan(x) for x in source.fc) if source.thresholds else 0,

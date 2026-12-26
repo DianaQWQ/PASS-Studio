@@ -57,17 +57,21 @@ enzyme_graph <- function(tab, kind, title, up_fc, down_fc, p_threshold,
   }
   if (kind == "coverage") {
     tab$family <- factor(tab$family, levels = tab$family)
-    graph <- ggplot2::ggplot(tab,
-                             ggplot2::aes(x = family, y = detected, fill = class)) +
-      ggplot2::geom_col(width = 0.63) +
-      ggplot2::geom_text(ggplot2::aes(label = detected), vjust = -0.4,
-                         size = 3.5 * font_size / 11) +
-      ggplot2::scale_fill_manual(values = c(Writer = "#8DBAF0",
-                                            Eraser = "#497FBA")) +
-      ggplot2::labs(title = title, x = NULL, y = "Detected enzymes", fill = NULL) +
-      ggplot2::theme_classic(base_size = font_size) +
-      ggplot2::theme(axis.text.x = ggplot2::element_text(angle = 45,
-                                                         hjust = 1))
+    tab$class <- factor(tab$class, levels = c("Writer", "Eraser"))
+    graph <- ggplot2::ggplot(tab, ggplot2::aes(x = family, y = detected, fill = class)) +
+      ggplot2::geom_col(width = 0.66) +
+      ggplot2::geom_text(ggplot2::aes(label = detected), vjust = -0.35,
+                         family = "Arial", size = font_size / ggplot2::.pt) +
+      ggplot2::scale_fill_manual(values = c(Writer = "#90BFF9", Eraser = "#F94040"),
+                                 guide = "none") +
+      ggplot2::facet_grid(~class, scales = "free_x", space = "free_x", switch = "x") +
+      ggplot2::scale_y_continuous(expand = ggplot2::expansion(mult = c(0, 0.14))) +
+      ggplot2::labs(title = if (!is.na(title) && nzchar(title)) title else NULL,
+                    x = NULL, y = "Count") +
+      prism_bar_theme(font_size) +
+      ggplot2::theme(strip.background = ggplot2::element_blank(),
+                     strip.placement = "outside",
+                     strip.text = ggplot2::element_text(face = "bold"))
     return(graph)
   }
   colors <- if (kind == "scatter_protein")

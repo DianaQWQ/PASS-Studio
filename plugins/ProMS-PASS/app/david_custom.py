@@ -70,6 +70,20 @@ def removed_input_message(config):
     return ('、'.join(roles)+'的编号转换／条件筛选功能已移除；请重新提供已在外部处理好的编号列表，并重新预览。') if roles else ''
 
 
+def selected_column(table, spec):
+    if table['needs_sheet']:
+        raise PipelineError(table['source']+'：请选择工作表：'+'、'.join(table['sheets']))
+    column = spec.get('column') if spec.get('path') else 0
+    if column is None and len(table['columns']) == 1:
+        column = 0
+    if type(column) is not int or not 0 <= column < len(table['columns']):
+        raise PipelineError(f'{table["source"]} / {table["sheet"]}：请明确选择提交编号列。')
+    expected = spec.get('column_header')
+    if spec.get('path') and expected and expected != table['columns'][column]:
+        raise PipelineError(f'已保存的编号列表头已失效，原选择保留，请重新绑定：{expected}')
+    return column
+
+
 def preview_list(spec,id_type,species):
     message=removed_input_message({'foreground':spec})
     if message:raise PipelineError(message)
@@ -77,11 +91,7 @@ def preview_list(spec,id_type,species):
     try:before=hashlib.sha256(Path(spec['path']).read_bytes()).hexdigest() if spec.get('path') else ''
     except OSError as exc:raise PipelineError('文件读取失败：'+str(spec.get('path'))+'；'+str(exc)) from exc
     table=inspect_source(spec)
-    if table['needs_sheet']:raise PipelineError(table['source']+'：请选择工作表：'+'、'.join(table['sheets']))
-    column=spec.get('column') if spec.get('path') else 0
-    if column is None and len(table['columns'])==1:column=0
-    if not isinstance(column,int) or not 0<=column<len(table['columns']):raise PipelineError(f'{table["source"]} / {table["sheet"]}：请明确选择提交编号列。')
-    if spec.get('path') and spec.get('column_header') and spec['column_header']!=table['columns'][column]:raise PipelineError('已保存的编号列表头已失效，原选择保留，请重新绑定：'+spec['column_header'])
+    column=selected_column(table,spec)
     # A display-only mapping from the same selected table. Never infer an ID
     # column, convert symbols to IDs, or affect the submitted set/statistics.
     from app.pathway_gene_names import _add_member_name

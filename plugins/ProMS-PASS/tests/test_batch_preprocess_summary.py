@@ -29,6 +29,8 @@ class BatchPreprocessSummaryTests(unittest.TestCase):
         context.start();self.addCleanup(context.stop)
         context=patch.object(presets,'run_acetyl_preprocess',return_value=self.acetyl)
         context.start();self.addCleanup(context.stop)
+        context=patch('app.preprocess_summary._render_sample_qc', return_value={})
+        self.sample_qc=context.start();self.addCleanup(context.stop)
 
     def preset(self, *stages):
         return presets.WorkflowPreset('bars', stages, str(self.design),
@@ -50,6 +52,24 @@ class BatchPreprocessSummaryTests(unittest.TestCase):
         bars=[figure for figure in figures if figure['kind']=='summary_bar']
         self.assertEqual(len(bars),2)
         self.assertEqual({figure['dataset'] for figure in bars},{'protein','acetyl'})
+        self.assertEqual([(call.args[1], call.args[3]) for call in self.sample_qc.call_args_list],
+                         [(dataset, ('intensity_boxplot', 'sample_detection')) for dataset in ('protein', 'acetyl')])
+
+    def test_only_explicit_plots_with_the_same_input_replace_automatic_qc(self):
+        from dataclasses import replace
+        from app.matrix_input import QC_GENE
+
+        preset = self.preset('acetyl', 'acetyl_intensity_boxplot', 'acetyl_sample_detection')
+        inputs = {'acetyl_dir': str(self.acetyl.run_dir)}
+        self.assertEqual(presets._automatic_sample_qc(preset, inputs, 'acetyl', self.acetyl.run_dir), ())
+        different_level = replace(preset, graph_settings={'acetyl_intensity_boxplot': {'qc_level': QC_GENE}})
+        self.assertEqual(presets._automatic_sample_qc(different_level, inputs, 'acetyl', self.acetyl.run_dir),
+                         ('intensity_boxplot',))
+        other_source = {**inputs, 'graph_inputs': json.dumps({
+            'acetyl_sample_detection': {'inputs': {'acetyl_dir': str(self.root / 'elsewhere')}}
+        })}
+        self.assertEqual(presets._automatic_sample_qc(preset, other_source, 'acetyl', self.acetyl.run_dir),
+                         ('sample_detection',))
 
     def test_resume_reuses_chart_and_does_not_render_again(self):
         preset=self.preset('preprocess');items=[presets.BatchItem('one',protein_file=str(self.input))]

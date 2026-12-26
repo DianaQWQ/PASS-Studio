@@ -15,6 +15,7 @@ if (dir.exists(project_lib)) .libPaths(c(project_lib, .libPaths()))
 
 source(file.path(project_dir, "R", "config.R"), encoding = "UTF-8")
 source(file.path(project_dir, "R", "proteomics.R"), encoding = "UTF-8")
+source(file.path(project_dir, "R", "protein_report.R"), encoding = "UTF-8")
 source(file.path(project_dir, "R", "volcano.R"), encoding = "UTF-8")
 
 usage <- function() {
@@ -106,6 +107,7 @@ main <- function() {
   if (anyNA(tracked_hashes)) stop("Cannot hash input or config files")
   code_files <- c(file.path(project_dir, "R", "config.R"),
                   file.path(project_dir, "R", "proteomics.R"),
+                  file.path(project_dir, "R", "protein_report.R"),
                   file.path(project_dir, "R", "volcano.R"),
                   script_file)
   code_hashes <- unname(tools::md5sum(code_files))
@@ -120,6 +122,7 @@ main <- function() {
   preset <- read_plot_config(plot_path)
   raw <- read_protein_input(input, design)
   result <- process_proteomics(raw, design, analysis)
+  metrics <- protein_report_metrics(result)
   volcano <- make_protein_volcano(result, analysis, preset)
   if (!identical(unname(tools::md5sum(tracked_files)), tracked_hashes) ||
       !identical(unname(tools::md5sum(code_files)), code_hashes)) {
@@ -141,8 +144,7 @@ main <- function() {
          Normalized_FC_Pval = result$processed)),
     file.path(run_dir, "pro_centered.xlsx"), na = "N/A")
   writexl::write_xlsx(
-    protein_workbook_sheets(list(Summary = result$summary, All = result$all,
-         Up = result$up, Down = result$down)),
+    protein_differential_sheets(result, design, analysis, metrics),
     file.path(run_dir, "pro_DE.xlsx"), na = "N/A")
   utils::write.csv(volcano$data, file.path(run_dir, "volcano_data.csv"),
                    row.names = FALSE, na = "N/A", fileEncoding = "UTF-8")
@@ -155,16 +157,17 @@ main <- function() {
   manifest <- data.frame(
     key = c("status", "created_at", "input", "input_md5",
             "design_md5", "analysis_md5", "plot_md5",
-            "config_code_md5", "proteomics_code_md5", "volcano_code_md5", "runner_code_md5",
+            "config_code_md5", "proteomics_code_md5", "protein_report_code_md5",
+            "volcano_code_md5", "runner_code_md5",
             "r_version", "readxl_version", "writexl_version",
             "ggplot2_version", "ggrepel_version",
-            result$summary$metric),
+            metrics$metric),
     value = c("complete", format(Sys.time(), "%Y-%m-%d %H:%M:%S %Z"),
               input, tracked_hashes, code_hashes,
               as.character(getRversion()), package_version("readxl"),
               package_version("writexl"), package_version("ggplot2"),
               package_version("ggrepel"),
-              as.character(result$summary$value)),
+              as.character(metrics$value)),
     stringsAsFactors = FALSE)
   utils::write.table(manifest, file.path(run_dir, "run_info.tsv"),
                      sep = "\t", quote = TRUE, row.names = FALSE,

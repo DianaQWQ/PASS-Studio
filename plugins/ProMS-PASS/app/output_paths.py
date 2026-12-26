@@ -19,6 +19,7 @@ MODULE_NAMES={
     'nine_quadrant':'九象限散点图','gene_venn':'联合基因韦恩图',
     'composition':'联合组学组成柱图','de_bar':'联合差异基因柱图','de_venn':'联合差异基因韦恩图',
     'pca':'PCA主成分图','rsd':'RSD分布图','pearson':'Pearson相关热图',
+    'intensity_boxplot':'样本强度箱线图','sample_detection':'样本检出数柱状图',
     'heatmap_up':'上调热图','heatmap_down':'下调热图',
     'heatmap_six':'差异热图_六样本','heatmap_mean':'差异热图_组均值',
     'go':'GO气泡图','go_bubble':'GO气泡图','kegg':'KEGG气泡图','kegg_bubble':'KEGG气泡图',

@@ -303,6 +303,58 @@ class ResultFigureTests(unittest.TestCase):
             rows = list(csv.reader(stream))
         self.assertEqual(rows[1][0], "'=1+1")
 
+    def test_counts_table_renders_stacked_sources_and_preserves_legacy_layout(self):
+        from app.overview_report import counts_table
+
+        legacy = counts_table([{
+            'label': '旧版比较',
+            'metrics': {'stage': 'preprocess', 'kept_rows': '100', 'up_rows': '10', 'down_rows': '20',
+                        'up_fc': '1.5', 'down_fc': '0.667', 'p_threshold': '0.05'},
+        }])
+        self.assertIn('纳入筛选', legacy)
+        self.assertNotIn('组特异', legacy)
+
+        pro_only = counts_table([{
+            'label': '蛋白比较',
+            'metrics': {'stage': 'preprocess', 'case_group': 'SCRaV', 'control_group': 'Con',
+                        'kept_rows': '5543', 'up_rows': '97', 'down_rows': '364',
+                        'case_specific_rows': '46', 'control_specific_rows': '182',
+                        'final_up_rows': '143', 'final_down_rows': '546',
+                        'up_fc': '1.5', 'down_fc': '0.667', 'p_threshold': '0.05'},
+        }])
+        self.assertIn('组特异（实验 / 对照）', pro_only)
+        self.assertNotIn('未校正补充', pro_only)
+        self.assertIn('<strong>143</strong>', pro_only)
+        self.assertIn('<strong>546</strong>', pro_only)
+
+        ace_dir = str(self.root / 'ace-run')
+        joint = counts_table([
+            {
+                'label': '蛋白组',
+                'metrics': {'stage': 'preprocess', 'case_group': 'SCRaV', 'control_group': 'Con',
+                            'kept_rows': '5543', 'up_rows': '97', 'down_rows': '364',
+                            'case_specific_rows': '46', 'control_specific_rows': '182',
+                            'final_up_rows': '143', 'final_down_rows': '546'},
+            },
+            {
+                'label': '乙酰化组', 'source_dir': ace_dir,
+                'metrics': {'stage': 'acetyl', 'kept_rows': '2043', 'up_rows': '11', 'down_rows': '1659',
+                            'case_specific_rows': '127', 'control_specific_rows': '985',
+                            'uncorrected_rows': '147'},
+            },
+            {
+                'label': '乙酰化柱图',
+                'metrics': {'stage': 'summary_bar', 'source_run_dir': ace_dir,
+                            'uncorrected_up_rows': '11', 'uncorrected_down_rows': '76',
+                            'final_up_rows': '149', 'final_down_rows': '2720'},
+            },
+        ])
+        self.assertIn('未校正补充（上 / 下）', joint)
+        self.assertIn('<strong>149</strong>', joint)
+        self.assertIn('<strong>2,720</strong>', joint)
+        self.assertIn('11</span> / <span class="down">76', joint)
+        self.assertIn('上调 FC ≥ 1.5，下调 FC ≤ 0.667，P &lt; 0.05', joint)
+
 
 if __name__ == '__main__':
     unittest.main()

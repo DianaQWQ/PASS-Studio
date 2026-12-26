@@ -37,6 +37,7 @@ def _capabilities(report,counts):
     for key in ("PCA","Pearson","RSD","六样本差异热图","组均值差异热图","乙酰化矫正"):
         report.compatible[key]="两组各三重复，设计可用" if three else "不兼容：目前要求两组各三重复"
     report.compatible["蛋白组预处理/火山图"]="根据有效重复阈值运行"
+    report.compatible["样本强度箱线图/样本检出数柱状图"]="按完成预处理的实际样本设计运行"
 
 def check_protein(source,design,analysis,cancel_event=None) -> CheckReport:
     report=CheckReport("蛋白组运行前检查")
@@ -133,12 +134,14 @@ def check_dataset_graphs(dataset,charts,source,settings=None,cancel_event=None,c
         return report
     try:
         from app import data_workflow
+        from app.matrix_input import CUSTOM, KINDS, QC_SITE, RSD_COMPANY, RSD_COMPLETE, SAMPLE_QC_KINDS, options, preview
         if not charts: raise PipelineError("请至少选择一种图形")
         if Path(source).is_file():
-            from app.matrix_input import KINDS, CUSTOM, preview, options
             if dataset in ('protein','acetyl') and set(charts)<=set(KINDS) and all((settings or {}).get(k,{}).get('matrix_source')==CUSTOM for k in charts):
                 for kind in charts:
-                    checked=preview(source,options((settings or {})[kind].get('matrix_import')),kind)
+                    values=(settings or {})[kind]
+                    checked=preview(source,options(values.get('matrix_import')),kind,
+                                    rsd_rule=values.get('rsd_rule',RSD_COMPLETE))
                     report.metrics[kind]=f"自定义文件；{checked['source_sheet']}；{checked['source_rows']}行；{checked['input_scale']}；{checked['processing_rule']}；阈值{checked['thresholds']}"
                 return report
             if dataset not in ("protein", "acetyl") or set(charts) != {"volcano"}:
@@ -170,9 +173,14 @@ def check_dataset_graphs(dataset,charts,source,settings=None,cancel_event=None,c
                    "sample-design.csv":"design_md5"}
             for name,hashkey in files.items():
                 if digest(Path(source)/name,"md5")!=result.metrics.get(hashkey): raise PipelineError("来源校验失败："+name)
-            if sorted(counts)!=[3,3] and any(key!="volcano" for key in charts):
-                report.errors.append("所选矩阵图目前要求两组各三重复；本设计可仅选火山图")
+            if sorted(counts)!=[3,3] and set(charts)-{"volcano",*SAMPLE_QC_KINDS}:
+                report.errors.append("所选矩阵图目前要求两组各三重复；本设计可选火山图、样本强度箱线图和样本检出数柱状图")
             _capabilities(report,counts)
+        elif any((key == "rsd" and (settings or {}).get(key,{}).get("rsd_rule") == RSD_COMPANY)
+                 or (key in SAMPLE_QC_KINDS and (settings or {}).get(key,{}).get("qc_level",QC_SITE) == QC_SITE)
+                 for key in charts):
+            from app.rsd_compute import find_ace_site_input
+            report.metrics["乙酰化位点表"] = str(find_ace_site_input(result))
         report.metrics.update({"数据类型":dataset,"图形":"、".join(charts),"保留特征":result.metrics.get("kept_rows","未知")})
     except Exception as exc: report.errors.append(str(exc))
     return report
@@ -201,6 +209,17 @@ def attach_quality(result: RunResult,report: CheckReport,module_key: str) -> Run
         "下调":result.metrics.get("down_rows","未知"),
         "统计规则":result.metrics.get("statistical_method","原始P值；双侧等方差t检验"),
     })
+    for key, label in (
+        ("case_specific_rows", "实验组特异检出"),
+        ("control_specific_rows", "对照组特异检出"),
+        ("uncorrected_rows", "未校正补充比较"),
+        ("uncorrected_up_rows", "未校正补充上调"),
+        ("uncorrected_down_rows", "未校正补充下调"),
+        ("final_up_rows", "最终上调合计"),
+        ("final_down_rows", "最终下调合计"),
+    ):
+        if result.metrics.get(key) not in (None, ""):
+            summary.metrics[label] = result.metrics[key]
     if result.metrics.get("gene_rows") and result.metrics.get("matched_rows"):
         summary.metrics["蛋白匹配率"]=f"{100*int(result.metrics['matched_rows'])/max(1,int(result.metrics['gene_rows'])):.2f}%"
     qdata,qpage=write_report(result.run_dir,summary,"quality")

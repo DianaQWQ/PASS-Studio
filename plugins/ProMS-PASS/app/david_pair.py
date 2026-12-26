@@ -64,7 +64,7 @@ def _workbook(path, headings, tables, directions=('up', 'down')):
 def run_david_pair(source_dir, dataset, species, email, *, ease_threshold=1.0, min_count=2,
                    cancel_event=None, prepare_only=False, id_type='OFFICIAL_GENE_SYMBOL',
                    background_mode='david', background_file='', foreground_file='', loc_policy='keep', resume_from=None,
-                   connection_mode='system'):
+                   connection_mode='system', background_import=None):
     from app import david_analysis as d
     d.validate_connection_mode(connection_mode)
     if foreground_file:
@@ -81,6 +81,9 @@ def run_david_pair(source_dir, dataset, species, email, *, ease_threshold=1.0, m
                   id_type=id_type, background_mode=background_mode,
                   background_file=str(background_file), foreground_file='', loc_policy=loc_policy,
                   connection_mode=connection_mode)
+    if background_import is not None:
+        common['background_import'] = background_import
+        config['background_import'] = background_import
     checkpoint = Checkpoint(folder, 'david-pair', config, input_snapshot(config), resume_from)
     results = {}; states = {}; errors = {}; probes = {}
     # Validate both lists/backgrounds locally before uploading either foreground.

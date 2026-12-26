@@ -88,3 +88,46 @@ class MemberNamesTests(unittest.TestCase):
             self.assertEqual(book['Up']['H2'].value, .3)
             self.assertEqual(book['Down'].max_row, 1)
             book.close()
+
+    def test_member_mapping_includes_group_specific_and_acetyl_uncorrected_sheets(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            pro_file = root / 'pro_DE.xlsx'
+            pro = Workbook(); pro.remove(pro.active)
+            for name, rows in (
+                ('All', [('XP_1.1', 'basePro', '101', 'a [Danio rerio]')]),
+                ('实验组特异检出', [('XP_10.1', 'casePro', '1001', 'b [Danio rerio]')]),
+                ('对照组特异检出', [('XP_20.1', 'ctrlPro', '2001', 'c [Danio rerio]')]),
+            ):
+                s = pro.create_sheet(name)
+                s.append(['Protein accession', 'Gene name', 'NCBI GeneID', 'Protein description'])
+                for row in rows:
+                    s.append(row)
+            pro.save(pro_file)
+            result = RunResult(root, {}, {}, '')
+            with patch('app.david_analysis._source', return_value=(result, pro_file, 'Up')), \
+                 patch('app.analysis_data.table_for', return_value=(pro_file, 'All')):
+                ref_map, _ = member_mapping(root, 'protein', 'Danio rerio', 'REFSEQ_PROTEIN')
+                gid_map, _ = member_mapping(root, 'protein', 'Danio rerio', 'ENTREZ_GENE_ID')
+            self.assertEqual(ref_map, {'XP_1': {'basePro'}, 'XP_10': {'casePro'}, 'XP_20': {'ctrlPro'}})
+            self.assertEqual(gid_map, {'101': {'basePro'}, '1001': {'casePro'}, '2001': {'ctrlPro'}})
+
+            ace_file = root / 'ace_pro_merged.xlsx'
+            ace = Workbook(); ace.remove(ace.active)
+            for name, rows in (
+                ('All_Filtered', [('XP_2.1', 'baseAce', '202', 'a [Danio rerio]')]),
+                ('实验组特异检出', [('XP_12.1', 'caseAce', '1002', 'b [Danio rerio]')]),
+                ('对照组特异检出', [('XP_22.1', 'ctrlAce', '2002', 'c [Danio rerio]')]),
+                ('未校正补充比较', [('XP_32.1', 'uncorrAce', '3002', 'd [Danio rerio]')]),
+            ):
+                s = ace.create_sheet(name)
+                s.append(['ACE protein accession', 'Gene name', 'NCBI GeneID', 'Protein description'])
+                for row in rows:
+                    s.append(row)
+            ace.save(ace_file)
+            with patch('app.david_analysis._source', return_value=(result, ace_file, 'Up (FC>=1.5 & P<0.05)')), \
+                 patch('app.analysis_data.table_for', return_value=(ace_file, 'All_Filtered')):
+                ace_ref, _ = member_mapping(root, 'acetyl', 'Danio rerio', 'REFSEQ_PROTEIN')
+                ace_gid, _ = member_mapping(root, 'acetyl', 'Danio rerio', 'ENTREZ_GENE_ID')
+            self.assertEqual(ace_ref, {'XP_2': {'baseAce'}, 'XP_12': {'caseAce'}, 'XP_22': {'ctrlAce'}, 'XP_32': {'uncorrAce'}})
+            self.assertEqual(ace_gid, {'202': {'baseAce'}, '1002': {'caseAce'}, '2002': {'ctrlAce'}, '3002': {'uncorrAce'}})

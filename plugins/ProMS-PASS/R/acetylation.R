@@ -265,9 +265,9 @@ acetyl_data_frame <- function(ace, protein) {
   control_n <- rowSums(!is.na(corrected[, 4:6, drop = FALSE]) &
                          corrected[, 4:6, drop = FALSE] != 0)
   keep <- case_n >= 2L & control_n >= 2L
-  up <- keep & !is.na(fc) & !is.na(pvalue) & fc >= 1.5 & pvalue < 0.05
-  down <- keep & !is.na(fc) & !is.na(pvalue) &
-    fc > 0 & fc <= 0.667 & pvalue < 0.05
+  direction <- acetyl_directions(fc, pvalue)
+  up <- keep & direction == "上调"
+  down <- keep & direction == "下调"
   if (any(up & down)) stop("Invalid overlapping differential groups")
   list(full = full, filtered = full[keep, , drop = FALSE],
        up = full[up, , drop = FALSE], down = full[down, , drop = FALSE],
@@ -278,51 +278,182 @@ acetyl_data_frame <- function(ace, protein) {
        fc = fc, pvalue = pvalue, keep = keep)
 }
 
-acetyl_summary_sheet <- function(title, labels, values) {
-  data.frame(`项目` = c(title, labels), `数值` = c(NA_real_, as.numeric(values)),
-             check.names = FALSE, stringsAsFactors = FALSE)
+acetyl_positive_counts <- function(values) {
+  positive <- !is.na(values) & values > 0
+  cbind(rowSums(positive[, 1:3, drop = FALSE]),
+        rowSums(positive[, 4:6, drop = FALSE]))
 }
 
-acetyl_workbook_sheets <- function(result) {
-  n <- result$n_genes
-  keep <- result$keep
-  fc <- result$fc[keep]
-  pv <- result$pvalue[keep]
-  case_n <- result$case_n[keep]
-  control_n <- result$control_n[keep]
+acetyl_directions <- function(fc, pvalue) {
+  direction <- rep("未达阈值", length(fc))
+  tested <- !is.na(fc) & !is.na(pvalue)
+  direction[!tested] <- "FC 或 P 值不可计算"
+  direction[tested & pvalue < 0.05 & fc >= 1.5] <- "上调"
+  direction[tested & pvalue < 0.05 & fc > 0 & fc <= 0.667] <- "下调"
+  direction
+}
+
+acetyl_supplement <- function(result, ace) {
+  full <- result$full
+  raw <- full[paste0(acetyl_samples, "_sum")]
+  normalized_ace <- full[paste0("Normalized_ACE_", acetyl_samples)]
+  normalized_pro <- full[paste0("Normalized_PRO_", acetyl_samples)]
+  raw_n <- acetyl_positive_counts(raw)
+  pro_n <- acetyl_positive_counts(normalized_pro)
+  corrected_n <- cbind(result$case_n, result$control_n)
+  specific <- raw_n >= 2L & raw_n[, 2:1, drop = FALSE] == 0L
+
+  site <- ace$data
+  lysine <- !is.na(site[["Amino acid"]]) & site[["Amino acid"]] == "K" &
+    grepl("^[1-9][0-9]*$", site[["Position"]])
+  site_n <- acetyl_positive_counts(ace$intensity)
+  genes <- full[["Gene name"]]
+  site_genes <- site[["Gene name"]]
+  same_site <- cbind(
+    genes %in% site_genes[lysine & site_n[, 1] >= 2L & site_n[, 2] == 0L],
+    genes %in% site_genes[lysine & site_n[, 2] >= 2L & site_n[, 1] == 0L])
+  supported <- corrected_n >= 2L & pro_n[, 2:1, drop = FALSE] >= 2L
+
+  identity <- full[, 1:4]
+  ids <- full[["NCBI GeneID"]]
+  if (is.null(ids)) ids <- rep(NA_character_, nrow(full))
+  identity[["NCBI GeneID"]] <- ids
+  roles <- c("实验组", "对照组")
+  samples <- paste(rep(roles, each = 3L), 1:3)
+  names(raw) <- paste(samples, "原始乙酰化")
+  names(normalized_ace) <- paste(samples, "乙酰化归一化值")
+  names(normalized_pro) <- paste(samples, "蛋白归一化值")
+
+  specific_tables <- lapply(1:2, function(side) {
+    rows <- specific[, side]
+    needs_pair <- corrected_n[rows, side] < 2L
+    needs_pro <- pro_n[rows, 3L - side] < 2L
+    evidence <- ifelse(same_site[rows, side], "同一位点重复检出", "同一位点重复不足")
+    other_protein <- paste0(roles[[3L - side]], "蛋白定量")
+    notes <- rep(paste0("本组有效配对和", other_protein, "达标"), sum(rows))
+    notes[needs_pair] <- "本组有效样本配对不足"
+    notes[needs_pro] <- paste0(other_protein, "不足")
+    notes[needs_pair & needs_pro] <- paste0("本组有效样本配对不足、", other_protein, "不足")
+    frame <- identity[rows, , drop = FALSE]
+    frame[["同位点证据"]] <- as.character(evidence)
+    frame <- cbind(frame, raw[rows, ], normalized_ace[rows, ], normalized_pro[rows, ])
+    frame[["蛋白定量与配对说明"]] <- notes
+    frame
+  })
+
+  raw_comparable <- raw_n[, 1] >= 2L & raw_n[, 2] >= 2L
+  rows <- which(raw_comparable & !result$keep)
+  raw_values <- as.matrix(raw)
+  fc <- round(vapply(rows, function(i) acetyl_fc(raw_values[i, ]), numeric(1)), 6L)
+  pvalue <- vapply(rows, function(i) acetyl_pvalue(raw_values[i, ]), numeric(1))
+  direction <- acetyl_directions(fc, pvalue)
+  uncorrected <- identity[rows, , drop = FALSE]
+  uncorrected[["未校正 FC"]] <- fc
+  uncorrected[["原始 P 值"]] <- pvalue
+  uncorrected[["原阈值判定"]] <- direction
+  uncorrected <- cbind(uncorrected, raw[rows, ], normalized_pro[rows, ])
+
+  list(case = specific_tables[[1L]], control = specific_tables[[2L]],
+       uncorrected = uncorrected, raw_comparable = sum(raw_comparable),
+       remaining = sum(!raw_comparable & rowSums(specific) == 0L),
+       repeats = rbind(colSums(specific), colSums(specific & raw_n == 2L),
+                       colSums(specific & raw_n == 3L), colSums(specific & same_site),
+                       colSums(specific & supported)),
+       unique_ids = c(length(unique(ids[!is.na(ids) & specific[, 1L]])),
+                      length(unique(ids[!is.na(ids) & specific[, 2L]])),
+                      length(unique(ids[!is.na(ids) & rowSums(specific) > 0L]))))
+}
+
+acetyl_display_samples <- function(files = character()) {
+  for (file in files) {
+    mapping <- tryCatch(utils::read.csv(file, colClasses = "character",
+                                        fileEncoding = "UTF-8-BOM"),
+                        error = function(e) NULL)
+    if (is.null(mapping) || nrow(mapping) != 6L ||
+        !all(c("canonical", "group") %in% names(mapping))) next
+    index <- match(acetyl_samples, mapping[["canonical"]])
+    if (anyNA(index)) next
+    sample <- if ("sample" %in% names(mapping)) mapping[["sample"]] else mapping[["experiment"]]
+    group <- mapping[["group"]][index]
+    groups <- unique(group)
+    if (length(sample) == 6L && !anyNA(sample) && all(nzchar(sample)) &&
+        !anyDuplicated(sample) && length(groups) == 2L && !anyNA(groups) &&
+        all(nzchar(groups)) && identical(group, rep(groups, each = 3L))) {
+      if (identical(groups, c("case", "control"))) groups <- c("实验组", "对照组")
+      return(list(group = groups, sample = sample[index]))
+    }
+  }
+  list(group = c("SCRaV", "Con"), sample = acetyl_samples)
+}
+
+acetyl_overview <- function(result, extra, display) {
+  section <- function(category, item, total = NA_integer_, case = NA_integer_,
+                      control = NA_integer_, note = "") {
+    data.frame(`类别` = category, `统计项目` = item, `合计` = total,
+               `实验组` = case, `对照组` = control, `说明` = note,
+               check.names = FALSE)
+  }
+  fc <- result$fc[result$keep]
+  pvalue <- result$pvalue[result$keep]
+  corrected_n <- cbind(result$case_n, result$control_n)[result$keep, , drop = FALSE]
+  corrected_direction <- acetyl_directions(fc, pvalue)
+  raw_direction <- extra$uncorrected[["原阈值判定"]]
+  direction_counts <- function(x) c(length(x), sum(x == "上调"), sum(x == "下调"),
+                                    sum(x == "未达阈值"), sum(x == "FC 或 P 值不可计算"))
   up_fc <- result$up[["FC (Corrected)"]]
   down_fc <- result$down[["FC (Corrected)"]]
+  roles <- c("实验组", "对照组")
+  groups <- ifelse(display$group == roles, roles, paste(roles, display$group))
+  rbind(
+    section("样本对应", c("组别名称", paste("样本", 1:3)),
+            note = c(paste(groups, collapse = "，"),
+                     paste(display$sample[1:3], "/", display$sample[4:6]))),
+    section("前处理", c("预处理总表", "可做蛋白校正后比较", "校正后未进入比较",
+                        "可做原始强度比较", "未校正补充比较", "组特异检出", "其余重复不足"),
+            c(result$n_genes, result$kept, result$n_genes - result$kept, extra$raw_comparable,
+              nrow(extra$uncorrected), sum(extra$repeats[1L, ]), extra$remaining),
+            note = c("Merged_Data 的全部基因", "两组各至少 2 个有效校正值",
+                     "至少一组有效校正值少于 2 个", "两组各至少 2 次原始乙酰化检出",
+                     "原始强度可比较，校正值不足", "本组至少 2 次原始乙酰化检出，另一组 0 次",
+                     "保留在 Merged_Data 供复核")),
+    section("校正后有效重复", c("2/3 有效", "3/3 有效"),
+            case = c(sum(corrected_n[, 1L] == 2L), sum(corrected_n[, 1L] == 3L)),
+            control = c(sum(corrected_n[, 2L] == 2L), sum(corrected_n[, 2L] == 3L)),
+            note = "在 All_Filtered 中按组统计"),
+    section("校正后统计", c("FC 可计算", "FC 不可计算", "P 值可计算", "P 值不可计算", "原始 P < 0.05"),
+            c(sum(!is.na(fc)), sum(is.na(fc)), sum(!is.na(pvalue)), sum(is.na(pvalue)),
+              sum(pvalue < 0.05, na.rm = TRUE))),
+    section("组特异检出",
+            c("组特异检出", "本组 2/3 检出", "本组 3/3 检出", "同一位点重复检出",
+              "有蛋白校正支持", "有 NCBI GeneID"),
+            c(rowSums(extra$repeats), extra$unique_ids[3L]),
+            c(extra$repeats[, 1L], extra$unique_ids[1L]),
+            c(extra$repeats[, 2L], extra$unique_ids[2L]),
+            c("", "", "", "有同一赖氨酸位点达到本组至少 2 次、另一组 0 次",
+              "本组至少 2 个有效校正值且另一组至少 2 个蛋白定量值，仅供复核",
+              "不同有效 GeneID 的数量")),
+    section("校正后比较", c("比较基因数", "上调", "下调", "未达阈值", "FC 或 P 值不可计算"),
+            direction_counts(corrected_direction)),
+    section("未校正补充比较", c("比较基因数", "上调", "下调", "未达阈值", "FC 或 P 值不可计算"),
+            direction_counts(raw_direction),
+            note = c("正值均值之比；原始正值 log2 双侧等方差 t 检验", "", "", "", "")),
+    section("原始 P 值判定", c("上调", "下调"),
+            note = c("FC ≥ 1.5 且 P < 0.05", "0 < FC ≤ 0.667 且 P < 0.05")),
+    section("校正后上调 FC 区间", c("1.5 ≤ FC < 2", "2 ≤ FC < 3", "FC ≥ 3"),
+            c(sum(up_fc < 2), sum(up_fc >= 2 & up_fc < 3), sum(up_fc >= 3))),
+    section("校正后下调 FC 区间", c("0 < FC ≤ 0.2", "0.2 < FC ≤ 0.4", "0.4 < FC ≤ 0.667"),
+            c(sum(down_fc <= 0.2), sum(down_fc > 0.2 & down_fc <= 0.4),
+              sum(down_fc > 0.4))))
+}
+
+acetyl_workbook_sheets <- function(result, extra, display = acetyl_display_samples()) {
   list(
-    Filter_Summary = acetyl_summary_sheet(
-      "乙酰化组矫正数据分析报告",
-      c("总基因数", "筛选保留", "筛选删除", "FC 可计算", "FC 不可计算",
-        "P-value 可计算", "P-value 不可计算", "P < 0.05",
-        "上调", "下调"),
-      c(n, result$kept, n - result$kept, sum(!is.na(fc)), sum(is.na(fc)),
-        sum(!is.na(pv)), sum(is.na(pv)), sum(pv < 0.05, na.rm = TRUE),
-        result$up_count, result$down_count)),
+    `乙酰化统计总览` = acetyl_overview(result, extra, display),
     Merged_Data = result$full,
-    All_Summary = acetyl_summary_sheet(
-      "乙酰化组筛选数据统计报告",
-      c("筛选后基因数", "感染组 3 个非零", "感染组 2 个非零",
-        "对照组 3 个非零", "对照组 2 个非零", "FC 可计算",
-        "FC 不可计算", "P-value 可计算", "P-value 不可计算"),
-      c(result$kept, sum(case_n == 3), sum(case_n == 2),
-        sum(control_n == 3), sum(control_n == 2),
-        sum(!is.na(fc)), sum(is.na(fc)), sum(!is.na(pv)), sum(is.na(pv)))),
     All_Filtered = result$filtered,
-    Up_Summary = acetyl_summary_sheet(
-      "上调基因统计报告 (FC>=1.5 & P<0.05)",
-      c("上调基因数", "1.5 <= FC < 2", "2 <= FC < 3", "FC >= 3"),
-      c(result$up_count, sum(up_fc >= 1.5 & up_fc < 2),
-        sum(up_fc >= 2 & up_fc < 3), sum(up_fc >= 3))),
     `Up (FC>=1.5 & P<0.05)` = result$up,
-    Down_Summary = acetyl_summary_sheet(
-      "下调基因统计报告 (0<FC<=0.667 & P<0.05)",
-      c("下调基因数", "0 < FC <= 0.2", "0.2 < FC <= 0.4",
-        "0.4 < FC <= 0.667"),
-      c(result$down_count, sum(down_fc > 0 & down_fc <= 0.2),
-        sum(down_fc > 0.2 & down_fc <= 0.4),
-        sum(down_fc > 0.4 & down_fc <= 0.667))),
-    `Down (FC<=0.667 & P<0.05)` = result$down)
+    `Down (FC<=0.667 & P<0.05)` = result$down,
+    `实验组特异检出` = extra$case,
+    `对照组特异检出` = extra$control,
+    `未校正补充比较` = extra$uncorrected)
 }

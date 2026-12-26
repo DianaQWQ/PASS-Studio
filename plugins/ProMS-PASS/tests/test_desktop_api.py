@@ -47,7 +47,10 @@ class DesktopAPITests(unittest.TestCase):
     def test_bootstrap_has_real_catalog_and_does_not_create_results(self):
         data = self.request('/api/bootstrap')
         self.assertEqual(data['settings']['project'], '界面测试')
-        self.assertEqual(len(data['charts']['protein']), 6)
+        for dataset in ('protein', 'acetyl'):
+            charts = data['charts'][dataset]
+            self.assertEqual(len(charts), 8)
+            self.assertTrue({'intensity_boxplot', 'sample_detection'} <= {c['key'] for c in charts})
         self.assertEqual(self.request('/api/tasks'), [])
         self.assertFalse((self.root / 'results').exists())
 
@@ -162,7 +165,10 @@ class DesktopAPITests(unittest.TestCase):
         with patch('app.proteomics.run_preprocess',return_value=output) as run, patch('app.preprocess_summary.render_preprocess_summary') as summary:
             self.assertIs(self.state._execute(payload),output)
             run.assert_called_once_with('input.xlsx','samples.csv',payload['analysis'],cancel_event=self.state.cancel_event)
-            summary.assert_called_once_with(output,'protein')
+            summary.assert_called_once_with(
+                output, 'protein', sample_qc=('intensity_boxplot', 'sample_detection'),
+                cancel_event=self.state.cancel_event,
+            )
 
     def test_cancelled_graph_does_not_start_next_runner(self):
         self.state.cancel_event.set()

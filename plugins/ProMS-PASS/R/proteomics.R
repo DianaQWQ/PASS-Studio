@@ -179,6 +179,16 @@ process_proteomics <- function(raw, design, analysis) {
           fc > 0 & fc <= analysis$down_fc & pvalue < analysis$p_threshold
   if (any(up & down)) stop("Invalid overlapping FC thresholds")
 
+  case_specific <- case_nonzero >= 2L & control_nonzero == 0L
+  control_specific <- control_nonzero >= 2L & case_nonzero == 0L
+  ordered_samples <- c(case_idx, control_idx)
+  metadata <- c("Protein accession", "Gene name", "Protein description", "Unique peptides")
+  if ("NCBI GeneID" %in% names(raw)) metadata <- c(metadata, "NCBI GeneID")
+  review_columns <- c(match(metadata, names(raw)),
+                      match(samples[ordered_samples], names(raw)),
+                      ncol(raw) + ordered_samples)
+  review <- processed[, review_columns, drop = FALSE]
+
   all_zero <- rowSums(matrix != 0) == 0
   any_zero <- rowSums(matrix == 0) > 0
   summary <- data.frame(
@@ -196,6 +206,10 @@ process_proteomics <- function(raw, design, analysis) {
   list(processed = processed, all = processed[keep, , drop = FALSE],
        up = processed[up, , drop = FALSE],
        down = processed[down, , drop = FALSE],
+       case_specific = review[case_specific, , drop = FALSE],
+       control_specific = review[control_specific, , drop = FALSE],
+       specific_two = c(case = sum(case_specific & case_nonzero == 2L),
+                        control = sum(control_specific & control_nonzero == 2L)),
        keep = keep, up_index = up, down_index = down,
        summary = summary, fc_column = fc_column)
 }

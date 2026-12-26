@@ -72,8 +72,11 @@ TOPICS = {
              "上调：FC ≥ 上调阈值且 P < P 值阈值；下调：0 < FC ≤ 下调阈值且 P < P 值阈值。"
              "FC 先按“保留小数位数”取整再分类。默认至少 2 个、FC ≥ 1.5 或 0 < FC ≤ 0.667、P < 0.05。"
              + P_NOTE),
-            ("输出与后续", "生成 pro_centered.xlsx、pro_DE.xlsx 和运行记录；不再导出旧火山图输入 CSV。"
-             "上下调柱图读取已完成结果的 Up/Down 行数（不是去重基因数），上调红色、下调蓝色。"
+            ("输出与后续", "生成 pro_centered.xlsx、pro_DE.xlsx 和运行记录。"
+             "pro_DE.xlsx 按原始 LFQ 输出实验组和对照组特异检出表，本组至少两个正值，另一组零个正值。"
+             "蛋白组统计总览按蛋白条目合计常规上下调与对应方向的组特异检出。"
+             "上下调柱图以堆叠形式展示常规差异与组特异检出合计，上调红色系、下调蓝色系。"
+             "按本次样本设计自动生成蛋白 LFQ 强度箱线图与样本检出数柱状图，见结果总览的样本质控。"
              "乙酰化矫正使用 pro_centered.xlsx；火山图及其他图在绘图工作台选择。"),
             ("保存与字号", COMMON_OUTPUT + FONT_NOTE),
         ),
@@ -93,7 +96,8 @@ TOPICS = {
              "值按代码保留六位小数；固定上调 FC ≥ 1.5 且 P < 0.05，下调 0 < FC ≤ 0.667 且 P < 0.05。"
              + P_NOTE),
             ("输出与后续", "生成 ace_pro_merged.xlsx、差异结果表及 acetyl_results.csv 等。"
-             "上下调柱图统计差异基因行数，红色 Up、蓝色 Down；后续图形选择该次完整结果目录。"),
+             "上下调柱图以堆叠形式展示蛋白校正后差异、组特异检出及未校正补充比较三项合计，上调红色系、下调蓝色系。"
+             "用原始位点强度自动生成样本强度箱线图和样本检出数柱状图，见结果总览的样本质控。"),
             ("保存与字号", COMMON_OUTPUT + FONT_NOTE),
         ),
         ("R/acetylation.R: acetyl_data_frame / acetyl_pvalue",
@@ -108,7 +112,7 @@ TOPICS = {
              "“在线获取 GO / KEGG”使用已注册的 DAVID Web Service 邮箱，将所选基因编号、物种与分析设置提交到 DAVID。"),
             ("分析条件", "请求 GO BP/CC/MF 和 KEGG。EASE 上限默认 1.0，最少基因数默认 2，"
              "分别控制 DAVID Chart 返回条目的 EASE P 值范围和命中数。"
-             "背景可选 DAVID 默认、当前全部可比较结果（DEP 的 All / DAP 的 All_Filtered）或独立导入背景。背景由用户明确选择，不自动取前景或UP/DOWN并集；背景缺项逐项报出、不取交集。旧预处理模式的LOC策略对两者一致。"
+             "背景可选 DAVID 默认、当前全部可比较结果（蛋白 All 及两组特异检出 / 乙酰化 All_Filtered、两组特异检出及未校正补充比较）或独立导入背景。前景同步纳入对应方向的组特异检出（实验组→上调、对照组→下调）及乙酰化未校正补充比较达阈值项，背景由用户明确选择，不自动取前景或UP/DOWN并集；背景缺项逐项报出、不取交集。旧预处理模式的LOC策略对两者一致。"
              "提交编号类型仅可选 RefSeq Protein 和 NCBI GeneID；旧 Symbol 配置须重新选择。"),
             ("分析与选图的区别", "EASE 是 DAVID 富集检验的 P 值；Benjamini 是多重检验校正值。"
              "在线分析条件决定返回哪些条目，后续 GO/KEGG 气泡图再按 Benjamini 或指定 ID 选展示条目。"
@@ -199,11 +203,21 @@ GRAPH_RULES = {
         ("app/pearson_compute.py", "app/pearson_style.py"),
     ),
     "rsd": (
-        "从六样本原始丰度按组独立筛选，每组需完整三个有限正值。"
-        "RSD = 样本标准差（ddof=1）/ 均值 × 100%。"
-        "某特征可进入一组而不进入另一组，因此两组 N 可以不同；不按差异 P 值筛选。"
-        "箱线为 Q1/中位数/Q3，须与离群点按 1.5×IQR 展示，不是三重复各画一个点。",
+        "RSD = 样本标准差（ddof=1）/ 均值 × 100%。每组独立筛选。"
+        "完整三重复口径要求 3/3 有限正值；公司报告对照要求至少 2 个有限正值，且 RSD≤60%。"
+        "公司口径使用至少 2 条唯一肽的蛋白 LFQ 和乙酰化位点原始强度。自定义文件须按上述口径准备。"
+        "图中标注纳入数及 0/3 到 3/3 的检出条目数，另存覆盖统计。",
         ("app/rsd_compute.py", "app/rsd_style.py"),
+    ),
+    "intensity_boxplot": (
+        "逐样本对有限正强度取 log10 后绘制箱线图，n 为该样本的正值数。"
+        "蛋白组使用 LFQ 强度，乙酰化组默认使用位点原始强度，可选择基因汇总原始强度。",
+        ("app/sample_qc.py", "app/rsd_compute.py: read_qc_input"),
+    ),
+    "sample_detection": (
+        "按样本分别统计正值、零值和缺失。所有样本共用输入矩阵的总行数作为分母。"
+        "蛋白组使用 LFQ 强度，乙酰化组默认使用位点原始强度，可选择基因汇总原始强度。",
+        ("app/sample_qc.py", "app/rsd_compute.py: read_qc_input"),
     ),
     "heatmap_six": (
         "按来源差异 FC/P 阈值选行，上调按 FC 降序、下调按 FC 升序，各取 top_n（默认 25）；"
@@ -220,7 +234,7 @@ GRAPH_RULES = {
     "nine_quadrant": (
         "读取用户选择的蛋白组和乙酰化组 Excel，按共同 Gene name 联表；"
         "蛋白同名多行选六样本原始总强度最大者，平局保留首行。"
-        "横纵轴使用两组 FC 的 log2 值，按 FC 边界分九区；P 阈值用于筛选可标注基因，"
+        "横纵轴使用常规比较的蛋白 FC 与矫正后乙酰化 FC 的 log2 值，按 FC 边界分九区（组特异检出与乙酰化未校正补充比较无对应连续校正 log2FC，不纳入九象限散点）；P 阈值用于筛选可标注基因，"
         "不作为点划入九象限的条件。每区标签数仅改变文字标注。"+P_NOTE,
         ("R/graph_joint.R: graph_joint_pro_representative / graph_joint_nine_quadrant",),
     ),
@@ -236,17 +250,16 @@ GRAPH_RULES = {
         ("R/graph_joint.R",),
     ),
     "de_bar": (
-        "按当前 FC 和原始 P 阈值分类并统计去重基因。"
-        "同基因任一蛋白行显著即纳入；若方向冲突，选显著行中最小 P，"
-        "再按 |log2 FC| 最大和原行序定方向。上下调：FC ≥ up_fc 或 0 < FC ≤ down_fc，且 P < p_threshold。"
-        "这与预处理摘要按行计数的口径可能不同。"+P_NOTE,
-        ("R/graph_joint.R: graph_joint_de_sets / graph_joint_status",),
+        "按当前 FC 和原始 P 阈值分类并统计去重基因，存在补充工作表时同步纳入组特异检出（实验组→上调、对照组→下调）及乙酰化未校正补充比较达阈值项（按当前 FC/P 动态判定），以红/蓝同色系分组堆叠展示。"
+        "同基因优先采用常规/矫正后差异；常规表内多蛋白方向冲突选最小显著 P，再按 |log2 FC| 最大和原行序定方向；非常规差异基因才按组特异或未校正补充归属，不重复计数。"
+        "上下调：FC ≥ up_fc 或 0 < FC ≤ down_fc，且 P < p_threshold。这与预处理摘要按蛋白条目计数的口径可能不同。"+P_NOTE,
+        ("R/graph_joint.R: graph_joint_de_sets / graph_joint_de_bar",),
     ),
     "de_venn": (
-        "按当前 FC/P 阈值取得两类数据的唯一差异基因集合，再计算交并差。"
-        "同名多蛋白的方向冲突使用最小显著 P，再按 |log2 FC| 最大和原行序解决。"
+        "按当前 FC/P 阈值取得两类数据的唯一差异基因集合，再计算交并差；存在补充工作表时自动纳入组特异检出与乙酰化未校正补充比较达阈值项（与联合差异柱图共用同一基因级归属与去重规则），并在绘图数据表附带蛋白/乙酰化来源列。"
+        "同名多蛋白在常规表内的方向冲突使用最小显著 P，再按 |log2 FC| 最大和原行序解决。"
         "上调 FC ≥ up_fc、下调 0 < FC ≤ down_fc，同时 P < p_threshold。"+P_NOTE,
-        ("R/graph_joint.R: graph_joint_de_sets / graph_joint_status",),
+        ("R/graph_joint.R: graph_joint_de_sets / graph_joint_de_venn",),
     ),
     "site_count": (
         "按蛋白编号聚合原始乙酰化位点；每样本统计强度 > 0 的位点数。"

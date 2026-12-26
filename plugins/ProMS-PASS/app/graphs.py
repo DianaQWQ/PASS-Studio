@@ -15,6 +15,7 @@ from app.proteomics import CONFIG_DIR, PipelineError, RunResult, read_settings
 
 
 from app.module_contracts import ParameterSpec as GraphParameter, parameter_metadata
+from app.matrix_input import QC_GENE, QC_SITE, RSD_COMPANY, RSD_COMPLETE, SAMPLE_QC_KINDS
 
 
 @dataclass(frozen=True)
@@ -98,8 +99,14 @@ def catalog() -> tuple[GraphSpec, ...]:
          (GraphParameter("ellipse_level", "椭圆范围（0.85 为原图大小）", "0.85"),)),
         ("pearson", "Pearson 相关热图", "Python 计算六样本 Pearson 相关系数并按原分组注释热图绘制。",
          "Pearson correlation", "3.1496", "2.7559", ()),
-        ("rsd", "RSD 箱线图", "Python 计算每组正值三重复的 RSD，并按原双面板样式绘图。",
-         "RSD boxplot", "4.2", "3.8", ()),
+        ("rsd", "RSD 箱线图", "默认只纳入每组 3/3 检出条目，并显示实际纳入数及各档检出数。公司报告对照使用每组至少 2 个正值，保留 RSD≤60% 的条目。",
+         "RSD boxplot", "4.2", "3.8", (
+             GraphParameter("rsd_rule", "RSD 计算口径", RSD_COMPLETE, (RSD_COMPLETE, RSD_COMPANY)),
+         )),
+        ("intensity_boxplot", "样本强度箱线图", "按样本绘制有限正强度的 log10 分布，标注用于绘图的检出数。",
+         "Sample intensity", "7", "4.6", ()),
+        ("sample_detection", "样本检出数柱状图", "按样本显示正值、零值和缺失的条目数，所有样本使用同一输入条目总数。",
+         "Sample detection", "7", "4.6", ()),
         ("heatmap_six", "差异热图 · 六样本", "差异行上下调各取前 N，逐行标准化。",
          "Differential six-sample heatmap", "22", "6", (TOP_N,)),
         ("heatmap_mean", "差异热图 · 组均值", "差异行上下调各取前 N，展示两组均值。",
@@ -119,7 +126,7 @@ def catalog() -> tuple[GraphSpec, ...]:
             default_title = (
                 f"PCA of {'Proteomics Data' if dataset == 'protein' else 'Acetylproteomics'} — SCRaV vs Con"
                 if key == "pca" else
-                "" if key in ("pearson", "rsd") else
+                "" if key in ("pearson", "rsd", *SAMPLE_QC_KINDS) else
                 f"{'Proteome' if dataset == 'protein' else 'Acetylome'} — {english}"
             )
             style = (
@@ -128,9 +135,22 @@ def catalog() -> tuple[GraphSpec, ...]:
                 GraphParameter("height_in", "高度（英寸）", height),
                 GraphParameter("dpi", "PNG 分辨率", "600" if key == "pearson" else "300"),
             )
+            if dataset == "acetyl" and key in SAMPLE_QC_KINDS:
+                parameters += (GraphParameter("qc_level", "乙酰化强度层级", QC_SITE, (QC_SITE, QC_GENE)),)
+            if key == "rsd":
+                description += (
+                    " 公司口径的乙酰化自定义表需选位点原始强度。"
+                    if dataset == "acetyl" else
+                    " 公司口径的蛋白自定义表需先筛选 Unique peptides≥2。"
+                )
+            import_description = (
+                " 支持蛋白组预处理的实际样本设计；独立XLSX/CSV/TSV需映射两组各3重复。"
+                if dataset == "protein" and key in SAMPLE_QC_KINDS else
+                " 支持本软件分析结果或独立XLSX/CSV/TSV；明确两组各3重复的列映射。"
+            )
             specs.append(GraphSpec(
                 key=f"{dataset}_{key}", label=f"{label} · {name}",
-                source_kind=dataset, description=description+" 支持本软件分析结果或独立XLSX/CSV/TSV；明确两组各3重复的列映射。",
+                source_kind=dataset, description=description+import_description,
                 parameters=style + parameters + (
                     GraphParameter('matrix_source', '矩阵输入来源', '本软件分析结果', ('本软件分析结果','自定义文件')),
                     GraphParameter('matrix_import', '矩阵导入规则（由选表选列预览填写）', '{}'),
@@ -186,15 +206,15 @@ def catalog() -> tuple[GraphSpec, ...]:
                   "联合分析"),
         GraphSpec("composition", "蛋白 × 乙酰化 · 数据组成柱图", "protein+acetyl",
                   "动态统计鉴定蛋白、乙酰化位点和基因。",
-                  _joint_style("Proteomics vs Acetylomics: dataset composition", "7.2", "5.1"),
+                  _joint_style("", "5.2", "4.35"),
                   "联合分析"),
         GraphSpec("de_bar", "蛋白 × 乙酰化 · 差异上下调柱图", "protein+acetyl",
-                  "动态统计各组差异基因。",
+                  "动态统计各组去重差异基因（含组特异检出与乙酰化未校正补充比较），分组堆叠展示。",
                   (UP_FC, DOWN_FC, P_THRESHOLD) +
-                  _joint_style("Differential genes", "8.5", "7.4"),
+                  _joint_style("", "5.7", "4.35"),
                   "联合分析"),
         GraphSpec("de_venn", "蛋白 × 乙酰化 · 差异基因 Venn", "protein+acetyl",
-                  "动态绘制差异基因交并集。",
+                  "动态绘制两类组学去重差异基因（含组特异检出与乙酰化未校正补充比较）的交并集。",
                   (UP_FC, DOWN_FC, P_THRESHOLD) +
                   _joint_style("Proteomics vs Acetylomics: DE gene overlap", "15", "5.2"),
                   "联合分析"),

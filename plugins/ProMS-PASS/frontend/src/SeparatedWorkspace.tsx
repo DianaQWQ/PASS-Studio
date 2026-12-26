@@ -367,6 +367,8 @@ export default function SeparatedWorkspace({
       "pca",
       "pearson",
       "rsd",
+      "intensity_boxplot",
+      "sample_detection",
       "heatmap",
       "mean_heatmap",
       "volcano",

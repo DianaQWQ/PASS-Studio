@@ -9,13 +9,57 @@ import math
 from pathlib import Path
 import threading
 
+from openpyxl.utils import get_column_letter
+
 from app.xlsx_reader import load_workbook
 from app.proteomics import PipelineError
 
 TABLE_EXTENSIONS = {'.xlsx', '.csv', '.tsv', '.txt'}
+OVERVIEW_SHEETS = ('蛋白组统计总览', '乙酰化统计总览')
+PRIMARY_DATA_SHEETS = ('All', 'All_Filtered', 'Merged_Data')
 MAX_ROWS = 100_000
 MAX_CELLS = 1_000_000
 MAX_COLUMNS = 256
+
+
+def _default_sheet(sheets):
+    if sheets and sheets[0] in OVERVIEW_SHEETS:
+        for candidate in PRIMARY_DATA_SHEETS:
+            if candidate in sheets:
+                return candidate
+    return sheets[0]
+
+
+def _read_overview_rows(source, cap):
+    raw_rows = []
+    first_col = None
+    last_col = -1
+    truncated = False
+    limit = min(cap, MAX_ROWS)
+    for raw in source:
+        populated = [i for i, value in enumerate(raw) if value not in (None, '')]
+        if not populated:
+            continue
+        if len(raw_rows) >= limit:
+            truncated = True
+            break
+        first_col = populated[0] if first_col is None else min(first_col, populated[0])
+        last_col = max(last_col, populated[-1])
+        raw_rows.append(raw)
+    if not raw_rows or first_col is None:
+        return [], [], False, False, limit
+    column_truncated = (last_col - first_col + 1) > MAX_COLUMNS
+    end_col = min(last_col + 1, first_col + MAX_COLUMNS)
+    names = [f'{get_column_letter(index + 1)} 列' for index in range(first_col, end_col)]
+    row_cap = min(cap, MAX_ROWS, max(1, MAX_CELLS // len(names)))
+    if len(raw_rows) > row_cap:
+        raw_rows = raw_rows[:row_cap]
+        truncated = True
+    rows = [
+        [_value(raw[i]) if i < len(raw) else None for i in range(first_col, end_col)]
+        for raw in raw_rows
+    ]
+    return names, rows, truncated, column_truncated, row_cap
 
 
 def _value(value):
@@ -40,7 +84,7 @@ class TableStore:
             if path.suffix.lower() == '.xlsx':
                 book = load_workbook(path, read_only=True, data_only=True)
                 sheets = book.sheetnames
-                actual = sheet or sheets[0]
+                actual = sheet or _default_sheet(sheets)
                 if actual not in sheets: raise PipelineError("工作表已不存在，请重新选择。")
                 source = book[actual].iter_rows(min_row=header, max_col=MAX_COLUMNS + 1, values_only=True)
             else:
@@ -54,7 +98,14 @@ class TableStore:
                 if sheet and sheet != actual: raise PipelineError("文本文件只有一个数据表。")
             names = list(next(source, ()))
             while names and names[-1] in (None, ''): names.pop()
-            if not names: raise PipelineError("所选表头为空，请调整表头行。")
+            if not names:
+                if path.suffix.lower() == '.xlsx' and actual in OVERVIEW_SHEETS and header == 1:
+                    names, rows, truncated, column_truncated, row_cap = _read_overview_rows(source, cap)
+                    if names:
+                        return {'path': str(path), 'sheets': sheets, 'sheet': actual, 'header_row': header,
+                                'columns': names, 'rows': rows, 'truncated': truncated, 'column_truncated': column_truncated,
+                                'scan_limit': row_cap, 'read_rows': len(rows)}
+                raise PipelineError("所选表头为空，请调整表头行。")
             column_truncated = len(names) > MAX_COLUMNS
             names = [str(x).strip() if x not in (None, '') else f'未命名列 {i+1}' for i, x in enumerate(names[:MAX_COLUMNS])]
             row_cap = min(cap, MAX_ROWS, max(1, MAX_CELLS // len(names)))

@@ -67,7 +67,7 @@ type MatrixRules = {
   down_fc?: string;
   p_threshold?: string;
 };
-type ListSpec = {
+export type ListSpec = {
   column_header?: string;
   path?: string;
   text?: string;
@@ -544,7 +544,7 @@ export function TableFields({
     </>
   );
 }
-function parseObject<T extends object>(
+export function parseObject<T extends object>(
   raw: string | undefined,
 ): { data: T; error: string } {
   try {
@@ -965,16 +965,18 @@ function VolcanoInput({
     </>
   );
 }
-function ListInput({
+export function ListInput({
   label,
   spec,
   onChange,
   disabled,
+  fileOnly = false,
 }: {
   label: string;
   spec: ListSpec;
   onChange: (v: ListSpec) => void;
   disabled: boolean;
+  fileOnly?: boolean;
 }) {
   const state = useTable(
     spec.path || "",
@@ -1009,19 +1011,21 @@ function ListInput({
           }}
         />
       )}
-      <SelectField
-        label={label + "输入方式"}
-        value={mode}
-        options={["file", "paste"]}
-        onChange={(v) => {
-          setMode(v);
-          onChange(
-            v === "paste" ? { ...spec, path: "" } : { ...spec, text: "" },
-          );
-        }}
-        disabled={disabled}
-      />
-      {mode === "paste" ? (
+      {!fileOnly && (
+        <SelectField
+          label={label + "输入方式"}
+          value={mode}
+          options={["file", "paste"]}
+          onChange={(v) => {
+            setMode(v);
+            onChange(
+              v === "paste" ? { ...spec, path: "" } : { ...spec, text: "" },
+            );
+          }}
+          disabled={disabled}
+        />
+      )}
+      {!fileOnly && mode === "paste" ? (
         <label className="custom-paste">
           <span>{label}编号列表</span>
           <textarea
@@ -1448,6 +1452,7 @@ export default function CustomInputForm({
   const set = (k: string, v: string) =>
     onChange({ ...value, settings: { ...s, [k]: v } });
   let hidden = ["matrix_source", "matrix_import", "custom_rules"];
+  if (s.matrix_source === "自定义文件") hidden.push("qc_level");
   if (module.kind === "volcano")
     hidden.push(
       "input_sheet",

@@ -107,7 +107,7 @@ def extra_modules() -> tuple[ModuleContract,...]:
 def parameter_metadata(parameter: ParameterSpec, graph_key: str) -> ParameterSpec:
     """Renderer-specific bounds; broad or unknown fields remain explicitly free text."""
     key=parameter.key
-    python=graph_key.endswith(("_pca","_rsd","_pearson"))
+    python=graph_key.endswith(("_pca","_rsd","_pearson","_intensity_boxplot","_sample_detection"))
     enrichment=graph_key in ("go_bubble","kegg_bubble")
     volcano=graph_key in ("volcano","acetyl_volcano")
     kw={}
@@ -197,11 +197,16 @@ def module_catalog() -> tuple[ModuleContract,...]:
                 "site":("site_dir",),"enrichment":("enrichment_path",),"external":("external_file",),
                 "external_pair":("external_file","external_file_2")}
     for spec in catalog():
+        sample_requirement = "由模块输入定义"
+        if spec.key in ("protein_intensity_boxplot", "protein_sample_detection"):
+            sample_requirement = "预处理结果使用实际样本设计，独立文件需两组各三个重复"
+        elif spec.key.endswith(("_pca","_pearson","_rsd","_heatmap_six","_heatmap_mean","_intensity_boxplot","_sample_detection")):
+            sample_requirement = "两组各三个重复"
         contracts.append(ModuleContract(spec.key,spec.label,"1.1" if spec.key in ("volcano","acetyl_volcano") else "1.0",
             tuple(InputSpec(key,key,kind="file_or_directory" if spec.key in ("volcano","acetyl_volcano") else "directory" if key.endswith("_dir") else "file") for key in input_keys[spec.source_kind]),
             (OutputSpec("run","独立图形/数据运行目录",kind="run"),),spec.parameters,
             datasets=(spec.source_kind,),description=spec.description,
-            sample_requirement="两组各三个重复" if spec.key.endswith(("_pca","_pearson","_rsd","_heatmap_six","_heatmap_mean")) else "由模块输入定义"))
+            sample_requirement=sample_requirement))
     seen={item.key for item in contracts}
     if seen & set(_REGISTRY): raise ValueError("扩展模块与内置标识冲突")
     return tuple(contracts)+extra_modules()

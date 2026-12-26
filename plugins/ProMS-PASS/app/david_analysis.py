@@ -62,7 +62,7 @@ CHART_FIELDS = (
     "P-Value", "Benjamini", "Fold Enrichment", "Bonferroni", "FDR",
     "Fisher Exact", "Full Term", "User Ids",
 )
-AUDIT_FIELDS = ("source_row", "raw_gene_name", "gene_symbol", "decision")
+AUDIT_FIELDS = ("source_sheet", "source_row", "raw_gene_name", "gene_symbol", "decision")
 
 
 @dataclass(frozen=True)
@@ -393,6 +393,7 @@ def run_david_analysis(
     connection_mode: str = "system",
     analysis_mode: str = "preprocessed",
     custom_inputs: dict | None = None,
+    background_import: dict | None = None,
 ) -> RunResult:
     """Prepare genes; optionally query DAVID and save chart-compatible CSVs.
 
@@ -411,6 +412,7 @@ def run_david_analysis(
     if analysis_mode == "preprocessed" and background_mode == "file" and not background_file.strip():
         raise PipelineError("请选择自定义背景文件。")
     preview = None
+    selected_background_digest = ""
     if analysis_mode == "custom":
         from app.david_custom import preview_inputs, require_valid
         if loc_policy!="keep":raise PipelineError("独立集合仅直接使用导入编号；LOC策略仅用于预处理结果模式。")
@@ -419,7 +421,7 @@ def run_david_analysis(
         require_valid(preview)
         def independent(value):
             path=Path(value['source']) if value['source']!='直接粘贴' else Path('直接粘贴')
-            audit=tuple({'source_row':r['source_row'],'raw_gene_name':r['raw_id'],'gene_symbol':r['submitted_id'] or r['normalized_id'] or r['raw_id'],'decision':r['decision']} for r in value['audit'])
+            audit=tuple({'source_sheet':value['sheet'],'source_row':r['source_row'],'raw_gene_name':r['raw_id'],'gene_symbol':r['submitted_id'] or r['normalized_id'] or r['raw_id'],'decision':r['decision']} for r in value['audit'])
             return GeneSelection(path.parent,path,value['source_sha256'],'custom','custom',value['sheet'],tuple(value['identifiers']),audit,id_type,value['column'],species_name)
         selection=independent(preview['foreground'])
         background=independent(preview['background']) if preview['background'] else None
@@ -434,7 +436,7 @@ def run_david_analysis(
                 min_count=min_count, cancel_event=cancel_event, prepare_only=prepare_only, id_type=id_type,
                 background_mode=background_mode, background_file=background_file,
                 foreground_file=foreground_file, loc_policy=loc_policy, resume_from=resume_from,
-                connection_mode=connection_mode)
+                connection_mode=connection_mode, background_import=background_import)
         if resume_from:
             raise PipelineError("方向续跑只支持上下调一起模式。")
         _cancelled(cancel_event)
@@ -446,7 +448,15 @@ def run_david_analysis(
             selection = apply_file(universe, foreground_file, loc_policy)
         background = None
         if background_mode == "source": background = universe
-        elif background_mode == "file": background = apply_file(universe, background_file, loc_policy)
+        elif background_mode == "file":
+            if background_import is not None:
+                path = Path(background_file).expanduser().resolve()
+                if not path.is_file():
+                    raise PipelineError(f"列表文件不存在：{path}")
+                selected_background_digest = _digest(path)
+            background = apply_file(
+                universe, background_file, loc_policy, selection=background_import, allow_external_ids=True
+            )
         if background is not None:
             missing = {v.casefold() for v in selection.genes} - {v.casefold() for v in background.genes}
             if missing:
@@ -505,11 +515,15 @@ def run_david_analysis(
         _write_csv(bg_audit, AUDIT_FIELDS, background.audit)
         metrics["background_list_sha256"] = _digest(bg_path)
         files.update({"背景列表 CSV": bg_path, "背景检查 CSV": bg_audit})
+        if selected_background_digest:
+            metrics["background_column"] = background.gene_column
     for key, original in (("foreground", foreground_file), ("background", background_file if background_mode == "file" else "")):
         if original:
             import shutil
             original_path = Path(original).resolve()
             before = _digest(original_path)
+            if key == "background" and selected_background_digest and before != selected_background_digest:
+                raise PipelineError("读取期间自定义背景文件发生变化；请重新选择编号列。")
             snapshot = run_dir / (key + "_input" + original_path.suffix.lower())
             shutil.copyfile(original_path, snapshot)
             if _digest(snapshot) != before or _digest(original_path) != before:

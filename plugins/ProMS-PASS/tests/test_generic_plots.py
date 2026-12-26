@@ -40,7 +40,11 @@ class GeneralPlotTests(unittest.TestCase):
         text=json.dumps(module_catalog('general'),ensure_ascii=False)
         for word in ('蛋白','乙酰','DAVID','GO','KEGG','LFQ','SCRaV','Con'): self.assertNotIn(word,text)
         self.assertEqual(len(module_catalog('general')),9)
-        self.assertEqual(len(module_catalog('omics')),26)
+        omics = {module['key'] for module in module_catalog('omics')}
+        self.assertEqual(len(omics), 30)
+        for dataset in ('protein', 'acetyl'):
+            self.assertIn(f'{dataset}_intensity_boxplot', omics)
+            self.assertIn(f'{dataset}_sample_detection', omics)
 
     def test_arbitrary_sample_counts_groups_order_and_scores(self):
         for count in (4,8):

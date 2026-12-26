@@ -3,16 +3,17 @@ import copy,hashlib,json
 from app.proteomics import PipelineError
 from app.desktop_workspace import workspace_key,save_project_draft,recipe,attempt_records
 from app.desktop_custom import module_catalog,shape
+from app.matrix_input import SAMPLE_QC_KINDS
 
 def families():
     result=[]
-    for key,label in [('pca','PCA'),('pearson','Pearson'),('rsd','RSD'),('heatmap','矩阵热图'),('mean_heatmap','分组均值热图'),('volcano','火山图'),('venn','Venn'),('scatter','散点图'),('bar','柱状图')]:
+    for key,label in [('pca','PCA'),('pearson','Pearson'),('rsd','RSD'),('intensity_boxplot','样本强度箱线图'),('sample_detection','样本检出数柱状图'),('heatmap','矩阵热图'),('mean_heatmap','分组均值热图'),('volcano','火山图'),('venn','Venn'),('scatter','散点图'),('bar','柱状图')]:
         old={'heatmap':'heatmap_six','mean_heatmap':'heatmap_mean'}.get(key,key)
-        variants=['generic_'+key,'generic_'+key+':library']
-        if key in {'pca','pearson','rsd','heatmap','mean_heatmap'}:variants += [p+old+s for p in ('protein_','acetyl_') for s in ('',':file')]
+        variants=[] if key in SAMPLE_QC_KINDS else ['generic_'+key,'generic_'+key+':library']
+        if key in {'pca','pearson','rsd','heatmap','mean_heatmap',*SAMPLE_QC_KINDS}:variants += [p+old+s for p in ('protein_','acetyl_') for s in ('',':file')]
         if key=='volcano':variants+=['volcano','volcano:file','acetyl_volcano','acetyl_volcano:file']
         if key=='venn':variants+=['external_venn','external_venn:library']
-        result.append({'key':key,'label':label,'group':'探索性绘图' if key in {'pca','pearson','rsd'} else '通用绘图','variants':variants})
+        result.append({'key':key,'label':label,'group':'探索性绘图' if key in {'pca','pearson','rsd',*SAMPLE_QC_KINDS} else '通用绘图','variants':variants})
     used={k for f in result for k in f['variants']}
     result += [{'key':m['key'],'label':m['label'],'group':'富集结果绘图' if m['key'] in {'go_bubble','kegg_bubble'} else '专项图','variants':[m['key'],m['key']+':library']} for m in module_catalog('all') if m['key'] not in used|{'david_enrichment','site_count'}]
     return result
@@ -95,19 +96,24 @@ def david_result_preview(value):
     from app.david_inputs import select_table,apply_file
     s=value['settings'];inputs=value['inputs'];dataset=s.get('dataset','protein');path=inputs.get('preprocess_dir' if dataset=='protein' else 'acetyl_dir','')
     directions=('up','down') if s.get('direction')=='both' else (s.get('direction','up'),)
-    rows=[];prepared=[];counts={}
+    rows=[];prepared=[];counts={};sheets={}
     for direction in directions:
         fore=select_table(path,dataset,direction,s.get('id_type','REFSEQ_PROTEIN'),loc_policy=s.get('loc_policy','keep'))
         back=None
         if s.get('background_mode','david')!='david':
             back=select_table(path,dataset,direction,s.get('id_type','REFSEQ_PROTEIN'),background=True,loc_policy=s.get('loc_policy','keep'))
-            if s['background_mode']=='file':back=apply_file(back,inputs.get('background_file') or s.get('background_file',''),s.get('loc_policy','keep'))
+            if s['background_mode']=='file':
+                back = apply_file(
+                    back, inputs.get('background_file') or s.get('background_file', ''),
+                    s.get('loc_policy', 'keep'), allow_external_ids=True,
+                )
         if back and {x.casefold() for x in fore.genes}-{x.casefold() for x in back.genes}:raise PipelineError('前景有编号不在背景内，未提交。')
         if fore.source_species and fore.source_species!=s.get('species'):raise PipelineError('所选物种与来源物种不一致。')
         prepared.append([direction,list(fore.genes),list(back.genes) if back else None,fore.source_sha256])
         from collections import Counter
         counts[direction]={'foreground':dict(Counter(r['decision'] for r in fore.audit)),'background':dict(Counter(r['decision'] for r in back.audit)) if back else {}}
+        sheets[direction]={'foreground':fore.sheet,'background':back.sheet if back else 'DAVID 默认背景'}
         rows += [[direction,'前景',x] for x in fore.genes]
         if back:rows += [[direction,'背景',x] for x in back.genes]
     signature=hashlib.sha256(json.dumps(prepared,ensure_ascii=False).encode()).hexdigest()
-    return {'valid':True,'summary':f'实际提交列表共 {len(rows)} 项；请核对后确认联网。','details':{'导入与过滤决定':json.dumps(counts,ensure_ascii=False)},'columns':['方向','集合','实际编号'],'rows':rows,'selection_signature':signature}
+    return {'valid':True,'summary':f'实际提交列表共 {len(rows)} 项；请核对后确认联网。','details':{'来源工作表':json.dumps(sheets,ensure_ascii=False),'导入与过滤决定':json.dumps(counts,ensure_ascii=False)},'columns':['方向','集合','实际编号'],'rows':rows,'selection_signature':signature}
