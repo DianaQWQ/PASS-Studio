@@ -20,7 +20,8 @@ from inputs import (canonical, inspect_sample, read_prm_schedule, read_targets, 
                     select_products, targets_from_schedule)
 import label_free
 import oxt
-from integration_algorithms import (ALGORITHMS, ALGORITHM_LEVELS, DEFAULT_ALGORITHM, LABEL_FREE_MS2_ALGORITHM6, algorithm_ids,
+from integration_algorithms import (ALGORITHMS, ALGORITHM_LEVELS, DEFAULT_ALGORITHM, LABEL_FREE_MS2_ALGORITHM5,
+                                    LABEL_FREE_MS2_ALGORITHM6, algorithm_ids,
                                     label_free_preview_settings, oxt_preview_settings,
                                     plot_algorithms, prepare_template, write_boundaries)
 from peak_grid import PEAK_GRIDS, peak_grid_is_current, render_peak_grid_for_run, prepare_run_peak_grids, safe_target_tag
@@ -786,14 +787,15 @@ class Workbench:
             raw = Path(sample["path"])
             sources.setdefault(raw.parent, []).append(raw.name)
 
-        def run_level(level):
+        def run_level(level, reference_future=None):
             started = time.monotonic()
             try:
                 if self.cancelled.is_set():
                     raise InterruptedError()
                 self._update(folder, level=level, status="running", stage="准备 Skyline 工程")
+                reference = {} if reference_future is None else {"reference_future": reference_future}
                 result = self._group_oxt_level(folder, executable, level, template, algorithms[level],
-                                               quantitation, sources, replicates)
+                                               quantitation, sources, replicates, **reference)
                 if self.cancelled.is_set():
                     raise InterruptedError()
             except InterruptedError:
@@ -806,9 +808,13 @@ class Workbench:
                           elapsed_seconds=round(time.monotonic() - started, 2))
             return result
 
-        self._update(folder, stage="MS1 和 MS2 并行分析")
+        follows_ms1 = algorithms["ms2"] is ALGORITHMS[LABEL_FREE_MS2_ALGORITHM6]
+        self._update(folder, stage="提取两路色谱，MS2 等待 MS1 积分边界" if follows_ms1 else "MS1 和 MS2 并行分析")
         with ThreadPoolExecutor(max_workers=len(ALGORITHM_LEVELS)) as workers:
-            futures = {level: workers.submit(run_level, level) for level in ALGORITHM_LEVELS}
+            ms1_future = workers.submit(run_level, "ms1")
+            futures = {"ms1": ms1_future, "ms2": workers.submit(
+                run_level, "ms2", ms1_future if follows_ms1 else None,
+            )}
             done, _ = wait(futures.values(), return_when=FIRST_EXCEPTION)
             errors = [future.exception() for future in done]
             failure = next((error for error in errors if error and not isinstance(error, InterruptedError)), None)
@@ -850,7 +856,8 @@ class Workbench:
         return {name: labels["heavy"]["selected_ions"] if provisional[name]["boundaries_min"] is not None else []
                 for name, labels in native.items()}
 
-    def _group_oxt_level(self, folder, executable, level, template, algorithm, quantitation, sources, replicates):
+    def _group_oxt_level(self, folder, executable, level, template, algorithm, quantitation, sources, replicates,
+                         *, reference_future=None):
         dest = folder / level
         dest.mkdir()
         settings = dest / "template.sky"
@@ -863,13 +870,22 @@ class Workbench:
         self._update(folder, level=level, stage="提取色谱")
         self._import_oxt_results(folder, executable, settings, document, sources, replicates, level=level)
         route = level if level == "ms1" else "ms2_auto"
-        selected_ms2_boundaries = algorithm is ALGORITHMS["custom2_smooth_ms2"]
+        algorithm_id = self.job["integration_algorithms"][level]["id"]
+        selected_ms2_boundaries = algorithm_id in ("custom2_smooth_ms2", LABEL_FREE_MS2_ALGORITHM5, LABEL_FREE_MS2_ALGORITHM6)
         self._update(folder, level=level, stage="计算积分窗口")
         xic = dest / "chromatograms.tsv"
         option = "--chromatogram-precursors" if level == "ms1" else "--chromatogram-products"
         self._call(folder, executable, f"--in={document}", f"--chromatogram-file={xic}", option, cwd=dest,
                    level=level)
         plan_options = dict(rt_center=template["expected_rt"], rt_window=rt_window)
+        if algorithm_id in label_free.SINGLE_PEAK_ALGORITHMS or reference_future is not None:
+            plan_options.update(algorithm_id=algorithm_id, label_expected_rts=template.get("label_expected_rts"))
+        if reference_future is not None:
+            self._update(folder, level=level, stage="等待 MS1 积分边界")
+            plan_options["ms1_reference"] = reference_future.result()
+            if self.cancelled.is_set():
+                raise InterruptedError()
+            self._update(folder, level=level, stage="同步对应轻、重标 MS1 积分边界")
         if selected_ms2_boundaries:
             def rank_fragments(provisional):
                 return self._rank_ms2_fragments(folder, executable, document, replicates, quantitation, provisional)
@@ -907,9 +923,23 @@ class Workbench:
                        for area in trace["areas"].values()):
                     raise ValueError(f"Skyline 仍保留无候选窗口的旧面积（{name}）")
             else:
-                tolerance = .00005 if level == "ms1" else pick.get("cycle_s", 3.0) / 60 + .00001
                 for label, stats in result.items():
                     actual = (stats["start"], stats["end"])
+                    cycle = pick.get("label_cycles_s", {}).get(label, pick.get("cycle_s", 3.0))
+                    tolerance = .00005 if level == "ms1" else cycle / 60 + .00001
+                    if reference_future is not None:
+                        detail = pick["label_plans"][label]
+                        detail["actual_boundaries_min"] = list(actual)
+                        if any(t is None for t in actual):
+                            reason = "ms2_reference_boundary_unavailable"
+                        else:
+                            offsets = [(t - boundary) * 60 for t, boundary in zip(actual, planned[label])]
+                            detail["boundary_offsets_s"] = [round(value, 5) for value in offsets]
+                            reason = "ms2_reference_boundary_shift" if max(map(abs, offsets)) > cycle + .001 else None
+                        if reason and reason not in pick["reasons"]:
+                            pick["reasons"].append(reason)
+                            pick.update(status="review", screened_ratio=None)
+                        continue
                     if any(t is None or abs(t - boundary) > tolerance for t, boundary in zip(actual, planned[label])):
                         raise ValueError(f"Skyline 实际积分边界与算法提议不一致（{name} / {label}）")
             pick["skyline_ratio"] = oxt.proportions(result)[2]
@@ -1071,10 +1101,11 @@ class Workbench:
             if self.cancelled.is_set():
                 raise InterruptedError()
             self._update(folder, level=level, stage="同步 MS1 积分边界")
-        smooth = algorithm.label_free_only or algorithm is ALGORITHMS[f"custom2_smooth_{level}"]
+        algorithm_id = self.job["integration_algorithms"][level]["id"]
+        smooth = algorithm_id != f"custom1_{level}"
         preset, picks, bound_sequences = label_free.plan_level_boundaries(
             level, xic, targets, replicates, smooth=smooth,
-            algorithm_id=self.job["integration_algorithms"][level]["id"],
+            algorithm_id=algorithm_id,
             rt_search_half_width_s=rt_search_hw, rt_filter=rt_filter,
             ms1_reference=ms1_reference,
         )

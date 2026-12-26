@@ -1,10 +1,10 @@
 # PRM-PASS 交接文档
 
-本文对应 **PRM-PASS `v1.7.0`**。本机工作目录为 `PASS-Studio/plugins/PrmWorkbench`。
+本文对应 **PRM-PASS `v1.7.1`**。本机工作目录为 `PASS-Studio/plugins/PrmWorkbench`。
 
 ## 启动和构建
 
-双击 `PRM-PASS-v1.7.0.exe`。运行需要 Windows、64 位 Python 3.12、Edge WebView2 和 SkylineCmd。当前工作台直接调用 SkylineCmd 完成提取和积分。已构建的前端入口为 `frontend/dist/index.html`，启动程序由 `build_launcher.py` 基于 `launcher/Program.cs` 与 `frontend/package.json` 版本号编译生成。
+双击 `PRM-PASS-v1.7.1.exe`。运行需要 Windows、64 位 Python 3.12、Edge WebView2 和 SkylineCmd。当前工作台直接调用 SkylineCmd 完成提取和积分。已构建的前端入口为 `frontend/dist/index.html`，启动程序由 `build_launcher.py` 基于 `launcher/Program.cs` 与 `frontend/package.json` 版本号编译生成。
 
 从全新源码部署时，在项目目录使用以下命令。已有 `runtime` 和 `frontend/node_modules` 时，可直接从前端构建命令开始。运行时所需 Python 依赖见 `requirements.txt`，本机验收使用 Python 3.12.10、Node.js 24.20.0 和 Skyline 26.1.0.266。
 
@@ -13,7 +13,7 @@ python -m pip install -r requirements.txt --target runtime
 npm.cmd --prefix frontend ci
 npm.cmd --prefix frontend run build
 python build_launcher.py
-& '.\PRM-PASS-v1.7.0.exe' --check
+& '.\PRM-PASS-v1.7.1.exe' --check
 ```
 
 `--check` 验证前端入口、SkylineCmd 能否执行及 Matplotlib 绘图后端。若需指定 SkylineCmd，在 **参数模板 → 本机 Skyline** 配置。更换本地源码或前端构建后，关闭工作台再重新启动，以载入新版代码。
@@ -40,6 +40,8 @@ python build_launcher.py
 | 自定义平滑算法2（MS1） | 轻、重标 M 色谱分别做 9 点 Savitzky–Golay 平滑，按回基线点或低谷定界 |
 | 自定义算法1（MS2） | 轻、重标分别沿碎片合成色谱确定边界，由 Skyline 分别积分 |
 | 自定义平滑算法2（MS2） | 每针按 Skyline 临时窗口的重标净面积选碎片。轻、重标各自合并入选碎片并做 9 点 Savitzky–Golay 平滑，按回基线点或低谷定界。最终定量沿用该针的入选碎片 |
+
+重标模式还支持无重标模式的 MS1 算法 3、4、5、7、8，以及 MS2 算法 5 和 6。MS1 算法 7/8 参考各自的采集预设 RT，轻标需匹配重标峰。MS2 算法 6 分别沿用同一针中对应轻、重标的实际 MS1 边界，配对碎片不足时保留可用边界并标记待复核。
 
 OXT 默认使用自定义平滑算法2，旧预设的 Skyline 自动积分选项载入时转为算法2。两种算法使用同一套定量配置。模板默认双路 Centroided 10 ppm，MS1 提取可单独设为 TOF 30,000。MS2 默认按重标净面积选前 2 对，`run.json` 会保存各针最终锁定的离子组合供复核及手调使用。
 

@@ -537,6 +537,15 @@ ALGORITHM4_RULES = ALGORITHM3_RULES | dict(isolated_max_width_s=10.0, peak_foot_
 ALGORITHM5_RULES = ALGORITHM3_RULES | dict(max_width_s=10.0, peak_foot_fraction=0.05)
 ALGORITHM8_RULES = ALGORITHM5_RULES | dict(max_width_s=14.0)
 ALGORITHM5_MS2_RULES = ALGORITHM5_RULES | dict(minimum_peak_separation_s=1.2)
+SINGLE_PEAK_ALGORITHMS = {
+    LABEL_FREE_MS1_ALGORITHM3: ("algorithm3", ALGORITHM3_RULES),
+    LABEL_FREE_MS1_ALGORITHM4: ("algorithm4", ALGORITHM4_RULES),
+    LABEL_FREE_MS1_ALGORITHM5: ("algorithm5", ALGORITHM5_RULES),
+    LABEL_FREE_MS1_ALGORITHM7: ("algorithm7", ALGORITHM5_RULES),
+    LABEL_FREE_MS1_ALGORITHM8: ("algorithm8", ALGORITHM8_RULES),
+    LABEL_FREE_MS2_ALGORITHM5: ("algorithm5", ALGORITHM5_MS2_RULES),
+}
+PRESET_RT_ALGORITHMS = {LABEL_FREE_MS1_ALGORITHM7, LABEL_FREE_MS1_ALGORITHM8}
 
 
 def _bounded_single_peak_window(times, raw, signal, search, limits, reference, preset, rules, *, level):
@@ -650,7 +659,8 @@ def _bounded_single_peak_window(times, raw, signal, search, limits, reference, p
 
 
 def propose_target_window(level, traces, target, *, smooth=True, rt_search_half_width_s=18,
-                          rt_filter=None, batch_reference=None, single_peak_rules=None):
+                          rt_filter=None, batch_reference=None, single_peak_rules=None,
+                          rt_limits_min=None, apex_bounds_s=None):
     """Propose peak integration boundaries for one label-free target in one replicate."""
     if not traces:
         return dict(status="no_window", reasons=["missing_xic"], boundaries_min=None)
@@ -658,13 +668,15 @@ def propose_target_window(level, traces, target, *, smooth=True, rt_search_half_
     if aligned is None:
         return dict(status="no_window", reasons=["incompatible_scan_grids"], boundaries_min=None)
     times, raw = aligned
-    rt_window = target_rt_window(target, rt_filter)
+    rt_window = rt_limits_min if rt_limits_min is not None else target_rt_window(target, rt_filter)
     preset = label_free_preset(
         level, rt_center=target["rt"], rt_window=rt_window,
         smooth=smooth, rt_search_half_width_s=rt_search_half_width_s,
     )
     low, high = (t * 60.0 for t in rt_window) if rt_window else (-math.inf, math.inf)
     search_low, search_high = apex_search_limits(preset["target"])
+    if apex_bounds_s is not None:
+        search_low, search_high = max(search_low, apex_bounds_s[0]), min(search_high, apex_bounds_s[1])
 
     smoothing_points = None
     if smooth:
@@ -820,19 +832,14 @@ def plan_level_boundaries(level, xic_path, targets, replicates, *, smooth=True,
     picks = {}
     bound_sequences = {}
     follows_ms1 = algorithm_id == LABEL_FREE_MS2_ALGORITHM6
-    uses_preset_rt = level == "ms1" and algorithm_id in (LABEL_FREE_MS1_ALGORITHM7, LABEL_FREE_MS1_ALGORITHM8)
+    uses_preset_rt = level == "ms1" and algorithm_id in PRESET_RT_ALGORITHMS
     if follows_ms1 and (level != "ms2" or ms1_reference is None):
         raise ValueError("MS2 算法6需要同批次完成的 MS1 积分结果")
     preset = label_free_preset(level, rt_center=0.0, rt_window=None, smooth=smooth,
                                rt_search_half_width_s=rt_search_half_width_s)
-    single_peak_rules = {
-        LABEL_FREE_MS1_ALGORITHM3: ALGORITHM3_RULES,
-        LABEL_FREE_MS1_ALGORITHM4: ALGORITHM4_RULES,
-        LABEL_FREE_MS1_ALGORITHM5: ALGORITHM5_RULES,
-        LABEL_FREE_MS1_ALGORITHM7: ALGORITHM5_RULES,
-        LABEL_FREE_MS1_ALGORITHM8: ALGORITHM8_RULES,
-        LABEL_FREE_MS2_ALGORITHM5: ALGORITHM5_MS2_RULES,
-    }.get(algorithm_id) if algorithm_id in ALGORITHMS and ALGORITHMS[algorithm_id].level == level else None
+    rules_key, single_peak_rules = (SINGLE_PEAK_ALGORITHMS.get(algorithm_id, (None, None))
+                                    if algorithm_id in ALGORITHMS and ALGORITHMS[algorithm_id].level == level
+                                    else (None, None))
     for target in targets:
         tid = target["target_id"]
         cseq = canonical(target["sequence"])
@@ -873,14 +880,6 @@ def plan_level_boundaries(level, xic_path, targets, replicates, *, smooth=True,
         preset.update(name=ALGORITHMS[algorithm_id].name,
                       algorithm6=dict(boundary_source="ms1_skyline_result", missing_reference="no_window"))
     elif single_peak_rules is not None:
-        rules_key = {
-            LABEL_FREE_MS1_ALGORITHM3: "algorithm3",
-            LABEL_FREE_MS1_ALGORITHM4: "algorithm4",
-            LABEL_FREE_MS1_ALGORITHM5: "algorithm5",
-            LABEL_FREE_MS1_ALGORITHM7: "algorithm7",
-            LABEL_FREE_MS1_ALGORITHM8: "algorithm8",
-            LABEL_FREE_MS2_ALGORITHM5: "algorithm5",
-        }[algorithm_id]
         preset.update(name=ALGORITHMS[algorithm_id].name, **{rules_key: single_peak_rules.copy()})
         if uses_preset_rt:
             preset[rules_key]["reference_rt_source"] = "acquisition_preset"

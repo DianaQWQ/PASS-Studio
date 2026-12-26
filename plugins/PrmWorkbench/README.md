@@ -1,8 +1,8 @@
-# PRM-PASS v1.7.0
+# PRM-PASS v1.7.1
 
-双击 **PRM-PASS-v1.7.0.exe** 启动（原生 Windows 可执行启动程序，无命令行黑窗闪现）。本机启动需要 64 位 Python 3.12、Microsoft Edge WebView2 和可运行的 SkylineCmd。React 界面已构建，pywebview 运行库已放在 `runtime`，日常使用可离线。模板和配置保存在 `data`。
+双击 **PRM-PASS-v1.7.1.exe** 启动（原生 Windows 可执行启动程序，无命令行黑窗闪现）。本机启动需要 64 位 Python 3.12、Microsoft Edge WebView2 和可运行的 SkylineCmd。React 界面已构建，pywebview 运行库已放在 `runtime`，日常使用可离线。模板和配置保存在 `data`。
 
-在命令行运行 `.\PRM-PASS-v1.7.0.exe --check` 可以检查当前界面、SkylineCmd 和绘图依赖。
+在命令行运行 `.\PRM-PASS-v1.7.1.exe --check` 可以检查当前界面、SkylineCmd 和绘图依赖。
 
 维护、复现和迁移说明见 [交接文档](HANDOFF.md)。
 
@@ -18,7 +18,7 @@
 
 **定量设置** 默认收起。展开后可微调参数，点击 **另存为预设…** 生成下次可导入的 JSON。文件记录模板 ID、MS1/MS2 各自的积分边界算法和色谱提取（支持 Centroided ppm 与 TOF 分辨率两级配置）、全离子对共同积分（Integrate All）、提取 RT 范围（按模板/采集预设、全部扫描、预期 RT ± min）、离子淌度过滤（不启用/固定窗宽/分辨率/线性范围）、定量离子规则及 6 项质控阈值（idotp、rdotp、最少 MS2 碎片数、RT 允许偏差、最大质量误差 ppm、最少采样点数），使用时需要本机已安装并启用对应模板。Bruker 采集预设 CSV 仍按本批输入。
 
-OXT 的 MS1、MS2 各自可选 **自定义算法1** 或 **自定义平滑算法2**。新任务默认使用自定义平滑算法2，旧预设中选择 Skyline 自动积分的路线在载入时也会转为算法2。自定义算法1以重标定位，在邻近 RT 寻找轻标峰。MS1 按各自的 M 色谱定起止线，MS2 按各自的碎片合成色谱定起止线。同一标记的碎片使用该标记的边界。两路均由 Skyline 计算净峰面积，轻、重标边界分别存放在各路线的 `integration-boundaries-light.tsv` 和 `integration-boundaries-heavy.tsv`。
+OXT 的 MS1 可选算法 1、2、3、4、5、7、8，MS2 可选算法 1、2、5、6。轻、重标分别确定积分窗口。MS1 算法 8 按采集预设 RT 选峰并限宽 14 秒，MS2 算法 6 分别沿用对应轻、重标在 Skyline 中实际保存的 MS1 边界。新任务默认使用自定义平滑算法2，旧预设中的 Skyline 自动积分选项载入时仍转为算法2。
 
 OXT 的 MS1、MS2 均可选择 **自定义平滑算法2**。MS1 使用轻、重标各自的 M 色谱。MS2 先用配对碎片找临时窗口，逐针按 Skyline 重标净面积选取指定数量的碎片对，再仅用入选碎片分别确定轻、重标最终边界。同一标记内的碎片共用起止时间，最终定量沿用已选的碎片对。经 Skyline 同款 9 点 Savitzky–Golay 平滑后，各自从峰顶向两侧寻找回到局部基线附近的点，未回到基线时可用低谷定界并标为待复核。Skyline 使用回导的边界，在未平滑的色谱上计算净面积。旧的 MS2 固定碎片预设载入时默认改为重标面积前 2 对。
 
@@ -48,7 +48,7 @@ OXT 任务包含独立的 `ms1` 和 `ms2` 目录。`run.json` 记录模板版本
 
 ## 从 GitHub 源码启动
 
-在 Windows 安装 64 位 Python 3.12 和 Node.js 24，并在项目目录运行以下命令。构建完成后双击 **PRM-PASS-v1.7.0.exe**。
+在 Windows 安装 64 位 Python 3.12 和 Node.js 24，并在项目目录运行以下命令。构建完成后双击 **PRM-PASS-v1.7.1.exe**。
 
 ```powershell
 python -m pip install -r requirements.txt --target runtime

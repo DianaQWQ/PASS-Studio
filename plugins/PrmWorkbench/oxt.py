@@ -133,6 +133,7 @@ def configure_rt(template, schedule):
         raise ValueError("采集预设的一价轻、重标 RT 窗口没有重叠，请核对预设。")
     im_centers = {f"{charge}:{label}": t["im"] for (charge, label), t in targets.items() if t["im"] is not None}
     configured = template | {"expected_rt": quant["heavy"]["rt"], "rt_search_window": [low, high],
+                             "label_expected_rts": {label: target["rt"] for label, target in quant.items()},
                              "im_centers": im_centers, "target_precursors": list(targets)}
     return configured, list(targets.values())
 
@@ -358,6 +359,20 @@ REVIEW_LABELS = {
     "isotope_rank_sensitive_to_boundary": "入选同位素峰随边界变化",
     "native_isotope_rank_differs": "Skyline 同位素峰面积排名与试算不同",
     "isotope_rank_comparison_unavailable": "同位素色谱无法核对排名稳定性",
+    "no_single_peak_window": "没有满足限宽和采样点数的单峰窗口",
+    "adjacent_peak": "相邻双峰已在谷底分隔，需核对目标峰",
+    "window_edge_cuts_peak": "8 秒窗口边缘仍有明显信号",
+    "expanded_window_edge_cuts_peak": "弹性限宽窗口边缘仍有明显信号",
+    "window10_edge_cuts_peak": "10 秒窗口边缘仍有明显信号",
+    "window14_edge_cuts_peak": "14 秒窗口边缘仍有明显信号",
+    "area_sensitive_to_boundary": "峰面积对边界敏感",
+    "missing_xic": "定量色谱缺失",
+    "ms1_boundary_missing": "对应轻标或重标缺少有效的 MS1 积分边界",
+    "ms1_boundary_needs_review": "沿用待复核的 MS1 积分边界",
+    "ms2_reference_window_uncovered": "MS2 色谱未完全覆盖对应的 MS1 积分窗口",
+    "ms2_reference_window_insufficient_scans": "MS1 窗口内的 MS2 采样点数不足",
+    "ms2_reference_boundary_shift": "Skyline 实际 MS2 边界偏离 MS1 超过一个采样周期",
+    "ms2_reference_boundary_unavailable": "Skyline 未返回 MS2 同步积分边界",
 }
 
 

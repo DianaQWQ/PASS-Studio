@@ -652,6 +652,14 @@ function OxtTemplateParameters({template, algorithms}) {
   </>;
 }
 
+const boundedMs1Descriptions = {
+  custom8_preset_rt_ms1: '直接选择峰顶最接近采集预设 RT 的候选峰，积分窗口不超过 14 秒。相邻双峰以谷底定界并标记待复核。',
+  custom7_rt_corrected_ms1: '直接选择峰顶最接近采集预设 RT 的候选峰，积分窗口不超过 10 秒。相邻双峰以谷底定界并标记待复核。',
+  custom5_smooth_ms1: '积分窗口不超过 10 秒。孤立单峰优先选原始色谱支持的峰脚，相邻双峰以谷底定界。',
+  custom4_smooth_ms1: '优先 8 秒。孤立单峰有原始峰脚支持时可扩至 10 秒，相邻双峰以谷底定界。',
+  custom3_smooth_ms1: '按批次 RT 选择候选峰，峰间谷底定界，积分窗口不超过 8 秒。',
+};
+
 function LabelFreeRunSettings({settings, template, targets, algorithms, ms1Ext, ms2Ext, imFilter, integrateAll, rtFilter, qcPayload, ionRanks}) {
   const {extraction, rt_search_half_width_s: searchHw, smooth_ms1_window: ms1Smoothing,
     smooth_ms2_window: ms2Smoothing, custom_ms1_window: ms1Rules, custom_window: windowRules,
@@ -682,19 +690,9 @@ function LabelFreeRunSettings({settings, template, targets, algorithms, ms1Ext, 
           <div><dt>离子淌度过滤</dt><dd>{imLabel}</dd></div>
           <div><dt>提取 RT 范围</dt><dd>{rtFilterLabel(rtFilter, {template, hasSchedule: targets.length > 0})}</dd></div>
           <div><dt>质控阈值</dt><dd>{qcSummaryText(qcPayload, {isOxt: false})}</dd></div>
-          <div><dt>MS1 边界规则</dt><dd>{algorithms.ms1 === 'custom8_preset_rt_ms1'
-            ? '直接选择峰顶最接近采集预设 RT 的候选峰，积分窗口不超过 14 秒；相邻双峰以谷底定界并标记待复核。'
-            : algorithms.ms1 === 'custom7_rt_corrected_ms1'
-            ? '直接选择峰顶最接近采集预设 RT 的候选峰，积分窗口不超过 10 秒；相邻双峰以谷底定界并标记待复核。'
-            : algorithms.ms1 === 'custom5_smooth_ms1'
-            ? '积分窗口不超过 10 秒。孤立单峰优先选原始色谱支持的峰脚；相邻双峰以谷底定界。'
-            : algorithms.ms1 === 'custom4_smooth_ms1'
-            ? '优先 8 秒。孤立单峰有原始峰脚支持时可扩至 10 秒；相邻双峰以谷底定界。'
-            : algorithms.ms1 === 'custom3_smooth_ms1'
-            ? '按批次 RT 选择候选峰，峰间谷底定界，积分窗口不超过 8 秒。'
-            : smoothMs1 && ms1Smoothing
+          <div><dt>MS1 边界规则</dt><dd>{boundedMs1Descriptions[algorithms.ms1] || (smoothMs1 && ms1Smoothing
             ? `对 M 峰做 ${ms1Smoothing.points} 点 Savitzky–Golay 平滑，降至净峰高 ${ms1Smoothing.baseline_return_fraction * 100}% 以内定界，并启用 ≤${Math.round((ms1Smoothing.max_snap_fraction || 0.03) * 100)}% 峰脚贴靠防过冲；未回基线时取低谷并标待复核。`
-            : '按原始色谱寻找峰脚，单点回升用后续低信号确认。'}至少 {ms1Rules.minimum_scans} 个采样点。</dd></div>
+            : '按原始色谱寻找峰脚，单点回升用后续低信号确认。')}至少 {ms1Rules.minimum_scans} 个采样点。</dd></div>
           <div><dt>MS2 边界规则</dt><dd>{algorithms.ms2 === 'custom6_follow_ms1_ms2'
             ? '同一靶标、同一针沿用 MS1 保存的积分起止 RT，全部入选碎片共同积分；MS1 无有效窗口时 MS2 留空。'
             : algorithms.ms2 === 'custom5_smooth_ms2'
@@ -733,6 +731,9 @@ function OxtRunSettings({settings, template, targets, algorithms, ms1Ext, ms2Ext
   const smoothMs1 = algorithms.ms1 === 'custom2_smooth_ms1';
   const customMs2 = algorithms.ms2 !== 'skyline';
   const smoothMs2 = algorithms.ms2 === 'custom2_smooth_ms2';
+  const boundedMs1 = boundedMs1Descriptions[algorithms.ms1];
+  const boundedMs2 = algorithms.ms2 === 'custom5_smooth_ms2';
+  const followsMs1 = algorithms.ms2 === 'custom6_follow_ms1_ms2';
   const custom = customMs1 || customMs2;
   const onePlus = targets.filter(target => target.charge === 1);
   const light = onePlus.find(target => target.label === 'light');
@@ -783,14 +784,18 @@ function OxtRunSettings({settings, template, targets, algorithms, ms1Ext, ms2Ext
             ? '缺峰会列入质控。按重标面积排名定量时，配对数不足或任一入选面积缺失、非正，L/H 留空。'
             : '缺峰会列入质控。MS1 固定离子按可用面积求和。MS2 配对数不足或任一入选面积缺失、非正，L/H 留空。'}</dd></div>
           {customMs1 && ms1Rules && <div><dt>MS1 候选边界</dt><dd>在重标峰顶前后 {ms1Rules.light_search_radius_s} s 寻找轻标峰。
-            {smoothMs1 && ms1Smoothing
+            {boundedMs1 || (smoothMs1 && ms1Smoothing
               ? `对轻、重标 M 色谱做 ${ms1Smoothing.points} 点 Savitzky–Golay 平滑。分别从峰顶向两边找，取净信号首次降至净峰高 ${ms1Smoothing.baseline_return_fraction * 100}% 以内的点；未回到基线时可用低谷定界并标为待复核。`
-              : '轻、重标分别找峰脚，遇到单点回升时用后续低信号确认。'}
+              : '轻、重标分别找峰脚，遇到单点回升时用后续低信号确认。')}
             各至少 {ms1Rules.minimum_scans} 个采样点。</dd></div>}
-          {customMs2 && <div><dt>MS2 候选边界</dt><dd>{smoothMs2 && ms2Smoothing
+          {customMs2 && <div><dt>MS2 候选边界</dt><dd>{followsMs1
+            ? '轻标、重标分别沿用同一针对应的 Skyline MS1 实际积分起止 RT。MS1 无有效配对窗口时，MS2 留空。'
+            : boundedMs2
+            ? '按重标净面积选定配对碎片，轻、重标各自用入选碎片的合成色谱找峰脚，积分窗口不超过 10 秒。'
+            : smoothMs2 && ms2Smoothing
             ? `按临时窗口内的重标净面积选碎片。轻、重标分别合并入选碎片并做 ${ms2Smoothing.points} 点 Savitzky–Golay 平滑，在净信号首次降至净峰高 ${ms2Smoothing.baseline_return_fraction * 100}% 以内处定界。未回到基线时可用低谷定界并标为待复核。最终积分后沿用同一组碎片。`
             : '分别按轻标、重标的碎片合成色谱找峰脚。'}
-              同一标记的碎片使用该标记的起止线，至少 {windowRules.minimum_scans} 个采样点。</dd></div>}
+              {!followsMs1 && `同一标记的碎片使用该标记的起止线，至少 ${windowRules.minimum_scans} 个采样点。`}</dd></div>}
           {custom && <div><dt>自定义复核</dt><dd>边界净信号超过峰高阈值
               （{[customMs1 && ms1Rules && `MS1 ${ms1Rules.preferred_max_edge_fraction * 100}%`,
                 customMs2 && `MS2 ${windowRules.preferred_max_edge_fraction * 100}%`].filter(Boolean).join('，')}），

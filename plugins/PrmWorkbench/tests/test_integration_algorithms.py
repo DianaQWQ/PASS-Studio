@@ -1,6 +1,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
 import integration_algorithms as ia
@@ -11,6 +12,50 @@ from tests.test_peak_rules import _gaussian_trace
 
 
 class IntegrationAlgorithmsTests(unittest.TestCase):
+    def test_preset_rt_algorithms_available_for_both_modes_and_preserve_label_windows(self):
+        times, heavy = _gaussian_trace(step_s=0.2, height=1800.0)
+        _, light = _gaussian_trace(step_s=0.2, height=500.0, shift_s=2.0)
+        xics = {("heavy", "M"): (times, heavy), ("light", "M"): (times, light)}
+        sample = [("sample", {"path": "sample.d"})]
+        quantitation = {"ms1_top": 0, "ms1_ions": ("M",)}
+        algorithms = (ia.LABEL_FREE_MS1_ALGORITHM3, ia.LABEL_FREE_MS1_ALGORITHM4,
+                      ia.LABEL_FREE_MS1_ALGORITHM5, ia.LABEL_FREE_MS1_ALGORITHM7, ia.LABEL_FREE_MS1_ALGORITHM8)
+        for alg, max_width in zip(algorithms, (8, 10, 10, 10, 14)):
+            with self.subTest(algorithm=alg), patch("paired_peak_algorithms.read_xics", return_value={"sample.d": xics}):
+                ids = {"ms1": alg, "ms2": ia.LABEL_FREE_MS2_ALGORITHM6}
+                self.assertEqual(ia.algorithm_ids(ids, paired_template=True), ids)
+                self.assertEqual(ia.algorithm_ids(ids, paired_template=False, dual_route=True), ids)
+                _, plans = ia.ALGORITHMS[alg].plan("ms1", oxt.ASSETS["ms1"], None, sample, quantitation,
+                                                  algorithm_id=alg, rt_center=22.6, rt_window=(22.3, 22.9),
+                                                  label_expected_rts={"heavy": 22.6, "light": 22.6 + 2 / 60})
+                bounds = plans["sample"]["boundaries_min"]
+                self.assertIsNotNone(bounds)
+                self.assertNotEqual(bounds["light"], bounds["heavy"])
+                for start, end in bounds.values():
+                    self.assertLessEqual((end - start) * 60, max_width + 1e-8)
+
+    def test_ms2_follows_each_saved_ms1_window_even_with_one_ranked_pair(self):
+        times, heavy = _gaussian_trace(step_s=0.2, height=1800.0)
+        _, light = _gaussian_trace(step_s=0.2, height=500.0, shift_s=2.0)
+        xics = {("heavy", "b6"): (times, heavy), ("light", "b6"): (times, light)}
+        saved = {"heavy": (22.55, 22.66), "light": (22.58, 22.70)}
+        reference = {"measurements": {"sample": {label: {"start": start, "end": end, "areas": {"M": 100}}
+                                                 for label, (start, end) in saved.items()}},
+                     "plan": {"sample": {"boundaries_min": {"heavy": [22.54, 22.65], "light": [22.57, 22.69]},
+                                         "status": "passes_screening"}}}
+        alg = ia.LABEL_FREE_MS2_ALGORITHM6
+        with patch("paired_peak_algorithms.read_xics", return_value={"sample.d": xics}):
+            _, plans = ia.ALGORITHMS[alg].plan(
+                "ms2", oxt.ASSETS["ms2"], None, [("sample", {"path": "sample.d"})], {"ms2_top": 2},
+                algorithm_id=alg, rt_center=22.6, rt_window=None, ms1_reference=reference,
+                rank_fragments=lambda _: {"sample": ["b6"]},
+            )
+        pick = plans["sample"]
+        self.assertEqual(pick["boundaries_min"], {label: list(bounds) for label, bounds in saved.items()})
+        self.assertEqual(pick["selected_ions"], ["b6"])
+        self.assertIn("insufficient_paired_fragments", pick["reasons"])
+        self.assertIsNone(pick["candidate_ratio"])
+
     def test_smoothed_ms1_uses_separate_boundaries_and_scores_the_original_xics(self):
         times, heavy = _gaussian_trace(height=1800.0)
         _, light = _gaussian_trace(height=500.0, shift_s=2.0)

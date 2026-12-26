@@ -230,6 +230,11 @@ def write_boundaries(path, replicates, picks, *, label=None):
             writer.writerow((Path(sample["path"]).name, BOUNDARY_SEQUENCE, *times, 1, "False"))
 
 
+def plan_paired_single_peak(*args, **kwargs):
+    from paired_peak_algorithms import plan
+    return plan(*args, **kwargs)
+
+
 DEFAULT_ALGORITHM = "skyline"
 ALGORITHM_LEVELS = ("ms1", "ms2")
 DEFAULT_OXT_ALGORITHMS = {level: f"custom2_smooth_{level}" for level in ALGORITHM_LEVELS}
@@ -244,22 +249,15 @@ ALGORITHMS = {
     DEFAULT_ALGORITHM: IntegrationAlgorithm("Skyline 自动积分"),
     "custom1_ms1": IntegrationAlgorithm("自定义算法1（MS1）", custom_plan, "ms1"),
     "custom2_smooth_ms1": IntegrationAlgorithm("自定义平滑算法2", partial(custom_plan, smooth=True), "ms1"),
-    LABEL_FREE_MS1_ALGORITHM3: IntegrationAlgorithm("自定义平滑算法3（限宽 8 秒）", level="ms1",
-                                                   label_free_only=True),
-    LABEL_FREE_MS1_ALGORITHM4: IntegrationAlgorithm("自定义平滑算法4（单峰弹性限宽）", level="ms1",
-                                                   label_free_only=True),
-    LABEL_FREE_MS1_ALGORITHM5: IntegrationAlgorithm("自定义平滑算法5（限宽 10 秒）", level="ms1",
-                                                   label_free_only=True),
-    LABEL_FREE_MS1_ALGORITHM7: IntegrationAlgorithm("自定义算法7（按采集预设 RT 选峰，限宽 10 秒）", level="ms1",
-                                                   label_free_only=True),
-    LABEL_FREE_MS1_ALGORITHM8: IntegrationAlgorithm("自定义算法8（按采集预设 RT 选峰，限宽 14 秒）", level="ms1",
-                                                   label_free_only=True),
+    LABEL_FREE_MS1_ALGORITHM3: IntegrationAlgorithm("自定义平滑算法3（限宽 8 秒）", plan_paired_single_peak, "ms1"),
+    LABEL_FREE_MS1_ALGORITHM4: IntegrationAlgorithm("自定义平滑算法4（单峰弹性限宽）", plan_paired_single_peak, "ms1"),
+    LABEL_FREE_MS1_ALGORITHM5: IntegrationAlgorithm("自定义平滑算法5（限宽 10 秒）", plan_paired_single_peak, "ms1"),
+    LABEL_FREE_MS1_ALGORITHM7: IntegrationAlgorithm("自定义算法7（按采集预设 RT 选峰，限宽 10 秒）", plan_paired_single_peak, "ms1"),
+    LABEL_FREE_MS1_ALGORITHM8: IntegrationAlgorithm("自定义算法8（按采集预设 RT 选峰，限宽 14 秒）", plan_paired_single_peak, "ms1"),
     "custom1_ms2": IntegrationAlgorithm("自定义算法1（MS2）", custom_plan, "ms2"),
     "custom2_smooth_ms2": IntegrationAlgorithm("自定义平滑算法2", partial(custom_plan, smooth=True), "ms2"),
-    LABEL_FREE_MS2_ALGORITHM5: IntegrationAlgorithm("自定义平滑算法5（限宽 10 秒）", level="ms2",
-                                                   label_free_only=True),
-    LABEL_FREE_MS2_ALGORITHM6: IntegrationAlgorithm("自定义算法6（跟随 MS1 积分边界）", level="ms2",
-                                                   label_free_only=True),
+    LABEL_FREE_MS2_ALGORITHM5: IntegrationAlgorithm("自定义平滑算法5（限宽 10 秒）", plan_paired_single_peak, "ms2"),
+    LABEL_FREE_MS2_ALGORITHM6: IntegrationAlgorithm("自定义算法6（跟随 MS1 积分边界）", plan_paired_single_peak, "ms2"),
 }
 
 
