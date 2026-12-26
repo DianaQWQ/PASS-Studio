@@ -12,6 +12,17 @@ import subprocess
 import sys
 
 PROJECT=Path(__file__).resolve().parents[1]
+def clean_commit():
+    """Only mark packages from a clean checkout as eligible for publishing."""
+    def git(*args):
+        return subprocess.check_output(['git', *args], cwd=PROJECT, stderr=subprocess.DEVNULL).strip()
+    try:
+        if not git('status', '--porcelain', '--', '.'):
+            return git('rev-parse', 'HEAD').decode('ascii')
+    except (OSError, subprocess.CalledProcessError):
+        pass
+    return None
+
 def sha(path):return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 def frontend_licenses(root, package):
     licenses=package/'third-party-licenses/frontend';licenses.mkdir(parents=True,exist_ok=True)
@@ -36,6 +47,7 @@ def main():
     args=parser.parse_args();root=Path(args.root).resolve();output=Path(args.output_root).resolve() if args.output_root else root;package=output/'release'/'ProMS PASS'
     if package.exists():raise SystemExit('Existing release preserved: '+str(package))
     if sys.prefix==sys.base_prefix:raise SystemExit('Use the isolated build-env Python.')
+    source_commit=clean_commit()
     runtime=root/'runtime';frontend=Path(args.frontend).resolve() if args.frontend else root/'frontend'/'dist'
     import runpy
     version=runpy.run_path(str(PROJECT/'app/version.py'))['APP_VERSION']
@@ -127,6 +139,8 @@ def main():
         actual={str(p.relative_to(frontend)).replace('\\','/'):sha(p) for p in frontend.rglob('*') if p.is_file()}
         if info.get('assets_sha256')!=actual:raise RuntimeError('Frontend build evidence does not match the packaged assets')
         release['frontend_build']=info
+    if source_commit and source_commit == clean_commit():
+        release['source_commit']=source_commit
     (package/'RELEASE.json').write_text(json.dumps(release,ensure_ascii=False,indent=2),encoding='utf-8')
     print('Portable folder built: '+str(package),flush=True)
 if __name__=='__main__':main()

@@ -37,15 +37,26 @@ python studio.py
 ```powershell
 python scripts/release_tool.py pass-studio v0.6.3
 python scripts/release_tool.py prosearch-pass v0.4.8
-python scripts/release_tool.py dia-nn-pass v0.4.11 --diann-python-dir <嵌入式Python目录> --diann-deps <依赖目录>
+python scripts/release_tool.py dia-nn-pass v0.4.16 --diann-python-dir <嵌入式Python目录> --diann-deps <依赖目录>
 python scripts/release_tool.py prm-pass v1.7.0
-python scripts/release_tool.py spectronaut-pass v2.0.4 --cytoscape-dir <Cytoscape便携目录>
+python scripts/release_tool.py spectronaut-pass v2.0.5 --cytoscape-dir <Cytoscape便携目录>
 python scripts/release_tool.py proms-pass v2026.12.03.1 --proms-package <已验证的便携包目录>
 ```
 
-本体、搜库组件使用指定 Python 环境中的 PyInstaller（可通过 `--python` 指定）；ProMS PASS 继续使用其锁定的独立 Windows 构建流程。添加 `--publish` 将制品与 SHA-256 上传到统一仓库。
+### 开发与正式发布
 
-完整便携套装可使用 `scripts/bundle_suite.py` 将已构建的 Studio、五个组件发布资产与共享 Python 3.12 目录打包为单一 ZIP。运行 `python scripts/bundle_suite.py --help` 查看所需输入。解压后即可通过 Studio 入口启动已安装的各组件。
+1. 新任务先运行 `git fetch origin main`，从最新 `origin/main` 建分支或工作树。已有工作先保留，合并到主线并完成测试后再发布。以上命令默认只在本地打包。
+2. 正式发布使用已登录的 GitHub CLI。加 `--check` 只做发布资格检查。加 `--publish` 才会构建并上传。GitHub Actions 的发布入口也调用同一脚本。构建前及上传前均需工作区干净、本地 main 和 GitHub main 指向同一提交、版本与源码一致且高于该组件最新正式版、标签未被占用。标签指向构建提交。检查失败时保留现场，先同步或修正版本，避免直接手动上传。
+3. ProMS 仍走独立 Windows 构建。正式包的 `RELEASE.json` 需记录相同版本和当前提交 `source_commit`。历史包可用于本地测试和已发布套装，不能重新标记为新版本。
+
+### 整套便携包
+
+```powershell
+python scripts/bundle_suite.py --plan
+python scripts/bundle_suite.py --python-runtime D:\PASS\runtime\python312 --output .work\PASS-Studio-Full.zip
+```
+
+默认按版本号选择 Studio 和五个组件各自最新的 GitHub 正式版，跳过草稿和预发布。可指定已有文件复用，缺少的文件自动下载，全部核对 GitHub SHA-256。打包期间若有更新则停止并提示重试。未发布的源码不会进入套装。仅本地试装时可用 `--offline` 并显式传入全部六个文件，此模式不校验正式版。输出 ZIP 须使用新路径。
 
 ## 工作站极简部署（便携单目录模式）
 
