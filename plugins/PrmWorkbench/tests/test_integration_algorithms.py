@@ -53,8 +53,12 @@ class IntegrationAlgorithmsTests(unittest.TestCase):
         pick = plans["sample"]
         self.assertEqual(pick["boundaries_min"], {label: list(bounds) for label, bounds in saved.items()})
         self.assertEqual(pick["selected_ions"], ["b6"])
-        self.assertIn("insufficient_paired_fragments", pick["reasons"])
-        self.assertIsNone(pick["candidate_ratio"])
+        self.assertNotIn("insufficient_paired_fragments", pick["reasons"])
+        self.assertGreater(pick["candidate_ratio"], 0)
+        pair = {"light": {"areas": {"b6": 50}, "rt": 22.6},
+                "heavy": {"areas": {"b6": 100}, "rt": 22.6}}
+        flags = oxt.evaluate_route_qc("ms2_auto", pair, oxt.CSF_OXT, {"min_fragments": 2})
+        self.assertIn("定量碎片少于 2 个", flags)
 
     def test_smoothed_ms1_uses_separate_boundaries_and_scores_the_original_xics(self):
         times, heavy = _gaussian_trace(height=1800.0)
@@ -150,8 +154,8 @@ class IntegrationAlgorithmsTests(unittest.TestCase):
         self.assertEqual(final, clean)
         self.assertNotEqual(ia.propose_ms2(all_xics, profile, None, 1)["boundaries_min"], clean["boundaries_min"])
         missing = ia.propose_ms2(selected, profile, ("b6", "y3"), 2)
-        self.assertIsNone(missing["boundaries_min"])
-        self.assertEqual(missing["reasons"], ["insufficient_paired_fragments"])
+        self.assertEqual(missing, clean)
+        self.assertIsNone(ia.propose_ms2(selected, profile, (), 5)["boundaries_min"])
 
     def test_align_products_interpolates_and_rejects_large_gaps(self):
         profile = ia.custom_preset("ms2")

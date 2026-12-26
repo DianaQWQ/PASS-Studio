@@ -47,6 +47,8 @@ def configure_quantitation(choices, ms1_extraction="template", *, paired_templat
             ms2_ppm=ms2_ppm, ion_mobility=ion_mobility, qc=qc,
             integrate_all=integrate_all, rt_filter=rt_filter,
         )
+    # Apply the fixed M policy after validating legacy settings.
+    ranks["ms1_top"] = 0
     ranks["ms2_top"] = ranks["ms2_top"] or DEFAULT_MS2_TOP
     ms1_spec = normalize_extraction(ms1_extraction, allow_tof30000=True, label="MS1 色谱提取")
     ms2_spec = normalize_extraction(ms2_extraction, legacy_ppm=ms2_ppm, label="MS2 色谱提取")
@@ -54,7 +56,7 @@ def configure_quantitation(choices, ms1_extraction="template", *, paired_templat
     ia_spec = normalize_integrate_all(integrate_all)
     rt_spec = normalize_rt_filter(rt_filter)
     qc_spec = normalize_qc(qc, template or CSF_OXT)
-    settings = dict(ms1_ions=("M",) if fixed_m else DEFAULT_MS1_IONS, **ranks,
+    settings = dict(ms1_ions=("M",), **ranks,
                     ms1_extraction=ms1_spec, ms2_extraction=ms2_spec,
                     ion_mobility=im_spec, integrate_all=ia_spec, rt_filter=rt_spec,
                     qc=qc_spec, selected_ions={})
@@ -171,8 +173,14 @@ def rank_ions(areas):
     return sorted(paired, key=lambda ion: (-heavy[ion], ion))
 
 
+def usable_pairs(areas, ranked, limit):
+    """Keep a common ordered set for both labels, never sum unmatched peaks."""
+    return [ion for ion in dict.fromkeys(ranked)
+            if all((areas[label].get(ion) or 0) > 0 for label in LABELS)][:limit]
+
+
 def paired_ratio(areas, selected, count):
-    if len(selected) != count:
+    if not selected or len(selected) != count:
         return None
     paired = [[areas[label].get(ion) for ion in selected] for label in LABELS]
     if any(value is None or value <= 0 for values in paired for value in values):
@@ -181,7 +189,7 @@ def paired_ratio(areas, selected, count):
 
 
 def read_integrations(document, replicates, route, *, ms1_ions=DEFAULT_MS1_IONS, ms1_top=0, ms2_top=0,
-                      selected_by_sample=None):
+                      selected_by_sample=None, ranking_only=False):
     peptide, = ET.parse(document).findall(".//peptide")
     if peptide.get("sequence") != SEQUENCE:
         raise ValueError("Skyline 工程中的肽段与 OXT 模板不符")
@@ -252,11 +260,15 @@ def read_integrations(document, replicates, route, *, ms1_ions=DEFAULT_MS1_IONS,
         for name, labels in summaries.items():
             areas = {label: labels[label]["areas"] for label in LABELS}
             ranked = rank_ions(areas) if selected_by_sample is None else selected_by_sample[name]
+            # Preliminary Skyline import uses the heavy window for both labels.
+            # Only require positive light area after independent integration.
+            if not ms1 and not ranking_only:
+                ranked = usable_pairs(areas, ranked, top)
             selected = ranked[:top]
             ranks[name] = {ion: i for i, ion in enumerate(ranked, 1)}
             for label in LABELS:
                 labels[label].update(areas={ion: areas[label].get(ion) for ion in selected},
-                                     selected_ions=selected, required_pairs=top)
+                                     selected_ions=selected, required_pairs=top if ms1 else max(1, len(selected)))
         for trace in traces:
             rank = (ranks[trace["replicate"]].get(trace["fragment"])
                     if trace["charge"] == trace["product_charge"] == 1 else None)

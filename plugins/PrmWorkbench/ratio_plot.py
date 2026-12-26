@@ -38,115 +38,87 @@ def _value_label(value, flag, show_numbers):
     return f"{value:.{5 if value < 0.01 else 3}f}{flag}"
 
 
-def render_ratio_plot(destination, rows, algorithm_name=None, *, updated=False):
-    try:
-        from matplotlib.backends.backend_agg import FigureCanvasAgg
-        from matplotlib.figure import Figure
-        from matplotlib.font_manager import FontProperties
-        from matplotlib.patches import Patch
-        from matplotlib.ticker import FormatStrFormatter, MaxNLocator
-    except ImportError as error:
-        raise RuntimeError("生成比值图需要 Matplotlib，请安装 requirements.txt 中的依赖。") from error
+PAIRED_AREAS = {"light-area": "light-areas.png", "heavy-area": "heavy-areas.png"}
 
+
+def render_paired_areas(folder, rows, *, updated=False):
+    rows = list(rows)
+    for key, name in PAIRED_AREAS.items():
+        render_ratio_plot(folder / name, rows, updated=updated, isotope=key.split("-")[0])
+
+
+def render_ratio_plot(destination, rows, algorithm_name=None, *, updated=False, isotope=None):
+    """Two acquisition levels per panel. Each injection keeps its own color and value."""
+    import re
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+    from matplotlib.font_manager import FontProperties
+    from matplotlib.ticker import FuncFormatter, MaxNLocator
     rows = ordered_samples(rows)
-    custom = (algorithm_name if isinstance(algorithm_name, dict)
-              else dict.fromkeys(("ms1", "ms2"), algorithm_name) if algorithm_name else {})
-    series = []
-    for key, label, color, shift in SERIES:
-        level = key[:3]
-        name = custom.get(level)
-        if name:
-            label = f"{level.upper()} {name.removesuffix(f'（{level.upper()}）')}"
-        series.append((key, label, color, shift))
-    font_dir = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
-    regular = font_dir / "msyh.ttc"
-    heavy = font_dir / "msyhbd.ttc"
-    language = (FontProperties(fname=regular) if regular.is_file()
-                else FontProperties(family=["Microsoft YaHei", "Noto Sans CJK SC", "DejaVu Sans"]))
-    bold = FontProperties(fname=heavy) if heavy.is_file() else language.copy()
+    title = {None: "轻标 / 重标面积比", "light": "轻标净峰面积", "heavy": "重标净峰面积"}[isotope]
+    suffix = f"{isotope}_area" if isotope else "ratio"
+    fonts = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
+    font = FontProperties(fname=fonts / "msyh.ttc") if (fonts / "msyh.ttc").exists() else FontProperties()
+    bold = font.copy()
     bold.set_weight("bold")
-    legend_font = language.copy()
-    legend_font.set_size(10)
-    ink, muted, grid = "#202D3D", "#4D5D70", "#E5EAF0"
-    crowded = len(rows) > 12
-    labels = [fill(row["sample"], width=22, break_on_hyphens=False) for row in rows]
-    label_lines = max(label.count("\n") for label in labels)
-    bottom = (0.30 if crowded else 0.213) + min(label_lines * 0.024, 0.09)
+    ink, muted = "#18314B", "#52677C"
+    colors = ["#2473A6", "#D16A34", "#148479", "#8056AD", "#BA485B", "#95702A",
+              "#4460A3", "#5E8937", "#B55593", "#417D90", "#A7502B", "#686781"]
+    names = []
+    for row in rows:
+        match = re.search(r"_CSF_OXT_(WT|mut)_(?:female|male)_(.+?)_PRM_", row["replicate"])
+        names.append(" ".join(match.groups()) if match else row["sample"])
+    names = [name if names.count(name) == 1 else f"{name} ({i+1})" for i,name in enumerate(names)]
+    panels = math.ceil(len(rows)/12)
+    per = math.ceil(len(rows)/panels)
+    width = max(8.6, 3.2 + 1.15*per)
+    height = 1.35 + 4.9*panels
+    fig = Figure(figsize=(width, height), facecolor="white")
+    FigureCanvasAgg(fig)
+    fig.text(.11, 1-.46/height, "OXT   " + title, fontproperties=bold, size=19, color=ink)
+    fig.text(.11, 1-.79/height, f"{len(rows)} 针样本  ·  按质谱级别分组" + ("  ·  积分更新后" if updated else ""),
+             fontproperties=font, size=10, color=muted)
+    def read(row, route):
+        raw = row.get(f"{route}_{suffix}")
+        val = float(raw) if raw not in (None,"") else None
+        return val if val is not None and math.isfinite(val) and val > 0 else None
+    routes = ("ms1","ms2_auto")
+    ymax = max((read(row,route) or 0) for row in rows for route in routes) or 1
+    for panel in range(panels):
+        start = panel*per
+        block = rows[start:start+per]
+        ax = fig.add_axes([.11, 1-(5.36+4.9*panel)/height, .855, 3.42/height])
+        pitch = min(.285, .78/len(block))
+        for i,row in enumerate(block):
+            color = colors[i]
+            x = [k + (i-(len(block)-1)/2)*pitch for k in (0,1)]
+            vals = [read(row,route) for route in routes]
+            ax.bar(x,[v or 0 for v in vals],width=pitch*.83,color=color,zorder=3,
+                   label=fill(names[start+i],width=26,max_lines=2,placeholder='…'))
+            for pos,v,level in zip(x, vals, ('ms1','ms2')):
+                flag = '†' if row.get(level+'_integration_status')=='待复核' else ''
+                value = '—' if v is None else (f'{v:,.1f}{flag}' if isotope and v>=1 else _value_label(v,flag,True))
+                ax.annotate(value,(pos,v or 0),xytext=(0,5),textcoords='offset points',
+                            ha='center',va='bottom',fontsize=9 if per<=5 else 8,
+                            rotation=90 if per>5 else 0,color=ink)
+        ax.set(xlim=(-.5,1.5),ylim=(0,ymax*(1.42 if per>5 else 1.2)))
+        ax.set_xticks([0,1],["MS1","MS2"],fontsize=12,color=ink,fontweight="bold")
+        ax.set_ylabel("净峰面积" if isotope else "轻标 / 重标（L/H）",fontproperties=font,size=11,labelpad=10,color=ink)
+        ax.yaxis.set_major_locator(MaxNLocator(nbins=6))
+        if isotope:
+            ax.yaxis.set_major_formatter(FuncFormatter(_compact_area))
+        ax.set_axisbelow(True)
+        ax.grid(axis="y",color="#E0E8F0",lw=.75)
+        ax.tick_params(length=0,pad=8,axis='both')
+        ax.tick_params(axis='y',labelsize=9,colors=muted)
+        ax.spines[['left','right','top']].set_visible(False)
+        ax.spines['bottom'].set_color('#AFC1D1')
+        ax.legend(loc="lower center",bbox_to_anchor=(.5,1.01),ncols=min(6 if per>6 else 3,len(block)),
+                  frameon=False,prop=font,handlelength=1.15,labelcolor=ink)
+    fig.text(.11,.21/height,"† 待复核      — 无可报告值      每根柱代表一针样本",fontproperties=font,size=9,color=muted)
+    _save_area_figure(fig,Path(destination),min(220,max(75,int(14000/height))))
 
-    figure = Figure(figsize=(max(8, min(20, 5.4 + 0.9 * len(rows))), 6.4 if crowded else 5.75),
-                    facecolor="white")
-    FigureCanvasAgg(figure)
-    ax = figure.subplots()
-    figure.subplots_adjust(left=0.118, right=0.973, top=0.745, bottom=bottom)
-    figure.text(0.118, 0.925, "OXT 轻标／重标面积比", fontproperties=bold, size=21, color=ink)
-    subtitle = f"{len(rows)} 针 CSF OXT"
-    if not custom or isinstance(algorithm_name, str):
-        subtitle += f" · {algorithm_name or 'Skyline 自动积分'}"
-    if updated:
-        subtitle += " · 积分更新后"
-    figure.text(0.118, 0.865, subtitle,
-                fontproperties=language, size=11, color=muted)
 
-    maximum = 0
-    for key, _, color, shift in series:
-        samples = []
-        for i, row in enumerate(rows):
-            raw = row.get(key)
-            value = float(raw) if raw not in (None, "") else None
-            x = i + shift
-            if value is None or not math.isfinite(value) or value <= 0:
-                ax.annotate("—", (x, 0), xytext=(0, 5), textcoords="offset points",
-                            ha="center", va="bottom", color=muted, fontproperties=language, fontsize=10)
-                continue
-            samples.append((x, value))
-            maximum = max(maximum, value)
-            qc = row.get("qc") or ""
-            flag = ""
-            if key == "ms1_ratio" and "MS1 RT 超窗" in qc:
-                flag = "*"
-            if key[:3] in custom and row.get(f"{key[:3]}_integration_status") == "待复核":
-                flag += "†"
-            elif key == "ms2_auto_ratio" and ("MS2 自动 定量离子缺峰" in qc or "MS2 自动 有定量离子缺峰" in qc):
-                flag = "†"
-            if value < 0.01:
-                ax.scatter(x, value, marker="D", s=20, color=color, zorder=4, clip_on=False)
-            ax.annotate(_value_label(value, flag, not crowded), (x, value), xytext=(0, 6),
-                        textcoords="offset points", ha="center", va="bottom", color=ink, fontsize=9)
-        ax.bar([x for x, _ in samples], [v for _, v in samples], width=0.30, color=color, zorder=3)
-
-    ax.set_xticks(range(len(rows)), labels, fontsize=9 if crowded else 10.5, color=ink,
-                  rotation=35 if crowded else 0, ha="right" if crowded else "center",
-                  fontproperties=language)
-    ax.set_xlim(-0.53, len(rows) - 0.47)
-    ax.set_ylim(0, max(1.15, maximum * 1.13))
-    ax.set_ylabel("轻标／重标峰面积比（L/H）", fontproperties=language, size=11, color=ink, labelpad=9)
-    ax.set_xlabel("样本", fontproperties=language, size=11, color=ink, labelpad=11)
-    ax.yaxis.set_major_locator(MaxNLocator(nbins=7, steps=[1, 2, 2.5, 5, 10]))
-    ax.yaxis.set_major_formatter(FormatStrFormatter("%.2f"))
-    ax.grid(axis="y", color=grid, linewidth=0.75)
-    ax.axhline(1, color="#94A2B3", linewidth=0.95, linestyle=(0, (4, 4)), zorder=1)
-    ax.set_axisbelow(True)
-    ax.tick_params(axis="x", pad=8, length=0)
-    ax.tick_params(axis="y", pad=7, length=0, labelsize=9.5, labelcolor=muted)
-    for side in ("top", "right", "left"):
-        ax.spines[side].set_visible(False)
-    ax.spines["bottom"].set_color("#BCC6D1")
-    handles = [Patch(facecolor=color, label=label) for _, label, color, _ in series]
-    ax.legend(handles=handles, loc="lower left", bbox_to_anchor=(0.0, 1.03), borderaxespad=0, frameon=False,
-              ncols=2, prop=legend_font, handlelength=1.25, columnspacing=2.0, labelcolor=ink)
-    legend_note = "† 待复核的试算值或定量离子缺峰" if custom else "† MS2 定量离子缺峰"
-    figure.text(0.118, 0.063, f"* MS1 峰 RT 超窗      {legend_note}      — 无可报告的比值",
-                fontproperties=language, size=9, color=muted)
-
-    temporary = None
-    try:
-        with NamedTemporaryFile(dir=destination.parent, prefix=".ratio-", suffix=".tmp", delete=False) as stream:
-            temporary = Path(stream.name)
-            figure.savefig(stream, format="png", dpi=300)
-        temporary.replace(destination)
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
 
 
 def strip_common_affixes(sample_names, *, max_len=18):

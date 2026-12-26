@@ -111,7 +111,7 @@ def plan(level, settings, xic, replicates, quantitation, *, algorithm_id, rt_cen
             selected = fixed if selected_by_sample is None else selected_by_sample.get(name, ())
             if level == "ms2" and selected is not None:
                 selected = tuple(ion for ion in selected if ion in paired_ions[name])
-            ions = ("M",) if level == "ms1" else selected or paired_ions[name]
+            ions = ("M",) if level == "ms1" else (paired_ions[name] if selected is None else selected)
             if not ions:
                 picks[name] = unresolved("insufficient_paired_fragments") | {"selected_ions": []}
                 continue

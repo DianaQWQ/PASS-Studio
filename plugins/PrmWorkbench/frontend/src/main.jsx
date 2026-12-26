@@ -87,7 +87,7 @@ function ionSelectionLabel(level, quantitation, workflow = 'oxt') {
     return `批次一致前 ${top} 个碎片`;
   }
   const top = quantitation?.[`${level}_top`];
-  if (top) return `重标面积前 ${top} 对`;
+  if (top) return `按重标面积最多 ${top} 对`;
   if (level === 'ms2') return 'y3⁺、b6⁺';
   return quantitation?.ms1_fixed ? 'M' : (quantitation?.ms1_ions || ['M', 'M+1']).join('、');
 }
@@ -97,7 +97,7 @@ const emptyQcForm = {
   min_idotp: '', min_rdotp: '', min_fragments: '', rt_tolerance_min: '', max_ppm: '', min_points: '',
 };
 const defaultImForm = {mode: 'fixed_width', width: '0.1', resolving_power: '50', width_zero: '0.05', width_max: '0.25'};
-const defaultIonRanks = {ms1_top: 2, ms2_top: 2};
+const defaultIonRanks = {ms1_fixed: true, ms1_top: 0, ms2_top: 2};
 
 function isPositiveNumber(value) {
   return value !== '' && value != null && Number.isFinite(Number(value)) && Number(value) > 0;
@@ -250,8 +250,7 @@ function quantitationForm(template, settings = template?.quantitation_defaults |
   }
   const savedRanks = settings.ion_ranks || {};
   const ionRanks = isOxt ? {
-    ms1_fixed: Boolean(savedRanks.ms1_fixed),
-    ms1_top: savedRanks.ms1_fixed ? 0 : Number(savedRanks.ms1_top ?? defaultIonRanks.ms1_top),
+    ms1_fixed: true, ms1_top: 0,
     ms2_top: Number(savedRanks.ms2_top) || defaultIonRanks.ms2_top,
   } : isLabelFree ? {
     ms1_fixed: true,
@@ -539,7 +538,7 @@ function QuantitationFields({template: manualTemplate, form, change, integration
         onChange={value => field('imFilter', value)} />
       {ionLevels.map(([level, type]) => {
         const key = `${level}_top`;
-        if (labelFreeOptions) {
+        if (labelFreeOptions || level === 'ms1') {
           if (level === 'ms1') {
             return <label key={key}><span>MS1 定量同位素峰</span>
               <select value="M" disabled>
@@ -555,23 +554,13 @@ function QuantitationFields({template: manualTemplate, form, change, integration
             </select>
           </label>;
         }
-        const selectedValue = !oxtOptions ? ''
-          : level === 'ms1' && ionRanks.ms1_fixed ? 'M'
-          : ionRanks[key];
-        return <label key={key}><span>{level.toUpperCase()} 定量{type}</span>
-          <select value={selectedValue}
+        return <label key={key}><span>MS2 定量碎片上限</span>
+          <select value={oxtOptions ? ionRanks.ms2_top : ''}
             disabled={controlsDisabled || !oxtOptions}
-            onChange={e => {
-                const raw = e.target.value;
-                const next = {...ionRanks, [key]: raw === 'M' ? 0 : Number(raw)};
-                if (level === 'ms1') next.ms1_fixed = raw === 'M';
-                field('ionRanks', next);
-              }}>
-            {!oxtOptions && <option value="">{level === 'ms1' ? '不适用' : '按靶标和采集方法选取'}</option>}
-            {level === 'ms1' && <option value="M">固定 M</option>}
-            {oxtOptions && level === 'ms1' && <option value={0}>固定 M、M+1</option>}
+            onChange={e => field('ionRanks', {...ionRanks, ms2_top: Number(e.target.value)})}>
+            {!oxtOptions && <option value="">按靶标和采集方法选取</option>}
             {Array.from({length: ionRankLimits[key] || 0}, (_, i) => i + 1).map(count =>
-              <option key={count} value={count}>重标面积前 {count} 对</option>)}
+              <option key={count} value={count}>按重标面积最多 {count} 对</option>)}
           </select>
         </label>;
       })}
@@ -780,9 +769,7 @@ function OxtRunSettings({settings, template, targets, algorithms, ms1Ext, ms2Ext
           <div><dt>离子淌度过滤</dt><dd>{imCenters ? `${imLabel}\n中心值：${imCenters} 1/K0` : imLabel}</dd></div>
           <div><dt>质控阈值</dt><dd>{qcSummaryText(qcPayload, {isOxt: true, algorithmId: algorithms.ms1})}</dd></div>
           <div><dt>面积与 L/H</dt><dd>使用 Skyline 扣背景后的净面积。L/H = 轻标面积和 ÷ 重标面积和。</dd></div>
-          <div><dt>缺峰</dt><dd>{ionRanks.ms1_top
-            ? '缺峰会列入质控。按重标面积排名定量时，配对数不足或任一入选面积缺失、非正，L/H 留空。'
-            : '缺峰会列入质控。MS1 固定离子按可用面积求和。MS2 配对数不足或任一入选面积缺失、非正，L/H 留空。'}</dd></div>
+          <div><dt>缺峰</dt><dd>MS2 按每针实际可用的轻重标配对求和。低于质控阈值时标记待复核，无有效配对时 L/H 留空。</dd></div>
           {customMs1 && ms1Rules && <div><dt>MS1 候选边界</dt><dd>在重标峰顶前后 {ms1Rules.light_search_radius_s} s 寻找轻标峰。
             {boundedMs1 || (smoothMs1 && ms1Smoothing
               ? `对轻、重标 M 色谱做 ${ms1Smoothing.points} 点 Savitzky–Golay 平滑。分别从峰顶向两边找，取净信号首次降至净峰高 ${ms1Smoothing.baseline_return_fraction * 100}% 以内的点；未回到基线时可用低谷定界并标为待复核。`
@@ -1159,11 +1146,15 @@ function RatioPlot({id, status, updated, revision, isLabelFree = false,
     }
   };
 
-  const plotName = isPeaks ? `${peakLevel.toUpperCase()} 积分峰形图` : isLabelFree ? '面积图' : '比值图';
+  const plotName = isPeaks ? `${peakLevel.toUpperCase()} 积分峰形图` : isLabelFree ? '面积图' : targetId ? (targetId === 'light-area' ? '轻标面积图' : '重标面积图') : '比值图';
   if (status !== 'complete') return <p className="empty">
     {status === 'running' ? `任务完成后显示${plotName}。` : `此运行暂无${plotName}。`}
   </p>;
-  const levelSwitcher = isPeaks && <span className="peak-level-toggle" role="group" aria-label="峰形图级别">
+  const levelSwitcher = !isPeaks && !isLabelFree ? <span className="peak-level-toggle" role="group" aria-label="重标定量图">
+    {[['', '轻/重比值'], ['light-area', '轻标面积'], ['heavy-area', '重标面积']].map(([key, text]) =>
+      <button key={key} type="button" aria-pressed={(targetId || '') === key}
+        onClick={() => onChangeTarget(key)}>{text}</button>)}
+  </span> : isPeaks && <span className="peak-level-toggle" role="group" aria-label="峰形图级别">
     {[['ms1', 'MS1 峰形'], ['ms2', 'MS2 峰形']].map(([lvl, text]) =>
       <button key={lvl} type="button" aria-pressed={peakLevel === lvl}
         onClick={() => onChangePeakLevel?.(lvl)}>{text}</button>)}
@@ -1204,7 +1195,7 @@ function RatioPlot({id, status, updated, revision, isLabelFree = false,
       {levelSwitcher}
       {targetSwitcher}
       {onExportPlot && <button type="button" disabled={!ready} onClick={onExportPlot}>
-        {targetId ? '导出当前前体图…' : isPeaks ? '导出峰形图…' : '导出面积图…'}
+        {!isLabelFree ? '导出' + plotName + '…' : targetId ? '导出当前前体图…' : isPeaks ? '导出峰形图…' : '导出面积图…'}
       </button>}
       <button type="button" disabled={!ready || viewScale <= PLOT_MIN_SCALE + 0.01}
         aria-label="缩小" onClick={() => zoomAt(viewRef.current.scale / 1.25, viewSize.w / 2, viewSize.h / 2)}>−</button>
@@ -1584,6 +1575,7 @@ function App() {
   const [peakGridLevel, setPeakGridLevel] = useState('ms1');
   const [runTargets, setRunTargets] = useState([]);
   const [targetsLoadedFor, setTargetsLoadedFor] = useState('');
+  const [pairedPlot, setPairedPlot] = useState('');
   const [plotTarget, setPlotTarget] = useState('');
   const [peakTarget, setPeakTarget] = useState('');
   const [result, setResult] = useState({rows: [], columns: [], more: false});
@@ -1618,7 +1610,8 @@ function App() {
   const visiblePeakTargets = runTargets.filter(target => target[`${peakGridLevel}_visible`] !== false);
   const visibleAreaTargets = runTargets.filter(target => target.ms1_visible !== false || target.ms2_visible !== false);
   const activePeakTarget = visiblePeakTargets.some(target => target.target_id === peakTarget) ? peakTarget : '';
-  const activeAreaTarget = visibleAreaTargets.some(target => target.target_id === plotTarget) ? plotTarget : '';
+  const activeAreaTarget = isOxtResult ? pairedPlot : visibleAreaTargets.some(target => target.target_id === plotTarget) ? plotTarget : '';
+  const plotLabel = isLabelFreeResult ? '面积图' : resultMode === 'plot' && pairedPlot ? (pairedPlot === 'light-area' ? '轻标面积图' : '重标面积图') : '比值图';
   const peakCache = useUpdated ? integrationUpdate?.peak_grid_cache : current?.peak_grid_cache;
   const activeLog = page === '结果' && current?.id !== job?.id ? historyLog : logs;
   const paths = pathsText.split(/\r?\n/).map(p => p.trim().replace(/^"(.*)"$/, '$1')).filter(Boolean);
@@ -2240,10 +2233,10 @@ function App() {
                 onClick={() => chooseReportVersion('export')}>{exportingReport ? '正在导出…' : '导出报告…'}</button>
               {hasRatioPlot && <button type="button" disabled={current.status !== 'complete' || deleting}
                 onClick={() => action(async () => {
-                  const targetArg = isLabelFreeResult && resultMode === 'plot' ? (activeAreaTarget || null) : null;
+                  const targetArg = resultMode === 'plot' ? (activeAreaTarget || null) : null;
                   const path = await call('export_ratio_plot', selected, !!integrationUpdate && (resultMode !== 'plot' || useUpdated), targetArg);
-                  if (path) setMessage(`${isLabelFreeResult ? '面积图' : '比值图'}已导出至 ` + path);
-                })}>导出{isLabelFreeResult ? '面积图' : '比值图'}…</button>}
+                  if (path) setMessage(`${plotLabel}已导出至 ` + path);
+                })}>导出{plotLabel}…</button>}
               {hasRatioPlot && <button type="button" disabled={current.status !== 'complete' || deleting}
                 onClick={() => action(async () => {
                   const targetArg = isLabelFreeResult && resultMode === 'peaks' ? (activePeakTarget || null) : null;
@@ -2259,7 +2252,7 @@ function App() {
           <section className="pane fill-pane results-pane" aria-label="定量结果">
             <div className="grid-tabs" role="tablist" aria-label="结果视图">
               {(isLabelFreeResult ? [['quant', '峰面积汇总'], ['fragments', '离子峰面积'], ['plot', '面积图'], ['peaks', '积分峰形图']]
-                : isOxtResult ? [['quant', '轻/重比值'], ['fragments', '离子峰面积'], ['plot', '比值图'], ['peaks', '积分峰形图']]
+                : isOxtResult ? [['quant', '轻/重比值'], ['fragments', '离子峰面积'], ['plot', '比值与面积图'], ['peaks', '积分峰形图']]
                 : [['quant', '前体定量'], ['fragments', '碎片峰面积']]).map(([key, label]) =>
                 <button key={key} id={'result-tab-' + key} role="tab" aria-selected={resultMode === key}
                   aria-controls="result-grid" onClick={() => setResultMode(key)}>{label}</button>)}
@@ -2276,15 +2269,15 @@ function App() {
                 kind={resultMode} peakLevel={peakGridLevel} onChangePeakLevel={setPeakGridLevel}
                 targets={resultMode === 'peaks' ? visiblePeakTargets : visibleAreaTargets}
                 targetId={resultMode === 'peaks' ? activePeakTarget : activeAreaTarget}
-                onChangeTarget={resultMode === 'peaks' ? setPeakTarget : setPlotTarget}
+                onChangeTarget={resultMode === 'peaks' ? setPeakTarget : isOxtResult ? setPairedPlot : setPlotTarget}
                 waitingTargets={isLabelFreeResult && current.status === 'complete' && targetsLoadedFor !== targetVersion}
                 onExportPlot={() => action(async () => {
                   if (resultMode === 'peaks') {
                     const path = await call('export_peak_grid', selected, peakGridLevel, useUpdated, activePeakTarget || null);
                     if (path) setMessage(`${peakGridLevel.toUpperCase()} 积分峰形图已导出至 ` + path);
                   } else {
-                    const path = await call('export_ratio_plot', selected, useUpdated, isLabelFreeResult ? (activeAreaTarget || null) : null);
-                    if (path) setMessage(`${isLabelFreeResult ? '面积图' : '比值图'}已导出至 ` + path);
+                    const path = await call('export_ratio_plot', selected, useUpdated, activeAreaTarget || null);
+                    if (path) setMessage(`${plotLabel}已导出至 ` + path);
                   }
                 })}
                 revision={useUpdated ? integrationUpdate.revision : null} /> : <>

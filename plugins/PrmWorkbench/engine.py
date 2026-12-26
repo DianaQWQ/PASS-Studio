@@ -668,6 +668,8 @@ class Workbench:
                 try:
                     render_ratio_plot(folder / RATIO_PLOT, all_quant, plot_algorithms(self.job))
                     image["ratio_plot"] = RATIO_PLOT
+                    from ratio_plot import render_paired_areas
+                    render_paired_areas(folder, all_quant)
                 except (OSError, RuntimeError, ValueError) as error:
                     image["ratio_plot_error"] = str(error)
                 grids = {}
@@ -852,7 +854,7 @@ class Workbench:
         self._update(folder, level="ms2", stage="按临时窗口的重标净面积选碎片")
         self._call(folder, executable, f"--in={document}", f"--import-peak-boundaries={bounds}",
                    "--save", "--verbose-errors", cwd=document.parent, level="ms2")
-        native, _ = oxt.read_run_integrations(document, replicates, "ms2_auto", quantitation)
+        native, _ = oxt.read_integrations(document, replicates, "ms2_auto", ms2_top=quantitation["ms2_top"], ranking_only=True)
         return {name: labels["heavy"]["selected_ions"] if provisional[name]["boundaries_min"] is not None else []
                 for name, labels in native.items()}
 
@@ -917,6 +919,10 @@ class Workbench:
             row.setdefault("selection_rank", None)
         for name, result in measurements.items():
             pick = picks[name]
+            if level == "ms2":
+                effective = result["heavy"]["selected_ions"]
+                pick["requested_pairs"] = quantitation["ms2_top"]
+                pick["selected_ions"] = selections[route][name] = effective
             planned = pick["boundaries_min"]
             if planned is None:
                 if any(area is not None and area > 0 for trace in result.values()

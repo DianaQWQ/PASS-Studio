@@ -95,10 +95,12 @@ def align_products(xics, ions, profile):
 def propose_ms2(xics, profile, selected, count):
     ions = sorted(ion for label, ion in xics if label == "light" and ("heavy", ion) in xics)
     smoothing = profile.get("smooth_ms2")
-    if smoothing and selected is not None:
-        if len(selected) != count or not set(selected).issubset(ions):
-            return unresolved("insufficient_paired_fragments")
-        ions = sorted(selected)
+    if selected is not None:
+        selected = [ion for ion in selected if ion in ions][:count]
+        if not selected:
+            return unresolved("insufficient_paired_fragments") | {"selected_ions": []}
+        if smoothing:
+            ions = sorted(selected)
     if not ions:
         return unresolved("insufficient_paired_fragments")
     aligned = align_products(xics, ions, profile)

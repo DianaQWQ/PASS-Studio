@@ -15,7 +15,7 @@ from integration_algorithms import plot_algorithms
 import label_free
 import oxt
 from peak_grid import PEAK_GRIDS, render_peak_grid_for_run, prepare_run_peak_grids
-from ratio_plot import AREA_PLOT, RATIO_PLOT, render_area_plot, render_ratio_plot
+from ratio_plot import render_paired_areas, AREA_PLOT, RATIO_PLOT, render_area_plot, render_ratio_plot
 from templates import read_json, write_json
 
 OXT_PROJECTS = {"ms1": "ms1/automatic.sky", "ms2_auto": "ms2/automatic.sky"}
@@ -353,6 +353,7 @@ def _save_revision(folder, run, initial, previous, updated, fragments, meta):
     else:
         fields = ["sample", "replicate", "level", "ratio_change"] + [
             f"{prefix}_{field}" for prefix in ("before", "after") for field in (*MEASUREMENTS, "ions")]
+        render_paired_areas(destination, updated, updated=True)
         render_ratio_plot(destination / RATIO_PLOT, updated, plot_algorithms(run), updated=True)
     _write_report(destination / "comparison.csv", differences, fields)
     write_json(destination / "changes.json", changes)

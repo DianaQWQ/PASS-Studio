@@ -55,7 +55,8 @@ def _build_oxt_sky_with_peaks(path, *, light_m=100.0, heavy_m=200.0, light_m1=50
 class OxtTests(unittest.TestCase):
     def test_configure_quantitation_validation(self):
         cfg = oxt.configure_quantitation({"ms1_top": 2, "ms2_top": 1}, "tof30000", paired_template=True, ms2_ppm=15)
-        self.assertEqual(cfg["ms1_top"], 2)
+        self.assertEqual(cfg["ms1_top"], 0)
+        self.assertEqual(cfg["ms1_ions"], ("M",))
         self.assertEqual(cfg["ms1_extraction"], {"mode": "tof", "res": 30000.0})
         self.assertEqual(cfg["ms2_extraction"], {"mode": "centroided", "res": 15.0})
         self.assertEqual(cfg["ms2_ppm"], 15.0)
@@ -66,6 +67,14 @@ class OxtTests(unittest.TestCase):
             oxt.configure_quantitation({"ms1_top": 99}, "template", paired_template=True)
         with self.assertRaises(ValueError):
             oxt.configure_quantitation({"ms1_top": 1}, "template", paired_template=False)
+
+    def test_only_positive_matched_pairs_count_toward_cap(self):
+        areas = {"light": {"b6": 20, "y3": 5, "b7": 0}, "heavy": {"b6": 40, "y3": 10, "b7": 30}}
+        for cap in range(1, 6):
+            chosen = oxt.usable_pairs(areas, oxt.rank_ions(areas), cap)
+            self.assertEqual(chosen, ["b6", "y3"][:cap])
+            self.assertEqual(oxt.paired_ratio(areas, chosen, len(chosen)), 0.5)
+        self.assertIsNone(oxt.paired_ratio(areas, [], 0))
 
     def test_configure_rt_overlapping_and_disjoint(self):
         tpl = CSF_OXT.copy()

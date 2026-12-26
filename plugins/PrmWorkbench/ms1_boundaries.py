@@ -344,10 +344,13 @@ def score_independent_windows(xics, traces, peaks, windows, preset, selected, co
         reasons.insert(0, "boundary_signal_elevated")
     areas = _areas(xics, limits)
     chosen = tuple(oxt.rank_ions(areas)[:count]) if selected is None else tuple(selected)
+    if level == "ms2":
+        chosen = oxt.usable_pairs(areas, oxt.rank_ions(areas) if selected is None else chosen, count)
+        count = len(chosen)
     ratio = oxt.paired_ratio(areas, chosen, count)
     sensitivity = None
     ion_kind = "isotopes" if level == "ms1" else "fragments"
-    if len(chosen) != count or not all(ion in areas[label] for ion in chosen for label in oxt.LABELS):
+    if not chosen or len(chosen) != count or not all(ion in areas[label] for ion in chosen for label in oxt.LABELS):
         reasons.append(f"insufficient_paired_{ion_kind}")
     elif ratio is None:
         reasons.append(f"insufficient_positive_top_{ion_kind}")

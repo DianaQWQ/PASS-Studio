@@ -23,7 +23,7 @@ import oxt
 from peak_grid import PEAK_GRIDS, peak_grid_is_current, render_peak_grid_for_run
 from plot_tiles import PlotTileServer
 from quantitation_settings import LABEL_FREE_MS2_TOP_MAX
-from ratio_plot import AREA_PLOT, RATIO_PLOT, render_area_plot
+from ratio_plot import PAIRED_AREAS, render_ratio_plot, AREA_PLOT, RATIO_PLOT, render_area_plot
 from report_directory import populate_label_free_routes
 import selected_projects
 from skyline_view import ensure_tiled_view
@@ -134,7 +134,7 @@ class DesktopApi:
             integrate_all=integrate_all, rt_filter=rt_filter,
         )
         if fixed_oxt:
-            ranks = (ranks or {}) | {"ms2_top": configured["ms2_top"]}
+            ranks = {"ms1_fixed": True, "ms1_top": 0, "ms2_top": configured["ms2_top"]}
         elif is_label_free:
             ranks = {"ms1_fixed": True, "ms1_top": 0, "ms2_top": configured["ms2_top"]}
         legacy = {"algorithm": preset["algorithm"]} if "algorithms" not in preset else {}
@@ -354,6 +354,20 @@ class DesktopApi:
         return list(seen.values())
 
     def _ratio_plot_path(self, run_id, updated, revision=None, target_id=None):
+        if not target_id or target_id in PAIRED_AREAS:
+            root = self._backend.run_folder(run_id)
+            run = read_json(root / "run.json")
+            if run.get("workflow") == "oxt" and run.get("status") == "complete":
+                base = self._updated_folder(run_id, revision) if updated else root
+                # Separate legacy charts from the grouped view without overwriting exported PNGs.
+                target = base / "plot-cache" / "by-level-v1" / PAIRED_AREAS.get(target_id, RATIO_PLOT)
+                report = base / "quantification.csv"
+                with self._backend.results_lock:
+                    if not target.is_file() or target.stat().st_mtime_ns < report.stat().st_mtime_ns:
+                        with report.open(encoding="utf-8-sig", newline="") as stream:
+                            render_ratio_plot(target, csv.DictReader(stream), updated=updated,
+                                              isotope=target_id.split("-")[0] if target_id else None)
+                return target
         if updated:
             folder = self._backend.run_folder(run_id)
             run = read_json(folder / "run.json")
@@ -492,7 +506,7 @@ class DesktopApi:
     def export_ratio_plot(self, run_id, updated=False, target_id=None):
         source = self._ratio_plot_path(run_id, updated, target_id=target_id)
         run = read_json(self._backend.run_folder(run_id) / "run.json")
-        tag = "areas" if run.get("workflow") == "label_free" else "LH"
+        tag = "areas" if run.get("workflow") == "label_free" else (target_id if target_id in PAIRED_AREAS else "LH")
         target_part = f"-{self._backend._safe_target_tag(target_id)}" if target_id and run.get("workflow") == "label_free" else ""
         appendix = "-updated" if updated else ""
         choice = self._window.create_file_dialog(webview.FileDialog.SAVE, save_filename=f"PRM-{run_id}-{tag}{target_part}{appendix}.png",
@@ -683,6 +697,10 @@ class DesktopApi:
                 add_skyline_bundle(sky_path, "" if arc_dir == "." else arc_dir)
             if plot is not None:
                 add_file(plot, plot.name)
+                if workflow == "oxt":
+                    for key in PAIRED_AREAS:
+                        area = self._ratio_plot_path(run_id, updated, revision.name if updated else None, key)
+                        add_file(area, area.name)
             if workflow in ("oxt", "label_free"):
                 for lvl, grid_name in PEAK_GRIDS.items():
                     grid_file = report_folder / grid_name

@@ -80,10 +80,10 @@ def _float_or_none(value):
 
 
 def peak_grid_is_current(path, workflow):
-    """Invalidate label-free peak grids rendered before preset RT annotation."""
+    """Invalidate peak grids rendered before preset RT annotation."""
     if not path.is_file():
         return False
-    if workflow != "label_free":
+    if workflow not in ("oxt", "label_free"):
         return True
     from PIL import Image
     try:
@@ -459,7 +459,7 @@ def render_label_free_peak_grid(destination, level, xic_path, quant_rows, *,
         if not legend_shown:
             legend_font = language.copy()
             legend_font.set_size(7.0)
-            ax.legend(loc="upper left", frameon=True, facecolor="white", framealpha=0.85,
+            ax.legend(loc="lower left", frameon=True, facecolor="white", framealpha=0.85,
                       edgecolor="#CBD5E1", prop=legend_font, handlelength=1.4)
             legend_shown = True
 
@@ -538,7 +538,7 @@ def render_oxt_peak_grid(destination, level, xic_path, quant_rows, *,
 
     algo_text = f" · {algorithm_name}" if algorithm_name else ""
     upd_text = " · 积分更新后" if updated else ""
-    subtitle = "蓝线/蓝虚线：轻标 SG 平滑及边界    红橙线/红虚线：重标 SG 平滑及边界"
+    subtitle = "蓝线/蓝虚线：轻标 SG 平滑及边界    橙线/橙虚线：重标 SG 平滑及边界    红虚线：采集预设 RT (min)"
     if affix_text:
         subtitle += f"    样本名省略：{affix_text}"
     figure.text(
@@ -581,6 +581,10 @@ def render_oxt_peak_grid(destination, level, xic_path, quant_rows, *,
             exp_rt = _float_or_none(row.get("expected_rt")) or 22.6
             view_low, view_high = (exp_rt - 0.35) * 60.0, (exp_rt + 0.35) * 60.0
 
+        preset_rt = _float_or_none(row.get("expected_rt"))
+        if preset_rt is not None:
+            view_low = min(view_low, (preset_rt - 0.04) * 60)
+            view_high = max(view_high, (preset_rt + 0.04) * 60)
         ymax = 1.0
         ymin = 0.0
         has_any = False
@@ -617,6 +621,12 @@ def render_oxt_peak_grid(destination, level, xic_path, quant_rows, *,
             continue
         ax.set_ylim(min(ymin * 1.08, -0.03 * ymax), ymax * 1.12)
         ax.set_xlim(view_low / 60.0, view_high / 60.0)
+        if preset_rt is not None:
+            ax.axvline(preset_rt, color="#C62828", lw=1.25, ls="--", zorder=5)
+            right = preset_rt * 60 > (view_low + view_high) / 2
+            ax.annotate(f"RT {preset_rt:.3f}", (preset_rt, 1), xycoords=("data", "axes fraction"),
+                        xytext=(-3 if right else 3, -3), textcoords="offset points",
+                        ha="right" if right else "left", va="top", color="#B91C1C", fontsize=7, zorder=6)
         ax.xaxis.set_major_locator(MaxNLocator(nbins=4))
         ax.yaxis.set_major_locator(MaxNLocator(nbins=4))
         ax.yaxis.set_major_formatter(FuncFormatter(_compact_area))
@@ -626,11 +636,11 @@ def render_oxt_peak_grid(destination, level, xic_path, quant_rows, *,
         if not legend_shown:
             legend_font = language.copy()
             legend_font.set_size(7.2)
-            ax.legend(loc="upper left", frameon=True, facecolor="white", framealpha=0.85,
+            ax.legend(loc="lower left", frameon=True, facecolor="white", framealpha=0.85,
                       edgecolor="#CBD5E1", prop=legend_font, handlelength=1.4)
             legend_shown = True
 
-    _save_figure(figure, Path(destination), dpi)
+    _save_figure(figure, Path(destination), dpi, metadata={"PRM-PASS RT Axis": LABEL_FREE_RT_AXIS_VERSION})
 
 
 def render_peak_grid_for_run(run, run_folder, level, destination, *, quant_rows=None, updated=False, target_id=None,

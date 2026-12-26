@@ -186,7 +186,7 @@ class QuantitationSettingsTests(unittest.TestCase):
             validated_old = api._validate_preset(legacy_preset)
             self.assertEqual(validated_old["algorithms"], {"ms1": "custom2_smooth_ms1", "ms2": "custom2_smooth_ms2"})
             self.assertNotIn("skyline", {algorithm["id"] for algorithm in api.state()["integration_algorithms"]})
-            self.assertEqual(validated_old["ion_ranks"], {"ms1_top": 2, "ms2_top": 2})
+            self.assertEqual(validated_old["ion_ranks"], {"ms1_fixed": True, "ms1_top": 0, "ms2_top": 2})
             self.assertEqual(validated_old["ms1_extraction"], {"mode": "tof", "res": 30000.0})
             self.assertEqual(validated_old["ms2_extraction"], {"mode": "centroided", "res": 12.0})
             self.assertIsNone(validated_old["integrate_all"])
