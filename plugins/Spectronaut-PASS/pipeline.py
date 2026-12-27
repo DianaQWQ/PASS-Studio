@@ -1,4 +1,4 @@
-"""End-to-end Spectronaut PASS analysis orchestrator."""
+"""End-to-end Report PASS analysis orchestrator."""
 
 from __future__ import annotations
 
@@ -36,7 +36,8 @@ from figures import (
     draw_volcano_plot,
 )
 from report_v12 import ReportComparison, generate_v12_report
-from spectronaut_io import SpectronautDataset, load_spectronaut_source
+from report_dataset import ReportDataset
+from report_io import load_report_source
 
 
 class CancelledError(Exception):
@@ -49,7 +50,7 @@ def _safe_name(text: str, max_len: int = 36) -> str:
 
 
 def _compute_identification_bar_series(
-    ds: SpectronautDataset,
+    ds: ReportDataset,
     table: Any,
     groups_order: list[str],
 ) -> tuple[tuple[list[str], list[int], list[str]], tuple[list[str], list[int], list[str]]]:
@@ -104,6 +105,8 @@ def _compute_identification_bar_series(
         for g in groups_order:
             for j in grp_col_indices[g]:
                 rc = re.sub(r"_pg_quantity$", "", table.raw_columns[j], flags=re.I).lower()
+                if ds.source_kind.startswith("diann_"):
+                    rc = re.sub(r"\.(d|raw|mzml|wiff)$", "", re.split(r"[/\\]", rc)[-1])
                 if rc in run_pep_map:
                     sample_peps.append((table.sample_names[j], run_pep_map[rc], g))
         if sample_peps:
@@ -116,12 +119,12 @@ def _compute_identification_bar_series(
     return (prot_labels, prot_values, prot_groups), (pep_labels, pep_values, pep_groups)
 
 
-def run_spectronaut_pipeline(
+def run_report_pipeline(
     source_path: str | Path,
     output_root: str | Path,
     cfg: AnalysisConfig,
     *,
-    dataset: SpectronautDataset | None = None,
+    dataset: ReportDataset | None = None,
     progress: Callable[[str, int, str], None] = lambda *_: None,
     cancelled: Callable[[], bool] = lambda: False,
 ) -> dict[str, Any]:
@@ -139,8 +142,8 @@ def run_spectronaut_pipeline(
 
     check_cancel()
     if dataset is None:
-        progress("loading", 5, "正在读取 Spectronaut 数据源…")
-        ds = load_spectronaut_source(source_path, progress=lambda _s, msg: progress("loading", 8, msg))
+        progress("loading", 5, "正在识别 DIA-NN / Spectronaut 数据源…")
+        ds = load_report_source(source_path, progress=lambda _s, msg: progress("loading", 8, msg))
     else:
         ds = dataset
 
@@ -149,7 +152,7 @@ def run_spectronaut_pipeline(
     table = filter_and_prepare_table(ds, cfg)
 
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    run_dir = out_base / f"{_safe_name(ds.project_name, 28)}_SN_{stamp}"
+    run_dir = out_base / f"{_safe_name(ds.project_name, 28)}_Report_{stamp}"
     try:
         run_dir.mkdir()
     except FileExistsError:
@@ -242,18 +245,19 @@ def run_spectronaut_pipeline(
             if cfg.enable_ppi:
                 progress("ppi", base_pct + int(span_pct * 0.42), f"[{comp_label}] 正在分别构建上调与下调 STRING 蛋白互作网络（PPI）…")
 
-                def _collect_genes(mask_primary: np.ndarray, mask_fallback: np.ndarray) -> dict[str, dict[str, Any]]:
-                    idxs = np.flatnonzero(mask_primary)
-                    if len(idxs) < 3:
-                        idxs = np.flatnonzero(mask_fallback)
+                def _collect_genes(mask_primary: np.ndarray, specific: np.ndarray) -> dict[str, dict[str, Any]]:
+                    idxs = np.flatnonzero(mask_primary | specific)
                     out_map: dict[str, dict[str, Any]] = {}
                     for i in idxs:
                         g = table.primary_genes[i]
+                        if not g:
+                            continue
                         lfc = float(comp.log2_fc[i]) if np.isfinite(comp.log2_fc[i]) else 0.0
                         direction = "Up" if (comp.up_mask[i] or comp.case_specific_mask[i]) else "Down"
                         if g not in out_map or abs(lfc) > abs(out_map[g]["log2_fc"]):
                             out_map[g] = {
                                 "direction": direction,
+                                "specific": bool(specific[i]),
                                 "log2_fc": lfc,
                                 "fc": float(comp.fc[i]) if np.isfinite(comp.fc[i]) else 1.0,
                                 "p_value": float(comp.p_value[i]) if np.isfinite(comp.p_value[i]) else 1.0,
@@ -262,8 +266,8 @@ def run_spectronaut_pipeline(
                             }
                     return out_map
 
-                up_gene_dirs = _collect_genes(comp.up_mask, comp.up_mask | comp.case_specific_mask)
-                dn_gene_dirs = _collect_genes(comp.down_mask, comp.down_mask | comp.control_specific_mask)
+                up_gene_dirs = _collect_genes(comp.up_mask, comp.case_specific_mask)
+                dn_gene_dirs = _collect_genes(comp.down_mask, comp.control_specific_mask)
                 ppi_up = query_string_ppi(
                     up_gene_dirs,
                     species_taxid=species_taxid,
@@ -279,6 +283,15 @@ def run_spectronaut_pipeline(
                     max_genes=cfg.ppi_max_genes,
                     connection_mode=cfg.connection_mode,
                 )
+                # Record the same ordered symbols as the network request, without user credentials.
+                from enrichment_ppi import _clean_genes
+                for block, candidates in ((ppi_up, up_gene_dirs), (ppi_dn, dn_gene_dirs)):
+                    for node in block.get("nodes", []):
+                        if candidates.get(node["gene"], {}).get("specific"):
+                            node.update(fc="", log2_fc="", p_value="", direction="组特异")
+                    if block.get("submitted"):
+                        ranked = sorted(candidates, key=lambda g: abs(candidates[g]["log2_fc"]), reverse=True)
+                        block["submitted_genes"] = _clean_genes(ranked[:cfg.ppi_max_genes], limit=cfg.ppi_max_genes)
                 any_ok = ppi_up.get("status") == "complete" or ppi_dn.get("status") == "complete"
                 comp.ppi = {
                     "status": "complete" if any_ok else (ppi_up.get("status") or ppi_dn.get("status") or "empty"),
@@ -428,3 +441,7 @@ def run_spectronaut_pipeline(
     )
     progress("done", 100, "分析完成，已生成 1 份 V12 整合报告及配套数据表。")
     return result_manifest
+
+
+# Existing launchers and automation may still import this name.
+run_spectronaut_pipeline = run_report_pipeline

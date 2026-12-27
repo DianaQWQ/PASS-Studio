@@ -22,7 +22,7 @@ function AuditPanel({dataset}) {
       <div className="kpi-strip">
         <div className="kpi-card">
           <small>上游搜索引擎</small>
-          <strong>Spectronaut {audit.spectronaut_version || '20'}</strong>
+          <strong>{audit.engine || 'Spectronaut'} {String(audit.engine_version || '').replace(/^Spectronaut\s*/i, '')}</strong>
           <span>{audit.lfq_method || 'MaxLFQ'} · {audit.imputation || 'None'}</span>
         </div>
         <div className="kpi-card">
@@ -32,7 +32,7 @@ function AuditPanel({dataset}) {
         </div>
         <div className="kpi-card">
           <small>跨样本归一化状态</small>
-          <strong>{audit.cross_run_normalized ? '已完成 Local Norm' : '待核查'}</strong>
+          <strong>{audit.engine === 'DIA-NN' ? '沿用输入值' : audit.cross_run_normalized ? '已完成归一化' : '待核查'}</strong>
           <span>跨样本中位 CV {audit.sample_median_cv_pct}%</span>
         </div>
         <div className={`kpi-card ${(audit.contaminant_count || audit.irt_count) ? 'warn' : ''}`}>
@@ -44,7 +44,7 @@ function AuditPanel({dataset}) {
 
       <div className="audit-columns">
         <section className="card">
-          <h3>Bruker / Spectronaut 已完成上游处理</h3>
+          <h3>{audit.engine || 'Spectronaut'} · 上游处理记录</h3>
           <ul className="check-list ok">
             {(audit.done_steps || []).map((step, i) => <li key={i}>{step}</li>)}
           </ul>
@@ -422,7 +422,7 @@ function App() {
   const [downFc, setDownFc] = useState('0.667');
   const [pThreshold, setPThreshold] = useState('0.05');
   const [minNonzero, setMinNonzero] = useState('2');
-  const [enrichmentMode, setEnrichmentMode] = useState('string');
+  const [enrichmentMode, setEnrichmentMode] = useState('david');
   const [davidEmail, setDavidEmail] = useState('');
   const [localEnrichmentPath, setLocalEnrichmentPath] = useState('');
   const [enablePpi, setEnablePpi] = useState(true);
@@ -465,8 +465,10 @@ function App() {
     if (!path) return;
     setError('');
     setJob(null);
+
+    setComparisons([]);
     const st = await wrap(() => api().load_source(path));
-    if (st) setLoadState(st);
+    if (st) setLoadState({...st, status: 'loading'});
   }, [wrap]);
 
   useEffect(() => {
@@ -501,7 +503,7 @@ function App() {
           }
           const validG = [...gCounts.entries()].filter(([, n]) => n >= 2).map(([g]) => g);
           if (validG.length >= 2) {
-            const ctrl = validG.find(g => /^(con|ctrl|control|wt|ck)$/i.test(g)) || validG[validG.length - 1];
+            const ctrl = validG.find(g => /^(c|con|ctrl|control|wt|ck)$/i.test(g)) || validG[validG.length - 1];
             setComparisons(validG.filter(g => g !== ctrl).map(g => ({case: g, control: ctrl})));
           } else {
             setComparisons([]);
@@ -581,23 +583,23 @@ function App() {
     <div className="shell" onDragOver={e => e.preventDefault()} onDrop={e => e.preventDefault()}>
       <header className="topbar">
         <div className="brand-wrap">
-          <h1>Spectronaut <span>PASS</span></h1>
-          <span className="pill">Spectronaut 20 / Bruker ProteoScape 专用分析器</span>
+          <h1>Report <span>PASS</span></h1>
+          <span className="pill">DIA-NN · Spectronaut</span>
         </div>
         <div className="topbar-actions">
           <button disabled={!ready || busy} onClick={() => wrap(async () => {
             const picked = await api().pick_source_file();
             if (picked.length) await startLoad(picked[0]);
-          })}>导入导出 ZIP / Parquet…</button>
+          })}>导入结果文件…</button>
           <button disabled={!ready || busy} onClick={() => wrap(async () => {
             const picked = await api().pick_folder();
             if (picked.length) await startLoad(picked[0]);
-          })}>导入导出文件夹…</button>
+          })}>导入结果目录…</button>
         </div>
       </header>
 
       {error && <div className="banner error" role="alert">{error}</div>}
-      {loading && <div className="banner info">{loadState.message || '正在流式读取 Spectronaut 数据…'}</div>}
+      {loading && <div className="banner info">{loadState.message || '正在读取蛋白定量数据…'}</div>}
 
       <main className="workspace">
         <section className="main-pane">
@@ -614,7 +616,7 @@ function App() {
                   </button>
                 </div>
                 <span className="source-badge" title={dataset.source_path}>
-                  {dataset.project_name} · {fmtInt(dataset.total_proteins)} 蛋白 × {dataset.total_samples} 样本
+                  {dataset.upstream_audit?.engine} · {dataset.project_name} · {fmtInt(dataset.total_proteins)} 蛋白 × {dataset.total_samples} 样本
                 </span>
               </div>
               {tab === 'audit' && <AuditPanel dataset={dataset} />}
@@ -630,25 +632,26 @@ function App() {
           ) : (
             <div className="drop-hero">
               <div className="drop-box">
-                <h2>拖入 Bruker ProteoScape / Spectronaut 导出包</h2>
-                <p>
-                  支持直接拖入 <code>artifact-export.zip</code>（按需流式读取，无需解压数 GB 压缩包）、
-                  解压后的导出目录，或 <code>summary-results.proteinpgquantity.parquet</code> / 宽表 TSV。
-                </p>
+                <h2>导入蛋白质组定量结果</h2>
+                <p>拖入文件或结果目录，自动识别来源。两种来源使用同一套分组、分析和报告流程。</p>
+                <div className="formats">
+                  <div><strong>DIA-NN</strong><span>推荐 report.pg_matrix.tsv</span><small>也可选择 report.parquet、global 或 search 目录</small></div>
+                  <div><strong>Spectronaut</strong><span>推荐 artifact-export.zip</span><small>支持解压目录、蛋白定量 Parquet 和宽表 TSV / CSV</small></div>
+                </div>
                 <div className="inline-actions" style={{justifyContent: 'center', marginTop: 14}}>
                   <button className="primary" disabled={!ready || busy} onClick={() => wrap(async () => {
                     const picked = await api().pick_source_file();
                     if (picked.length) await startLoad(picked[0]);
-                  })}>选择 Spectronaut ZIP / Parquet…</button>
+                  })}>选择结果文件…</button>
                   <button disabled={!ready || busy} onClick={() => wrap(async () => {
                     const picked = await api().pick_folder();
                     if (picked.length) await startLoad(picked[0]);
-                  })}>选择导出目录…</button>
+                  })}>选择结果目录…</button>
                 </div>
                 <div className="feature-row">
-                  <div><strong>上游透明审计</strong><span>自动核查 Local Norm、MaxLFQ、无填补与污染/iRT</span></div>
+                  <div><strong>上游透明审计</strong><span>识别来源、定量字段、样本检出与污染标记</span></div>
                   <div><strong>ProMS PASS 统计口径</strong><span>逐行中心化、log₂ t 检验、BH-FDR、组特异检出</span></div>
-                  <div><strong>V12 客户离线报告</strong><span>含质控、火山图、全体热图、GO/KEGG、PPI 与内嵌附件</span></div>
+                  <div><strong>V12 客户离线报告</strong><span>图旁 PDF 下载、分类附件与离线交付</span></div>
                 </div>
               </div>
             </div>
@@ -683,20 +686,20 @@ function App() {
           <section className="card">
             <h3>预处理与差异统计（ProMS PASS）</h3>
             <div className="check-row">
-              <label><input type="checkbox" checked={removeContaminants} onChange={e => setRemoveContaminants(e.target.checked)} disabled={busy} /> 剔除 con_* 污染物</label>
+              <label><input type="checkbox" checked={removeContaminants} onChange={e => setRemoveContaminants(e.target.checked)} disabled={busy} /> 剔除污染物（con_* / cRAP）</label>
               <label><input type="checkbox" checked={removeIrt} onChange={e => setRemoveIrt(e.target.checked)} disabled={busy} /> 剔除 iRT 内标</label>
             </div>
             <div className="form-grid">
               <label>跨样本再校正</label>
               <select value={crossRunNorm} onChange={e => setCrossRunNorm(e.target.value)} disabled={busy}>
-                <option value="none">沿用 Spectronaut Local Norm（推荐）</option>
+                <option value="none">沿用输入定量值（推荐）</option>
                 <option value="median">额外执行跨样本中位数校正</option>
               </select>
 
               <label>统计检验方法</label>
               <select value={ttestMethod} onChange={e => setTtestMethod(e.target.value)} disabled={busy}>
                 <option value="student">等方差 t 检验（ProMS PASS 默认）</option>
-                <option value="welch">Welch 异方差 t 检验（Spectronaut 默认）</option>
+                <option value="welch">Welch 异方差 t 检验</option>
               </select>
 
               <label>显著性判定口径</label>
@@ -732,10 +735,11 @@ function App() {
             <h3>功能富集与蛋白互作</h3>
             <div className="form-grid">
               <label>GO / KEGG 富集引擎</label>
+              <small className="service-note">在线富集会提交候选标识符，DAVID 还需注册邮箱与背景名单。启用 PPI 会将含组特异的基因名及物种提交至 STRING。仅本地分析请选择离线模式并关闭 PPI。</small>
               <select value={enrichmentMode} onChange={e => setEnrichmentMode(e.target.value)} disabled={busy}>
-                <option value="string">STRING 在线（免费免注册 · 推荐）</option>
+                <option value="string">STRING 在线</option>
                 <option value="gprofiler">g:Profiler 在线（支持自定义背景）</option>
-                <option value="david">DAVID SOAP（兼容 ProMS PASS）</option>
+                <option value="david">DAVID · 原始 P 值（推荐）</option>
                 <option value="local">导入本地 DAVID / 富集 CSV/TSV</option>
                 <option value="none">离线模式（跳过富集）</option>
               </select>
@@ -761,7 +765,7 @@ function App() {
 
               <div className="two-col" style={{alignItems: 'center'}}>
                 <label className="check-inline">
-                  <input type="checkbox" checked={enablePpi} onChange={e => setEnablePpi(e.target.checked)} disabled={busy} /> 启用 Cytoscape PPI
+                  <input type="checkbox" checked={enablePpi} onChange={e => setEnablePpi(e.target.checked)} disabled={busy} /> STRING + Cytoscape PPI
                 </label>
                 {enablePpi && (
                   <select value={ppiScore} onChange={e => setPpiScore(e.target.value)} disabled={busy}>

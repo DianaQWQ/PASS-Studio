@@ -264,3 +264,11 @@ button.primary:hover:not(:disabled) { background: var(--blue-hover); }
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+.formats {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:20px auto;text-align:left}
+.formats>div {display:grid;align-content:start;gap:7px;border:1px solid var(--line);border-top:3px solid #147cb9;border-radius:10px;padding:16px;background:var(--surface)}
+.formats>div+div{border-top-color:#148878}
+.formats strong{font-size:17px}
+.formats span{font-size:13px;overflow-wrap:anywhere;font-weight:600}
+.formats small,.service-note{font-size:12px;line-height:1.6;color:var(--muted)}
+@media(max-width:1050px){.formats{grid-template-columns:1fr}.drop-hero{align-items:flex-start}}

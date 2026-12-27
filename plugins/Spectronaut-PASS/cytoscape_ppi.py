@@ -1,11 +1,10 @@
-"""Built-in Cytoscape 3.10.5 (CyREST) PPI renderer for Spectronaut PASS.
+"""Built-in Cytoscape 3.10.5 (CyREST) PPI renderer for Report PASS.
 
 Workflow:
 1. Auto-locate bundled Cytoscape under ``<plugin>/cytoscape`` (with fallback env/install paths).
 2. Lazily launch Cytoscape with its bundled Temurin 17 JDK and manage lifecycle cleanly
    (reuse an already-running CyREST instance without terminating it; close any spawned instance).
-3. Filter to the largest connected component (drop disconnected fragments/isolated pairs) for
-   rendering while keeping full node/edge tables intact in CSV/Excel outputs.
+3. Keep all connected components in the figure and node/edge tables.
 4. Apply Cytoscape native Prefuse Force-Directed layout + non-overlapping circle relaxation.
 5. Render uniform-sized circles with gene names centered inside every circle, Degree-mapped
    high-contrast fill colors, and confidence-mapped edge widths/opacity.
@@ -154,6 +153,10 @@ def build_cy_json(ppi: dict[str, Any], title: str) -> dict[str, Any]:
                 "description": str(n.get("description") or ""),
             }
         })
+    for node, source in zip(cy_nodes, ppi.get("nodes") or []):
+        if source.get("direction") == "组特异":
+            for key in ("log2_fc", "fc", "p_value"):
+                node["data"].pop(key, None)
     cy_edges = []
     for idx, e in enumerate(ppi.get("edges") or []):
         cy_edges.append({
@@ -602,7 +605,7 @@ class CytoscapeSession:
         collection_name: str = "SpectronautPASS",
         node_size: float = DEFAULT_NODE_SIZE,
     ) -> dict[str, Any]:
-        """Render main connected component of ``ppi`` in Cytoscape and return deliverable paths + stats."""
+        """Render all connected components of ``ppi`` in Cytoscape and return deliverable paths + stats."""
         nodes = ppi.get("nodes") or []
         edges = ppi.get("edges") or []
         folder.mkdir(parents=True, exist_ok=True)
@@ -619,7 +622,8 @@ class CytoscapeSession:
         if ppi.get("status") != "complete" or not nodes or not edges:
             return {"nodes_csv": nodes_csv, "edges_csv": edges_csv}
 
-        main_ppi = filter_main_component(ppi)
+        main_ppi = dict(ppi, dropped_node_count=0, dropped_edge_count=0,
+                        total_component_count=filter_main_component(ppi)["total_component_count"])
         m_nodes = main_ppi["nodes"]
         m_edges = main_ppi["edges"]
         if not m_nodes or not m_edges:

@@ -48,7 +48,7 @@
   };
 
   const state = {
-    version: '0.6.3',
+    version: '0.6.4',
     home: '',
     suite: { root: '', configDir: '', pluginsDir: '', portable: false },
     appearance: T.defaultAppearance(),
@@ -57,7 +57,7 @@
     runtimeTask: null,
     tools: [],
     auth: { authenticated: false, source: 'none', login: '', hasPat: false, detail: '' },
-    selfUpdate: { currentVersion: '0.6.3', repo: 'DianaQWQ/PASS-Studio', frozen: false, remote: null, installTask: null },
+    selfUpdate: { currentVersion: '0.6.4', repo: 'DianaQWQ/PASS-Studio', frozen: false, remote: null, installTask: null },
     prefs: { autoCheckUpdates: true, lastUpdateCheck: '', hasCustomOrder: false, previewMode: false },
     activeView: 'toolbox', // 'toolbox' | 'updates'
     activeFilter: 'all',   // 'all' | 'pass' | 'external' | 'running'
@@ -1489,7 +1489,7 @@
     const rBusy = Boolean(rTask && rTask.state === 'installing');
     $('runtime-title').textContent = rt.portableReady
       ? `统一共享 Python ${rt.version || '3.12'} 运行时（便携就绪）`
-      : '统一共享 Python 3.12 运行时（供 PRM PASS / Spectronaut PASS 共用）';
+      : '统一共享 Python 3.12 运行时（供 PRM PASS / Report PASS 共用）';
     $('runtime-detail').textContent = rt.detail || '正在检测…';
     const rtBtn = $('runtime-install-btn');
     rtBtn.disabled = rBusy;
@@ -1949,7 +1949,7 @@
     bindEvents();
     try {
       const init = await api('studio_initialize');
-      state.version = init.version || '0.6.3';
+      state.version = init.version || '0.6.4';
       state.home = init.home || '';
       state.suite = init.suite || state.suite;
       state.appearance = T.normalizeAppearance(init.appearance || {});

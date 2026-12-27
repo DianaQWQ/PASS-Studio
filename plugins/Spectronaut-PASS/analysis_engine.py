@@ -12,7 +12,7 @@ from typing import Any
 
 import numpy as np
 
-from spectronaut_io import SpectronautDataset
+from report_dataset import ReportDataset
 
 
 # ---------------------------------------------------------------------------
@@ -230,7 +230,7 @@ class ComparisonResult:
     ppi: dict[str, Any] = field(default_factory=dict)
 
 
-def filter_and_prepare_table(ds: SpectronautDataset, cfg: AnalysisConfig) -> FilteredProteinTable:
+def filter_and_prepare_table(ds: ReportDataset, cfg: AnalysisConfig) -> FilteredProteinTable:
     """Filter contaminants/iRT/decoys, select included samples, optionally apply median norm."""
     col_to_idx = {c: i for i, c in enumerate(ds.raw_sample_columns)}
     selected_idx: list[int] = []

@@ -41,7 +41,7 @@ from cytoscape_ppi import (  # noqa: E402
     make_uniform_incircle_style,
 )
 from pipeline import run_spectronaut_pipeline  # noqa: E402
-from spectronaut_io import load_spectronaut_source  # noqa: E402
+from report_io import load_report_source  # noqa: E402
 
 
 def _make_synthetic_bps_zip(dest: Path) -> Path:
@@ -183,8 +183,9 @@ class SpectronautTests(unittest.TestCase):
             tmp_path = Path(tmp)
             zip_path = _make_synthetic_bps_zip(tmp_path / "artifact-export-demo.zip")
 
-            ds = load_spectronaut_source(zip_path)
+            ds = load_report_source(zip_path)
             self.assertEqual(ds.source_kind, "bps_zip")
+            self.assertEqual(ds.upstream_audit["engine"], "Spectronaut")
             self.assertEqual(ds.project_name, "demo_mouse_dia")
             self.assertEqual(ds.species["latin"], "Mus musculus")
             self.assertEqual(ds.matrix.shape, (80, 6))
@@ -257,6 +258,16 @@ class SpectronautTests(unittest.TestCase):
 
             with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
                 self.assertIsNone(zf.testzip())
+                self.assertIn('id="findfile"', html)
+                self.assertNotIn('id="trace"', html)
+                self.assertIn("附件中心", html)
+                self.assertFalse(any(n.lower().endswith((".png", ".svg", ".d")) or ".d/" in n.lower() for n in zf.namelist()))
+                self.assertTrue(any(n.endswith("文件校验清单.csv") for n in zf.namelist()))
+                buttons = re.findall(r'class="getpdf" data-file="(\d+)"', html)
+                self.assertEqual(len(buttons), html.count("<figure "))
+                self.assertGreater(len(buttons), 3)
+                for index in buttons:
+                    self.assertTrue(zf.read(meta[int(index)][0]).startswith(b"%PDF"))
                 for entry in meta:
                     fname, start, length = entry[0], int(entry[1]), int(entry[2])
                     raw_slice = zip_bytes[start : start + length]
@@ -272,7 +283,7 @@ class SpectronautTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source = _make_synthetic_bps_zip(root / "artifact-export-demo.zip")
-            ds = load_spectronaut_source(source)
+            ds = load_report_source(source)
             ds.run_identifications = [
                 {"Run": column.removesuffix("_pg_quantity"), "Peptides": str(500 + index)}
                 for index, column in enumerate(ds.raw_sample_columns)
@@ -296,9 +307,13 @@ class SpectronautTests(unittest.TestCase):
             self.assertIn('href="#comparison-2">C vs B', page)
             payload = re.search(r'<script id="payload"[^>]*>([^<]+)</script>', page)
             with zipfile.ZipFile(io.BytesIO(base64.b64decode(payload.group(1)))) as archive:
-                pn = [Path(entry).name for entry in archive.namelist() if entry.endswith(".png")]
+                pn = [Path(entry).name for entry in archive.namelist() if entry.endswith(".pdf")]
                 self.assertEqual(sum(name.startswith("全样本_") for name in pn), 3)
-                self.assertEqual(sum(name.startswith(("01_", "02_")) for name in pn), 4)
+                self.assertEqual(len(pn), page.count('<figure '))
+                self.assertEqual(len(pn), len(set(pn)))
+                for prefix in ("01-B vs A_", "02-C vs B_"):
+                    self.assertEqual(sum(name.startswith((prefix + "01_", prefix + "02_")) for name in pn), 2)
+                self.assertFalse(any(name.endswith((".png", ".svg")) for name in archive.namelist()))
                 blocked = r"RSD|^00[ab]_|^03_|^05_|^06_|^09_"
                 self.assertFalse(any(re.search(blocked, f.name) for f in Path(result["run_dir"]).rglob("*")))
 

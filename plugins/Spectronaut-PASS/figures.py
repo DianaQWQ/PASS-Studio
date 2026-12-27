@@ -260,105 +260,82 @@ def draw_pearson_heatmap(
         pearson["rows"],
     )
 
-    number = len(samples)
-    display_groups = list(dict.fromkeys(groups))
-    color_by_group = {g: PEARSON_GROUP_PALETTE[i % len(PEARSON_GROUP_PALETTE)] for i, g in enumerate(display_groups)}
+    n = len(samples)
+    groups_order = list(dict.fromkeys(groups))
+    colors = {g: PEARSON_GROUP_PALETTE[i % len(PEARSON_GROUP_PALETTE)] for i, g in enumerate(groups_order)}
+    finite = mat[np.isfinite(mat)]
+    lo = float(finite.min()) if finite.size else 0.
+    hi = float(finite.max()) if finite.size else 1.
+    if hi <= lo:
+        lo, hi = max(-1., lo - .01), min(1., hi + .01)
+    cell = min(82, max(44, 330 / max(1, n)))
+    size = cell * n
+    longest = max(map(len, samples), default=1)
+    left = max(55, 26 + 10 * longest)
+    rotate = longest > 4
+    bar_width = 86 if lo < 0 else 79
+    legend_widths = [max(50, 32 + len(g) * 10) for g in groups_order]
+    legend_width = sum(legend_widths) + 72
+    width = max(left + size + bar_width, legend_width + 16)
+    left += (width - left - size - bar_width) / 2
+    top = 44 + (22 if title else 0)
+    height = top + size + (longest * 10 + 20 if rotate else 36)
+    with rc_context(BASE_RC):
+        fig = plt.figure(figsize=(width / 72, height / 72))
+        ax = fig.add_axes([0, 0, 1, 1], xlim=(0, width), ylim=(height, 0))
+        ax.set_axis_off()
 
-    finite_vals = mat[np.isfinite(mat)]
-    minimum = float(np.min(finite_vals)) if len(finite_vals) else 0.0
-    maximum = float(np.max(finite_vals)) if len(finite_vals) else 1.0
+        def rect(x, y, w, h, color):
+            ax.add_patch(Rectangle((x, y), w, h, facecolor=color, edgecolor="none"))
 
-    # Match ProMS PASS ``pearson_style.py`` dimensions & grid::npc coordinates
-    # Scale figure gently upward only when sample count > 8 so cell numbers stay sharp
-    scale = 1.0 if number <= 8 else min(1.85, number / 7.5)
-    width_in = (8.0 / 2.54) * scale
-    height_in = (7.0 / 2.54) * scale
-    dpi = 600 if number <= 10 else 300
+        def label(x, y, value, fontsize=14, bold=False, color="#243344", align="center", angle=0):
+            ax.text(x, y, value, ha=align, va="center", fontsize=fontsize, color=color,
+                    weight="bold" if bold else "normal", rotation=angle, parse_math=False)
 
-    mat_left, mat_bottom, mat_size = 0.35, 0.23, 0.49
-    cell = mat_size / max(number, 1)
-    fontsize = min(8.0, max(4.8, 8.0 * 6 / max(number, 6))) * (1.0 if scale <= 1.0 else min(1.25, scale * 0.85))
-    number_fontsize = min(8.0, max(4.2, 8.0 * 6 / max(number, 6))) * (1.0 if scale <= 1.0 else min(1.2, scale * 0.8))
-    max_g_len = max([6, *(len(g) for g in display_groups)])
-    legend_fontsize = min(8.0, 8.0 * 8 / max_g_len) * (1.0 if scale <= 1.0 else min(1.15, scale * 0.8))
-    text_color = "#222222"
-
-    with rc_context({
-        "font.family": ["Arial", "Microsoft YaHei", "DejaVu Sans"],
-        "pdf.fonttype": 42,
-        "svg.fonttype": "none",
-        "axes.unicode_minus": False,
-    }):
-        figure = plt.figure(figsize=(width_in, height_in), dpi=dpi, facecolor="white")
-        try:
-            def rectangle(x: float, y: float, w: float, h: float, color: Any, *, border: str | None = None, lw: float = 0.0) -> None:
-                figure.add_artist(Rectangle(
-                    (x, y), w, h, transform=figure.transFigure,
-                    facecolor=color, edgecolor=border or "none",
-                    linewidth=lw, clip_on=False,
-                ))
-
-            for i, sample_y in enumerate(samples):
-                y = mat_bottom + (number - i - 0.5) * cell
-                for j in range(number):
-                    x = mat_left + (j + 0.5) * cell
-                    val = float(mat[i, j])
-                    rgb = _pearson_palette_color(val, minimum, maximum)
-                    rectangle(
-                        x - cell / 2, y - cell / 2, cell, cell,
-                        rgb,
-                        border=PEARSON_BORDER, lw=0.25,
-                    )
-                    if math.isfinite(val):
-                        lum = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]
-                        num_col = "#FFFFFF" if lum < 0.48 else "#222222"
-                        figure.text(x, y, f"{val:.2f}", ha="center", va="center", fontsize=number_fontsize, color=num_col)
-                figure.text(mat_left - 0.040, y, sample_y, ha="right", va="center", fontsize=fontsize, color=text_color)
-                rectangle(mat_left - 0.033, y - cell / 2, 0.030, cell, color_by_group[groups[i]])
-
-            for j, sample_x in enumerate(samples):
-                x = mat_left + (j + 0.5) * cell
-                rectangle(x - cell / 2, mat_bottom + mat_size + 0.003, cell, 0.030, color_by_group[groups[j]])
-                figure.text(x, 0.145, sample_x, ha="center", va="center", rotation=90, fontsize=fontsize, color=text_color)
-
-            # Vertical colorbar on right (exact ProMS PASS coordinates: 3 ticks, no title)
-            bar_x, bar_bottom, bar_height, bar_width = 0.855, 0.39, 0.40, 0.023
-            for k in range(60):
-                colour_value = minimum + (k + 0.5) / 60.0 * (maximum - minimum)
-                rectangle(
-                    bar_x - bar_width / 2,
-                    bar_bottom + k / 60.0 * bar_height,
-                    bar_width,
-                    bar_height / 60.0,
-                    _pearson_palette_color(colour_value, minimum, maximum),
-                )
-            for tick in (maximum, (minimum + maximum) / 2.0, minimum):
-                y = bar_bottom + bar_height / 2.0 if maximum == minimum else bar_bottom + (tick - minimum) / (maximum - minimum) * bar_height
-                figure.text(bar_x + 0.025, y, f"{tick:.3f}", ha="left", va="center", fontsize=fontsize, color=text_color)
-
-            # Top horizontal Group legend (exact ProMS PASS style, dynamic spacing for long group names)
-            legend_y = 0.90 if not title else 0.86
-            if len(display_groups) == 2 and max(len(g) for g in display_groups) <= 8:
-                figure.text(0.56, legend_y, "Group", ha="left", va="center", fontsize=legend_fontsize, fontweight="bold", color=text_color)
-                positions = (0.70, 0.86)
-            else:
-                figure.text(0.24, legend_y, "Group", ha="left", va="center", fontsize=legend_fontsize, fontweight="bold", color=text_color)
-                positions = tuple(np.linspace(0.39, 0.72, len(display_groups)))
-            for gx, grp in zip(positions, display_groups):
-                rectangle(gx - 0.009, legend_y - 0.012, 0.018, 0.024, color_by_group[grp])
-                figure.text(gx + 0.014, legend_y, grp, ha="left", va="center", fontsize=legend_fontsize, color=text_color)
-
-            if title:
-                figure.text(0.5, 0.975, title, ha="center", va="top", fontsize=9.0, fontweight="bold", color=text_color)
-
-            outs = _save_multi(figure, folder, stem, dpi=dpi)
-        except Exception:
-            plt.close(figure)
-            raise
+        if title:
+            label(width / 2, 12, title, 16, True)
+        x = left + (size - legend_width) / 2
+        if x < 6:
+            x = (width - legend_width) / 2
+        label(x, top-28, "Group", 14, True, align="left")
+        x += 72
+        for g, gap in zip(groups_order, legend_widths):
+            rect(x, top-34, 12, 12, colors[g])
+            label(x+19, top-28, g, 14, True, align="left")
+            x += gap
+        for i, sample in enumerate(samples):
+            y = top + i * cell
+            x = left + i * cell
+            gap = 1 if i + 1 == n or groups[i] != groups[i+1] else 0
+            rect(x, top-10, cell-gap, 7, colors[groups[i]])
+            rect(left-10, y, 7, cell-gap, colors[groups[i]])
+            label(left-16, y+cell/2, sample, 15, True, align="right")
+            label(x+cell/2, top+size+(10 if rotate else 17), sample, 15, True,
+                  align="right" if rotate else "center", angle=90 if rotate else 0)
+            for j in range(n):
+                val = float(mat[i, j])
+                x = left + j * cell
+                shade = _pearson_palette_color(val, lo, hi) if math.isfinite(val) else "#eee"
+                rect(x+.6, y+.6, cell-1.2, cell-1.2, shade)
+                label(x+cell/2, y+cell/2, f"{val:.3f}" if math.isfinite(val) else "—",
+                      min(14, cell / (4 if val < 0 else 3.6)), i == j,
+                      "white" if (val-lo)/(hi-lo) > .79 else "#421c20")
+        x = left + size + 15
+        label(x+6, top-20, "r", 15, True)
+        cmap = LinearSegmentedColormap.from_list("PCC", [PEARSON_LOW, PEARSON_MID, PEARSON_HIGH], 101)
+        ax.imshow(np.linspace(1, 0, 256)[:, None], extent=(x, x+11, top+size, top),
+                  origin="upper", aspect="auto", cmap=cmap, interpolation="nearest")
+        digits = min(7, max(3, math.ceil(-math.log10(hi-lo)) + 1))
+        for value in np.linspace(hi, lo, 5):
+            y = top + size * (hi-value)/(hi-lo)
+            rect(x+11, y-.45, 4, .9, "#81909e")
+            label(x+18, y, f"{value:.{digits}f}", 13 if digits <= 4 else 10, align="left")
+        outs = _save_multi(fig, folder, stem, dpi=max(72, min(288, int(540000 / max(width, height)))))
     return {**outs, "csv": csv_path}
 
 
-# ---------------------------------------------------------------------------
+
+
 # 3. PCA Scatter Plot (1:1 ProMS PASS ``pca_style.py`` + ``pca_vector.py``)
 # ---------------------------------------------------------------------------
 
@@ -1138,6 +1115,127 @@ def draw_all_comparable_heatmap(
 # 11. GO / KEGG Enrichment Bubble Plots (1:1 ProMS PASS ``graph_enrichment.R``)
 # ---------------------------------------------------------------------------
 
+def _compact_go(rows, title, folder, stem, probability, metric):
+    """Lay out GO facets in points so marker clearances survive vector export."""
+    from matplotlib.font_manager import findfont
+    from matplotlib.ticker import MaxNLocator
+
+    font = ImageFont.truetype(findfont(FontProperties(family=BASE_RC["font.sans-serif"])), 68)
+    small = len(rows) <= 4
+    left = 275 if small else 333
+    right, strip = left + 258, left + 285
+    width, top = strip + 110, 36
+    panels = []
+    y = top
+    for cat in ("BP", "CC", "MF"):
+        subset = sorted((r for r in rows if r["category"] == cat),
+                        key=lambda r: -float(r["fold_enrichment"]))
+        if not subset:
+            continue
+        start = y
+        items = []
+        for row in subset:
+            words = str(row["term_name"]).split()
+            lines = [""]
+            for word in words:
+                candidate = (lines[-1] + " " + word).strip()
+                if font.getlength(candidate) <= (left - 14) * 4:
+                    lines[-1] = candidate
+                    continue
+                if lines[-1]:
+                    lines.append("")
+                for char in word:
+                    if font.getlength(lines[-1] + char) > (left - 14) * 4:
+                        lines.append("")
+                    lines[-1] += char
+            h = (39 if small or len(subset) == 1 else 22) + 17 * (len(lines) - 1)
+            items.append((row, lines, y + h / 2))
+            y += h
+        panels.append((cat, start, y, items))
+        y += 5
+    bottom = y - 5
+    counts = [int(r["count"]) for r in rows]
+    low, high = min(counts), max(counts)
+    keys = sorted(set(round(v) for v in np.linspace(low, high, 4)), reverse=True)
+    if high - low >= 20:
+        keys = [high, 5 * round((low + .625 * (high-low))/5),
+                5 * round((low + .25 * (high-low))/5), low]
+    scores = [-math.log10(probability(r)) for r in rows]
+    lo, hi = min(scores), max(scores)
+    if hi - lo < 1e-8:
+        lo, hi = max(0, lo - .5), hi + .5
+    cmap = LinearSegmentedColormap.from_list("go", ["#0000ff", "#800080", "#ff0000"])
+    norm = Normalize(lo, hi)
+    max_fc = max(float(r["fold_enrichment"]) for r in rows)
+    ticks = MaxNLocator(nbins=5, steps=[1, 2, 4, 5, 10]).tick_values(0, max(max_fc, .01))
+    length = 66 if small else 113
+    bar = top + 21
+    base = bar + length + 19
+    height = max(bottom + 49, base + 21 + (len(keys) - 1) * 23 + 14)
+    fig = plt.figure(figsize=(width / 72, height / 72))
+    ax = fig.add_axes([0, 0, 1, 1], xlim=(0, width), ylim=(height, 0))
+    ax.set_axis_off()
+
+    def px(v):
+        return left + 11 + 236 * float(v) / ticks[-1]
+
+    def label(x, y, text, size=16, bold=False, align="center", rotation=0):
+        ax.text(x, y, str(text), fontsize=size, ha=align, va="center", rotation=rotation,
+                weight="bold" if bold else "normal", color="#111111", parse_math=False)
+
+    def line(x, y, x2, y2, color="#333333", lw=1.4):
+        ax.plot([x, x2], [y, y2], color=color, lw=lw, solid_capstyle="butt", zorder=1)
+
+    def dot(x, y, count, color):
+        fraction = (count - low) / (high - low) if high > low else .5
+        area = 36 if small else 20
+        radius = math.sqrt(area + (81 - area) * fraction)
+        ax.add_patch(Circle((x, y), radius, color=color, lw=0, zorder=2))
+
+    label((left + right) / 2, 17, title, 19, True)
+    for cat, start, end, items in panels:
+        ax.add_patch(Rectangle((right, start), 27, end - start, fc="#d9d9d9", lw=0))
+        for v in np.linspace(0, ticks[-1], 2 * len(ticks) - 1):
+            line(px(v), start, px(v), end, "#ebebeb", 1.6)
+        for row, lines, mid in items:
+            line(left, mid, right, mid, "#ebebeb", 1.6)
+            line(left - 4, mid, left, mid)
+            for i, name in enumerate(lines):
+                label(left - 6, mid + (i - (len(lines) - 1) / 2) * 17, name, 17, False, "right")
+            dot(px(row["fold_enrichment"]), mid, int(row["count"]), cmap(norm(-math.log10(probability(row)))))
+        for x in (left, right, strip):
+            line(x, start, x, end)
+        for v in (start, end):
+            line(left, v, strip, v)
+        label(right + 13.5, (start + end) / 2, cat, 15, True, rotation=-90)
+    for v in ticks:
+        line(px(v), bottom, px(v), bottom + 4)
+        label(px(v), bottom + 14, f"{v:g}", 15)
+    label((left + right) / 2, bottom + 34, "Fold Enrichment", 17, True)
+    x = strip + 54
+    label(x, top + 8, "−log10(" + metric + ")", 14 if metric == "P-value" else 12)
+    ax.imshow(np.linspace(1, 0, 256)[:, None], extent=(x-3, x+15, bar+length, bar),
+              cmap=cmap, aspect="auto", origin="upper", interpolation="nearest")
+    color_ticks = MaxNLocator(nbins=3 if small else 6).tick_values(lo, hi)
+    if small and hi - lo > .01:
+        step = color_ticks[1] - color_ticks[0]
+        center = round((hi + lo) / 2, 1 if step >= .1 else 3)
+        color_ticks = [round(center + i * step, 6) for i in (-1, 0, 1)]
+    for v in color_ticks:
+        if lo <= v <= hi:
+            pos = bar + length * (hi - v) / (hi - lo)
+            label(x - 7, pos, f"{v:.5g}", 13, False, "right")
+            line(x - 3, pos, x, pos, "white", .8)
+            line(x + 12, pos, x + 15, pos, "white", .8)
+    label(x, base, "Count")
+    for i, count in enumerate(keys):
+        pos = base + 21 + 23 * i
+        dot(x + 6, pos, count, "black")
+        label(x - 8, pos, count, 14, False, "right")
+    return _save_multi(fig, folder, stem, dpi=288)
+
+
+
 def draw_enrichment_bubble(
     selected_rows: list[dict[str, Any]],
     all_rows: list[dict[str, Any]],
@@ -1163,6 +1261,14 @@ def draw_enrichment_bubble(
                 except (TypeError, ValueError):
                     pass
         return 1.0
+
+    if kind == "go":
+        adjusted = any(any(r.get(key) not in (None, "") for key in ("p_adjust", "benjamini", "fdr"))
+                       for r in selected_rows)
+        with rc_context(BASE_RC):
+            outputs = _compact_go(selected_rows, title, folder, stem, _row_padj,
+                                  "P_adjust" if adjusted else "P-value")
+        return {**outputs, "csv": csv_sel, "all_csv": csv_all}
 
     # ProMS PASS ggplot2::theme_bw style with compact dot panel & generous large left labels
     cmap = LinearSegmentedColormap.from_list("ggplot_blue_red", ["#0000FF", "#800080", "#FF0000"], N=256)
@@ -1308,7 +1414,7 @@ def draw_enrichment_bubble(
             ticks = ticks[(ticks >= norm_p.vmin) & (ticks <= norm_p.vmax)]
             cb = fig.colorbar(last_sc, cax=cb_ax, ticks=ticks)
             cb.outline.set_visible(False)
-            cb.ax.set_title("-log10(P_adjust)", fontsize=10.8, color="#111111", loc="left", pad=8)
+            cb.ax.set_title("-log10(P_adjust)" if any(r.get("p_adjust") is not None for r in selected_rows) else "-log10(P-value)", fontsize=10.8, color="#111111", loc="left", pad=8)
             cb.ax.tick_params(labelsize=10.0, colors="#222222", length=3, width=0.85, direction="in", color="white")
 
         outs = _save_multi(fig, folder, stem, dpi=300)

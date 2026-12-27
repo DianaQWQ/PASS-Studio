@@ -7,7 +7,7 @@ Examples:
     # Build & publish directly to GitHub Releases
     python scripts/release_tool.py pass-studio v0.3.0 --publish
 
-    # Package portable ZIP + .sha256 for PRM PASS or Spectronaut PASS
+    # Package portable ZIP + .sha256 for PRM PASS or Report PASS
     python scripts/release_tool.py prm-pass v1.6.6 --publish
     python scripts/release_tool.py spectronaut-pass v2.0.0 --publish
 """
@@ -259,7 +259,7 @@ def main() -> int:
                  '--package', str(args.proms_package.resolve()), '--output', str(asset)], cwd=root)
     else:
         root = PLUGINS / 'Spectronaut-PASS'
-        title = f'Spectronaut PASS {tag}'
+        title = f'Report PASS {tag}'
         out_zip = release_dir / f'Spectronaut-PASS-{tag}-win64-portable.zip'
         cy = (args.cytoscape_dir or root / 'cytoscape').resolve()
         required = ('cytoscape.bat', 'apps/cy-rest-3.13.3.jar', 'jre/bin/java.exe', 'framework/bin/karaf.bat')

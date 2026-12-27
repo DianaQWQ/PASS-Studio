@@ -1,4 +1,4 @@
-"""Command-line entry point for Spectronaut PASS (inspect & analyze)."""
+"""Command-line entry point for Report PASS (inspect & analyze)."""
 
 from __future__ import annotations
 
@@ -16,8 +16,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from analysis_engine import AnalysisConfig
-from pipeline import run_spectronaut_pipeline
-from spectronaut_io import SPECIES_CATALOG, dataset_summary_payload, load_spectronaut_source
+from pipeline import run_report_pipeline
+from spectronaut_io import SPECIES_CATALOG, dataset_summary_payload
+from report_io import load_report_source
 
 
 def _load_groups_csv(path: Path, ds) -> list[dict]:
@@ -52,10 +53,10 @@ def _load_groups_csv(path: Path, ds) -> list[dict]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Spectronaut PASS CLI (Bruker Spectronaut 专用分析器)")
+    parser = argparse.ArgumentParser(description="Report PASS CLI (DIA-NN / Spectronaut)")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_ins = sub.add_parser("inspect", help="Inspect Spectronaut export (.zip / dir / .parquet) & upstream audit")
+    p_ins = sub.add_parser("inspect", help="Inspect DIA-NN or Spectronaut export (.zip / dir / .parquet) & upstream audit")
     p_ins.add_argument("source", type=Path)
 
     p_run = sub.add_parser("analyze", help="Run full ProMS PASS analysis and output V12 report + Excel tables")
@@ -72,7 +73,7 @@ def main() -> int:
     p_run.add_argument("--p-threshold", type=float, default=0.05)
     p_run.add_argument("--min-nonzero", type=int, default=2)
     p_run.add_argument("--cross-norm", choices=["none", "median"], default="none")
-    p_run.add_argument("--enrichment", choices=["string", "gprofiler", "david", "local", "none"], default="string")
+    p_run.add_argument("--enrichment", choices=["string", "gprofiler", "david", "local", "none"], default="david")
     p_run.add_argument("--david-email", default="")
     p_run.add_argument("--local-enrichment", default="")
     p_run.add_argument("--no-ppi", action="store_true")
@@ -82,11 +83,11 @@ def main() -> int:
     args = parser.parse_args()
 
     if args.command == "inspect":
-        ds = load_spectronaut_source(args.source)
+        ds = load_report_source(args.source)
         print(json.dumps(dataset_summary_payload(ds, preview_rows=10), ensure_ascii=False, indent=2))
         return 0
 
-    ds = load_spectronaut_source(args.source)
+    ds = load_report_source(args.source)
     if args.groups:
         assignments = _load_groups_csv(args.groups, ds)
     else:
@@ -132,7 +133,7 @@ def main() -> int:
     def on_prog(stage: str, pct: int, msg: str) -> None:
         print(f"[{pct:3d}%] ({stage}) {msg}", file=sys.stderr, flush=True)
 
-    result = run_spectronaut_pipeline(args.source, args.output, cfg, dataset=ds, progress=on_prog)
+    result = run_report_pipeline(args.source, args.output, cfg, dataset=ds, progress=on_prog)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 

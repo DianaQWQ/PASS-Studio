@@ -602,8 +602,20 @@ def run_enrichment_for_direction(
             "kegg_selected": [],
         }
 
-    go_sel = select_top_terms(go_all, "go", fdr_cutoff=fdr_cutoff, top_n=top_n)
-    kegg_sel = select_top_terms(kegg_all, "kegg", fdr_cutoff=fdr_cutoff, top_n=top_n)
+    if mode == "david":
+        def raw_hits(rows, categories):
+            result = []
+            for category in categories:
+                hits = sorted((r for r in rows if r["category"] == category and r["p_value"] < fdr_cutoff),
+                              key=lambda r: (r["p_value"], -r["count"]))
+                result.extend(dict(r, p_adjust=None) for r in hits[:top_n])
+            return result
+
+        go_sel = raw_hits(go_all, ("BP", "CC", "MF"))
+        kegg_sel = raw_hits(kegg_all, ("KEGG",))
+    else:
+        go_sel = select_top_terms(go_all, "go", fdr_cutoff=fdr_cutoff, top_n=top_n)
+        kegg_sel = select_top_terms(kegg_all, "kegg", fdr_cutoff=fdr_cutoff, top_n=top_n)
     return {
         "direction": direction,
         "status": "complete",

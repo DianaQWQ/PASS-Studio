@@ -16,7 +16,7 @@ import math
 import os
 import re
 import zipfile
-from dataclasses import dataclass, field
+from report_dataset import ReportDataset as SpectronautDataset
 from pathlib import Path
 from typing import Any
 
@@ -371,38 +371,6 @@ def suggest_sample_groups(
 
     # 3. Otherwise leave unassigned so user explicitly assigns groups
     return ["" for _ in sample_names]
-
-
-@dataclass
-class SpectronautDataset:
-    source_path: str
-    source_kind: str  # "bps_zip" | "bps_dir" | "parquet" | "table"
-    project_name: str
-    run_uuid: str
-    workflow_name: str
-    species: dict[str, Any]
-    protein_group_ids: list[str]
-    accessions: list[str]
-    primary_accessions: list[str]
-    protein_names: list[str]
-    gene_ids: list[str]
-    primary_genes: list[str]
-    descriptions: list[str]
-    is_contaminant: list[bool]
-    is_irt: list[bool]
-    is_decoy: list[bool]
-    raw_sample_columns: list[str]
-    sample_names: list[str]
-    suggested_groups: list[str]
-    matrix: np.ndarray  # shape (n_proteins, n_samples), float64, NaN for missing
-    analysis_overview: dict[str, str] = field(default_factory=dict)
-    experiment_setup: dict[str, Any] = field(default_factory=dict)
-    analysis_log_info: dict[str, Any] = field(default_factory=dict)
-    export_params: dict[str, Any] = field(default_factory=dict)
-    run_identifications: list[dict[str, str]] = field(default_factory=list)
-    condition_setup: list[dict[str, str]] = field(default_factory=list)
-    upstream_audit: dict[str, Any] = field(default_factory=dict)
-    parquet_inventory: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _first_token(value: str | None) -> str:

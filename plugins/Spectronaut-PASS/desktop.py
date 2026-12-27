@@ -1,4 +1,4 @@
-"""Windows desktop entry point for Spectronaut PASS (Spectronaut 专用分析器)."""
+"""Windows desktop entry point for Report PASS."""
 
 from __future__ import annotations
 
@@ -35,17 +35,17 @@ from webview.dom import DOMEventHandler
 from analysis_engine import AnalysisConfig
 from cytoscape_ppi import cytoscape_status
 from enrichment_ppi import load_saved_david_email
-from pipeline import CancelledError, run_spectronaut_pipeline
+from pipeline import CancelledError, run_report_pipeline
 from spectronaut_version import REPORT_TEMPLATE, VERSION
+from report_dataset import ReportDataset
 from spectronaut_io import (
     SPECIES_CATALOG,
-    SpectronautDataset,
     dataset_summary_payload,
-    load_spectronaut_source,
 )
+from report_io import load_report_source
 
 
-APP_TITLE = "Spectronaut PASS · Spectronaut 专用分析器"
+APP_TITLE = "Report PASS · DIA 蛋白质组分析"
 
 
 def _read_pass_theme() -> str:
@@ -66,7 +66,7 @@ class DesktopApi:
     def __init__(self) -> None:
         self._window = None
         self._lock = threading.Lock()
-        self._dataset: SpectronautDataset | None = None
+        self._dataset: ReportDataset | None = None
         self._load_state: dict[str, Any] = {"status": "idle", "message": "", "data": None, "error": ""}
         self._job: dict[str, Any] | None = None
         self._cancel = threading.Event()
@@ -91,7 +91,7 @@ class DesktopApi:
                 webview.FileDialog.OPEN,
                 allow_multiple=False,
                 file_types=(
-                    "Spectronaut 导出 (*.zip;*.parquet;*.tsv;*.csv)",
+                    "Report PASS (*.tsv;*.parquet;*.zip;*.csv;*.txt)",
                     "所有文件 (*.*)",
                 ),
             )
@@ -152,6 +152,7 @@ class DesktopApi:
         with self._lock:
             if self._load_state["status"] == "loading":
                 raise RuntimeError("正在读取数据源，请稍候。")
+            self._dataset = None
             self._load_state = {"status": "loading", "message": f"正在打开 {p.name}…", "data": None, "error": ""}
 
         def _worker() -> None:
@@ -160,7 +161,7 @@ class DesktopApi:
                     with self._lock:
                         self._load_state["message"] = msg
 
-                ds = load_spectronaut_source(p, progress=on_prog)
+                ds = load_report_source(p, progress=on_prog)
                 payload = dataset_summary_payload(ds, preview_rows=25)
                 with self._lock:
                     self._dataset = ds
@@ -180,7 +181,7 @@ class DesktopApi:
         with self._lock:
             ds = self._dataset
             if ds is None:
-                raise RuntimeError("请先加载 Spectronaut 数据源。")
+                raise RuntimeError("请先加载 DIA-NN 或 Spectronaut 数据源。")
             if self._job and self._job["status"] in {"running", "cancelling"}:
                 raise RuntimeError("已有分析任务正在运行。")
 
@@ -224,7 +225,7 @@ class DesktopApi:
             species_cn=species_cn,
             species_taxid=species_taxid,
             project_title=str(payload.get("projectTitle") or "").strip(),
-            enrichment_mode=str(payload.get("enrichmentMode") or "string"),
+            enrichment_mode=str(payload.get("enrichmentMode") or "david"),
             david_email=str(payload.get("davidEmail") or "").strip(),
             local_enrichment_path=str(payload.get("localEnrichmentPath") or "").strip(),
             enrichment_fdr=float(payload.get("enrichmentFdr", 0.05)),
@@ -258,7 +259,7 @@ class DesktopApi:
                         self._job["message"] = msg
                         self._append_log(msg)
 
-                result = run_spectronaut_pipeline(
+                result = run_report_pipeline(
                     ds.source_path,
                     out_path,
                     cfg,
@@ -344,7 +345,7 @@ def create_window(api: DesktopApi):
         job = api.job_status()
         if job and job["status"] in {"running", "cancelling"}:
             if job["status"] == "running" and window.create_confirmation_dialog(
-                "分析正在进行", "是否取消当前 Spectronaut 分析任务？取消后可关闭窗口。"
+                "分析正在进行", "是否取消当前 Report PASS 分析任务？取消后可关闭窗口。"
             ):
                 api.cancel_job()
             return False
@@ -363,7 +364,7 @@ def main() -> None:
         if not FRONTEND.is_file():
             raise FileNotFoundError(FRONTEND)
         print(json.dumps({
-            "app": "Spectronaut PASS",
+            "app": "Report PASS",
             "version": VERSION,
             "report_template": REPORT_TEMPLATE,
             "frontend": str(FRONTEND),

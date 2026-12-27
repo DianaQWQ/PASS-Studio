@@ -7,9 +7,9 @@ and embedded base64 ZIP + DecompressionStream per-file downloader of V12.
 from __future__ import annotations
 
 import base64
-import io
+import math
 import json
-import zipfile
+from report_delivery import ICON, ReportFiles, csv_bytes, safe_label
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
@@ -18,13 +18,11 @@ from pathlib import Path
 from typing import Any
 
 from analysis_engine import AnalysisConfig, ComparisonResult, FilteredProteinTable
-from spectronaut_io import SpectronautDataset
+from report_dataset import ReportDataset
 from spectronaut_version import REPORT_TEMPLATE, VERSION
 
 
-ASSETS_DIR = Path(__file__).resolve().parent / "assets"
-
-V12_CSS = """*{box-sizing:border-box}
+V12_CSS = r"""*{box-sizing:border-box}
 :root{--ink:#142d48;--muted:#50667c;--blue:#005b9f;--light:#ecf6ff;--line:#dce7f0;--up:#a73755;--down:#075f9e;--bg:#f4f8fc;--paper:#fff}
 html{scroll-padding-top:18px}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.65 "Segoe UI","Microsoft YaHei UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
@@ -133,9 +131,90 @@ figure .figure-image img{height:auto;max-height:none;margin-inline:auto}
 .download-tables .links{margin:6px 0 12px}
 @media(max-width:1020px){.qc-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:840px){html{scroll-padding-top:102px}nav{flex-wrap:nowrap;max-width:100%;overflow:auto;padding-bottom:2px}}
-@media(max-width:680px){.grid,.ppi-grid{grid-template-columns:minmax(0,1fr)}.attachment-header{flex-wrap:wrap}}"""
+@media(max-width:680px){.grid,.ppi-grid{grid-template-columns:minmax(0,1fr)}.attachment-header{flex-wrap:wrap}}
+:root{--bg:#f5f8fb;--ink:#142f47;--muted:#475f73}
+.layout{max-width:1570px}
+main{padding-top:16px}
+.utility{margin-bottom:12px}
+.hero{background:linear-gradient(110deg,#0a3454,#095575);border-radius:12px}
+.hero-text{padding:23px 30px}
+.hero-text h1{font-size:clamp(24px,2.6vw,38px);line-height:1.3;letter-spacing:0;margin:6px 0 9px}
+.hero-groups,.hero-groups+.hero-species{display:inline-block;margin:0 20px 0 0;font-size:15px}
+nav{margin-top:24px}
+nav a{padding-block:8px}
+h2{font-size:22px;letter-spacing:0}
+main section>h2,.subsection>h3{border-left:4px solid #128387;padding-left:10px}
+main section>h2{margin-bottom:12px}
+.panel,figure{border-radius:10px;padding:17px 20px}
+.batch-summary{margin-top:12px}
+.batch-summary h2{font-size:18px}
+.batch-summary td,.batch-summary th{text-align:center;font-size:14px}
+.batch-summary td.number{font-weight:650;text-align:center;font-size:20px}
+.batch-summary td:nth-child(3),.batch-summary td:nth-child(5){color:#b23429}
+.batch-summary td:nth-child(4),.batch-summary td:nth-child(6){color:#1b579d}
+.batch-summary p+p{margin-top:3px}
+section+section,.qc-pair,#boxplots{margin-top:28px}
+.qc-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.qc-pair section{margin:0;min-width:0}
+.qc-pair .qc-grid{display:block;margin-top:0}
+.qc-grid figure .figure-image img{height:clamp(265px,26vw,410px)}
+.qc-grid figure p{min-height:3.3em}
+.detection-grid{align-items:stretch}
+.signal-boxplot{max-width:none}
+.signal-boxplot img{object-fit:contain}
+.subsection{margin:20px 0 30px;scroll-margin-top:20px}
+.subsection>h3{font-size:18px}
+.enrich-grid{grid-template-columns:1.13fr 1fr}
+.ppi-grid{align-items:start}
+.direction{min-width:0;background:white;border:1px solid var(--line);border-radius:12px}
+.direction figure,.direction .panel{border:none}
+.direction .panel{padding-top:0}
+.direction .panel h3{font-size:15px}
+.ppi-grid img{max-width:520px}
+figure p,.muted{font-size:14px;line-height:1.7}
+@media(max-width:1000px){.qc-pair h2{font-size:18px}.direction td,.direction th{padding:6px 5px}}
+@media(max-width:840px){.subsection{scroll-margin-top:105px}.hero-text{padding:18px}}
+@media(max-width:740px){.qc-pair,.enrich-grid,.ppi-grid,.paired-differential,.detection-grid{grid-template-columns:minmax(0,1fr)}.qc-grid figure p{min-height:0}.qc-grid figure .figure-image img{height:auto}.panel,figure{padding:14px}.hero-groups,.hero-groups+.hero-species{font-size:13px}.batch-summary td.number{font-size:16px}}
 
-V12_JS = """const $ = id => document.getElementById(id);
+.fighead,.tracehead,.dlrow,.getpdf,.store #all,.bucket summary{display:flex;align-items:center;gap:9px}
+.fighead,.tracehead{justify-content:space-between}
+.getpdf{flex-shrink:0;color:#086290;font-size:13px;padding:4px 10px;border-radius:7px;font-weight:600}
+.getpdf svg,.asset svg,#all svg{flex-shrink:0}
+.tracehead{padding:3px 0 16px;flex-wrap:wrap}
+.tracehead strong{font-size:18px}
+.tracehead p,.trail article p,.bucket small,#hits{font-size:14px;color:#506478;margin:3px 0 0;line-height:1.65}
+.trail article{display:grid;grid-template-columns:34px 1fr;gap:12px;padding:17px 0 14px;border-top:1px solid #e2ebf1}
+.trail article>span{background:#e4f4f3;color:#116962;font-weight:700;padding:5px;border-radius:9px;align-self:start;text-align:center;font-size:14px}
+.dlrow{margin-top:10px;flex-wrap:wrap}
+.samplelist{margin:0 0 15px 46px;color:#195677;font-size:14px}
+#findfile{width:100%;outline-offset:1px;padding:10px 13px;background:#f7fafc;font-size:14px;margin-bottom:6px}
+#hits:empty{display:none}
+.bucket{border-top:1px solid #dfe9ef;margin-top:6px}
+.bucket summary{padding:13px 4px;cursor:pointer;list-style:none}
+.bucket summary::-webkit-details-marker{display:none}
+.bucket summary::after{content:'+';font:22px Arial;color:#086290}
+.bucket[open] summary::after{content:'−'}
+.bucket summary span{flex:1}
+.bucket small{display:block;font-size:13px}
+.bucket em{font-style:normal;font-size:13px;color:#4e6375}
+.asset{width:100%;display:grid;grid-template-columns:54px 1fr auto 17px;gap:10px;align-items:center;text-align:left;font-size:14px;border:0;border-radius:5px;padding:9px 5px;overflow-wrap:anywhere}
+.asset[hidden],.bucket[hidden]{display:none}
+.asset:nth-child(even){background:#f6f9fc}
+.asset:hover{background:#e9f5fa}
+.asset svg{color:#086290}
+.ext{color:#24587e;background:#e1edf7;font-size:11px;border-radius:4px;padding:3px;text-align:center;font-weight:700}
+.ext.PDF{color:#9f312c;background:#fce9e5}
+.ext.XLSX,.ext.CSV,.ext.TSV{color:#196b52;background:#daf2e9}
+.sidebar{overflow-y:auto}
+@media(max-width:680px){.asset{grid-template-columns:42px 1fr 16px;font-size:13px}.asset small{display:none}.samplelist{margin-left:0}.fighead h3{font-size:15px}.trail article{gap:7px}.bucket small{font-size:12px}.store #all{width:100%;justify-content:center}}
+
+.qc-pair .qc-grid{display:grid;grid-template-columns:minmax(0,1fr)}
+.enrich-grid.single{grid-template-columns:minmax(0,670px)}
+.direction:only-child{grid-column:1/-1;max-width:780px;width:100%;margin:auto}
+@media(max-width:740px){.enrich-grid.single{grid-template-columns:minmax(0,1fr)}}
+"""
+
+V12_JS = r"""const $ = id => document.getElementById(id);
 const {meta, zipName} = JSON.parse($('data').textContent);
 const make = (tag,text,className) => {
   const node=document.createElement(tag);
@@ -149,7 +228,7 @@ for(const el of document.querySelectorAll('figure img')){
   el.onclick=()=>{
     figurePic.src=el.src;
     figurePic.className='';
-    $('figure-title').textContent=el.previousElementSibling ? el.previousElementSibling.textContent : '原图预览';
+    $('figure-title').textContent=el.alt;
     $('zoom').textContent='原始尺寸';
     figureDialog.showModal();
   };
@@ -183,16 +262,25 @@ async function file(index){
   const [name,start,len]=meta[index];
   try{
     const stream=new Blob([zip().subarray(start,start+len)]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
-    save(await new Response(stream).blob(),name.replaceAll('/', '_'));
+    save(await new Response(stream,{headers:{'Content-Type':name.endsWith('.pdf')?'application/pdf':'application/octet-stream'}}).blob(),name.split('/').pop());
   }catch{
     alert('当前浏览器未能单独解压，请点击「下载全部」获取完整 ZIP 附件包。');
   }
 }
-for(const [i,[name]] of meta.entries()){
-  const btn=make('button',name+' ↓');
-  btn.dataset.file=i;
-  $('file-list').append(btn);
-}
+
+$('findfile').addEventListener('input',e=>{
+ const query=e.target.value.trim().toLowerCase();let total=0;
+ for(const cat of document.querySelectorAll('.bucket')){
+  let count=0;
+  for(const btn of cat.querySelectorAll('.asset')){
+   btn.hidden=!(cat.dataset.cat+' '+btn.textContent).toLowerCase().includes(query);
+   if(!btn.hidden)count++;
+  }
+  cat.hidden=!count;cat.open=!!query&&!!count;total+=count;
+  cat.querySelector('em').textContent=count+' 项';
+ }
+ $('hits').textContent=query?(total?'找到 '+total+' 个文件':'没有匹配文件，请换个关键词'):'';
+});
 document.addEventListener('click',e=>{
   const b=e.target.closest('button');
   if(!b) return;
@@ -219,42 +307,6 @@ mark();"""
 def _png_data_uri(path: Path) -> str:
     raw = path.read_bytes()
     return "data:image/png;base64," + base64.b64encode(raw).decode("ascii")
-
-
-def _build_embedded_zip(attachments: list[tuple[str, Path]]) -> tuple[str, list[list[Any]]]:
-    """Pack all deliverable files into an in-memory DEFLATE zip & compute exact raw stream byte offsets."""
-    buf = io.BytesIO()
-    seen_names: set[str] = set()
-    ordered: list[tuple[str, Path]] = []
-    for arcname, path in attachments:
-        if not path or not path.is_file():
-            continue
-        clean = arcname
-        idx = 2
-        while clean in seen_names:
-            stem = Path(arcname).stem
-            suf = Path(arcname).suffix
-            clean = f"{stem}_{idx}{suf}"
-            idx += 1
-        seen_names.add(clean)
-        ordered.append((clean, path))
-
-    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-        for clean, path in ordered:
-            zf.write(path, arcname=clean)
-
-    raw_zip = buf.getvalue()
-    meta: list[list[Any]] = []
-    with zipfile.ZipFile(io.BytesIO(raw_zip), "r") as zf:
-        for info in zf.infolist():
-            off = info.header_offset
-            nlen = int.from_bytes(raw_zip[off + 26 : off + 28], "little")
-            elen = int.from_bytes(raw_zip[off + 28 : off + 30], "little")
-            data_start = off + 30 + nlen + elen
-            meta.append([info.filename, data_start, info.compress_size])
-
-    b64_payload = base64.b64encode(raw_zip).decode("ascii")
-    return b64_payload, meta
 
 
 def _esc(val: Any) -> str:
@@ -284,8 +336,10 @@ def _figure(
     png = (record or {}).get("png")
     if not png:
         return ""
+    index = record["pdf_index"]
     return (
-        f'<figure class="{css_class}"><h3>{_esc(title)}</h3>'
+        f'<figure class="{css_class}"><div class="fighead"><h3>{_esc(title)}</h3>'
+        f'<button type="button" class="getpdf" data-file="{index}" title="下载 {_esc(description or title)} PDF">{ICON}PDF</button></div>'
         f'<div class="figure-image"><img alt="{_esc(description or title)}" '
         f'loading="lazy" role="button" tabindex="0" style="width:{width_percent:.8f}%" '
         f'src="{_png_data_uri(png)}"/></div>{caption}</figure>'
@@ -342,12 +396,15 @@ def _comparison_section(item: ReportComparison, index: int, cfg: AnalysisConfig,
     if drawn_enrichment:
         engine = next((r["engine"] for r in comp.enrichment.values() if r.get("engine")), cfg.enrichment_mode)
         caption = f'<p class="muted">富集引擎：{_esc(engine)}（<i>{_esc(species)}</i>）。</p>'
+        if cfg.enrichment_mode == "david":
+            caption += (f'<p class="muted">上下调名单含组特异检出，按原始 EASE P &lt; {cfg.enrichment_fdr} '
+                        f'筛选，每类最多展示 {cfg.enrichment_top_n} 项。未达到阈值的类别不绘图。</p>')
         enrich_html = caption + _grid(drawn_enrichment, "enrich-grid single" if len(drawn_enrichment) == 1 else "enrich-grid")
     else:
         messages = list(dict.fromkeys(r["message"] for r in comp.enrichment.values() if r.get("message")))
         enrich_html = _notice(" ".join(messages) or "本比较未生成 GO / KEGG 富集气泡图。")
 
-    networks, hubs = [], []
+    networks = []
     for direction, word in (("up", "上调"), ("down", "下调")):
         data = comp.ppi.get(direction) or {}
         record = figures.get(f"ppi_{direction}")
@@ -360,28 +417,32 @@ def _comparison_section(item: ReportComparison, index: int, cfg: AnalysisConfig,
             shown_nodes = int(data.get("rendered_node_count", total_nodes))
             shown_edges = int(data.get("rendered_edge_count", total_edges))
             caption = (
-                f"{_esc(renderer)} 绘制最大连通网络（{shown_nodes:,} 个节点，{shown_edges:,} 条边）。"
-                f"完整网络含 {total_nodes:,} 个节点和 {total_edges:,} 条边。"
+                f"{_esc(renderer)} 绘制网络（{shown_nodes:,} 个节点，{shown_edges:,} 条边）。"
+                + (f"完整网络含 {total_nodes:,} 个节点和 {total_edges:,} 条边。" if shown_nodes < total_nodes else "")
             )
         else:
             caption = f"网络含 {total_nodes:,} 个节点和 {total_edges:,} 条边。"
-        networks.append(_figure(
+        if data.get("submitted"):
+            caption = f"提交 {int(data['submitted'])} 个候选基因（含组特异）。" + caption
+        card = _figure(
             record, f"{word}蛋白互作网络",
             f"<p>基于 {_esc(data.get('database', 'STRING'))}，置信度阈值 ≥ {float(data.get('score_threshold', cfg.ppi_score_threshold / 1000)):.2f}。{caption}</p>",
-        ))
+        )
+        hub = ""
         if nodes:
             hub_rows = "".join(
                 f"<tr><td>{_esc(node['gene'])}</td><td>{node['degree']}</td>"
-                f"<td>{_esc(node['direction'])}</td><td>{_esc(node['log2_fc'])}</td></tr>"
+                f"<td>{_esc(node['direction'])}</td><td>{_esc(node['log2_fc'] if node['log2_fc'] != '' else '—')}</td></tr>"
                 for node in nodes[:10]
             )
-            hubs.append(
+            hub = (
                 f'<div class="panel"><h3>{word}核心 Hub 蛋白</h3><div class="table-scroll">'
                 "<table><thead><tr><th>Gene</th><th>Degree</th><th>方向</th><th>log₂FC</th></tr></thead>"
                 f"<tbody>{hub_rows}</tbody></table></div></div>"
             )
+        networks.append(f'<div class="direction">{card}{hub}</div>')
     if networks:
-        ppi_html = _grid(networks, "ppi-grid") + _grid(hubs, "hub-grid")
+        ppi_html = _grid(networks, "ppi-grid")
     else:
         messages = list(dict.fromkeys(comp.ppi[d]["message"] for d in ("up", "down") if comp.ppi.get(d, {}).get("message")))
         ppi_html = _notice(" ".join(messages) or "本比较未生成蛋白互作网络图。")
@@ -389,15 +450,15 @@ def _comparison_section(item: ReportComparison, index: int, cfg: AnalysisConfig,
     return _section(
         f"comparison-{index}", comp.label,
         f'<div class="subsection"><h3>差异分析</h3>{chart_pair}</div>'
-        f'<div class="subsection"><h3>功能通路</h3>{enrich_html}</div>'
-        f'<div class="subsection"><h3>蛋白互作网络（PPI）</h3>{ppi_html}</div>',
+        f'<div class="subsection" id="go-{index}"><h3>功能通路</h3>{enrich_html}</div>'
+        f'<div class="subsection" id="ppi-{index}"><h3>蛋白互作网络（PPI）</h3>{ppi_html}</div>',
         "comparison-section",
     )
 
 
 def generate_v12_report(
     output_html: Path,
-    ds: SpectronautDataset,
+    ds: ReportDataset,
     table: FilteredProteinTable,
     cfg: AnalysisConfig,
     batch_figures: dict[str, dict[str, Any]],
@@ -417,36 +478,78 @@ def generate_v12_report(
     sig_desc = "BH-FDR" if cfg.significance_metric == "bh_fdr" else "原始 P"
     ttest_desc = "Welch 异方差 t 检验" if cfg.ttest_method == "welch" else "双侧等方差 t 检验"
 
-    attachments: list[tuple[str, Path]] = []
-    file_indices: dict[Path, int] = {}
+    engine = audit.get("engine", "Spectronaut")
+    source_label = engine + " " + str(audit.get("engine_version") or "").removeprefix(engine).strip()
+    files = ReportFiles()
+    files.add(0, "样本分组.csv", csv_bytes([
+        ["样本", "组别", "输入列"],
+        *[(name, group, Path(col).name) for name, group, col in
+          zip(table.sample_names, table.sample_groups, table.raw_columns)],
+    ]))
+    columns = [ds.raw_sample_columns.index(col) for col in table.raw_columns]
 
-    def register(path: Path) -> int:
-        if path not in file_indices:
-            file_indices[path] = len(attachments)
-            attachments.append((path.relative_to(output_html.parent).as_posix(), path))
-        return file_indices[path]
+    def input_rows():
+        yield ["Protein.Group", "Genes", *table.sample_names]
+        for accession, gene, row in zip(ds.protein_group_ids, ds.gene_ids, ds.matrix):
+            yield [accession, gene, *(row[i] if math.isfinite(row[i]) else "" for i in columns)]
 
-    def register_figures(records: dict[str, dict[str, Any]]) -> None:
-        for rec in records.values():
-            if rec.get("png"):
-                for key in ("png", "pdf", "svg", "csv", "all_csv", "nodes_csv", "edges_csv", "cys"):
-                    if path := rec.get(key):
-                        register(path)
-
-    def button(path: Path, title: str) -> str:
-        return f'<button type="button" data-file="{register(path)}">{_esc(title)} ↓</button>'
-
-    download_cards = [f'<div class="links">{button(summary_book, "多组比较总汇总.xlsx")}</div>'] if summary_book else []
-    workbook_titles = {
-        "de": "差异分析明细", "centered": "蛋白定量与标准化表", "enrichment": "GO 与 KEGG 富集汇总", "ppi": "PPI 互作网络明细",
+    files.add(1, "过滤前蛋白定量矩阵.csv", csv_bytes(input_rows()))
+    log = {
+        "项目": ds.project_name, "批次": ds.run_uuid, "生成时间": datetime.now().isoformat(timespec="seconds"),
+        "报告软件": f"Report PASS {VERSION}", "物种": species, "输入类型": ds.source_kind, "输入文件": Path(ds.source_path).name,
+        "上游参数": {key: audit.get(key) for key in (
+            "engine", "engine_version", "filter_rule", "input_file", "workflow_name", "lfq_method", "normalization", "imputation", "analysis_date"
+        )},
+        "下游参数": {key: getattr(cfg, key) for key in (
+            "remove_contaminants", "remove_irt", "remove_decoys", "cross_run_norm", "min_nonzero_per_group",
+            "min_specific_replicates", "ttest_method", "significance_metric", "p_threshold", "up_fc", "down_fc",
+            "enrichment_mode", "enrichment_fdr", "enrichment_top_n", "enable_ppi", "ppi_score_threshold", "ppi_max_genes"
+        )},
+        "过滤前蛋白组": len(ds.protein_group_ids), "过滤后蛋白组": len(table.accessions),
+        "比较": [], "说明": "输入矩阵仅含入选样本。组特异检出不参与 t 检验。校验清单不含自身。",
     }
-    for item in comparisons:
-        links = "".join(button(item.workbooks[key], name) for key, name in workbook_titles.items() if key in item.workbooks)
-        download_cards.append(f'<h3>{_esc(item.comparison.label)}</h3><div class="links">{links}</div>')
-    register_figures(batch_figures)
-    for item in comparisons:
-        register_figures(item.figures)
-    b64_zip, meta = _build_embedded_zip(attachments)
+    if summary_book:
+        files.output(3, summary_book, "")
+    files.figures(batch_figures)
+    for idx, item in enumerate(comparisons, 1):
+        comp = item.comparison
+        prefix = f"{idx:02d}-{safe_label(comp.label)}_" if len(comparisons) > 1 else ""
+        log["比较"].append({
+            "名称": comp.label, "统计": comp.summary,
+            "富集": {k: {f: v.get(f) for f in ("engine", "status")} for k, v in comp.enrichment.items()},
+            "PPI": {k: {f: comp.ppi.get(k, {}).get(f) for f in
+                         ("database", "renderer", "status", "submitted", "node_count", "edge_count")}
+                    for k in ("up", "down")},
+        })
+        for key, path in item.workbooks.items():
+            if path:
+                files.output({"ppi": 5, "enrichment": 4}.get(key, 3), path, prefix)
+        files.figures(item.figures, prefix)
+        if cfg.enrichment_mode != "none":
+            for label, mask in (
+                ("上调候选", comp.up_mask | comp.case_specific_mask),
+                ("下调候选", comp.down_mask | comp.control_specific_mask),
+                ("背景候选", comp.keep_mask | comp.case_specific_mask | comp.control_specific_mask),
+            ):
+                rows = [["Protein accession", "Gene", "组特异"]]
+                for i in mask.nonzero()[0]:
+                    specific = comp.case_specific_mask[i] or comp.control_specific_mask[i]
+                    rows.append([table.primary_accessions[i], table.primary_genes[i], "是" if specific else "否"])
+                files.add(4, prefix + label + ".csv", csv_bytes(rows))
+        for direction in ("up", "down"):
+            genes = comp.ppi.get(direction, {}).get("submitted_genes")
+            if genes:
+                files.add(5, prefix + "STRING_" + direction + ".csv", csv_bytes([["Gene"], *[[g] for g in genes]]))
+    if ds.run_identifications:
+        fields = list(ds.run_identifications[0])
+        files.add(1, "单针鉴定统计.csv", csv_bytes([fields, *[
+            [Path(str(r.get(k, ""))).name if k in {"FileName", "Run"} else r.get(k, "") for k in fields]
+            for r in ds.run_identifications]]))
+    if cfg.enrichment_mode == "david":
+        log["DAVID 条目筛选"] = f"原始 EASE P < {cfg.enrichment_fdr}，每类别最多 {cfg.enrichment_top_n} 项"
+    files.add(0, "分析记录.json", json.dumps(log, indent=2, ensure_ascii=False, default=str).encode("utf-8"))
+    b64_zip, meta, center = files.finish()
+
 
     stats_rows = []
     anchors = []
@@ -459,20 +562,22 @@ def generate_v12_report(
             "kept_rows", "up_rows", "down_rows", "final_up_rows", "final_down_rows"
         ))
         stats_rows.append(f'<tr><th scope="row"><a href="#{anchor}">{_esc(comp.label)}</a></th>{numbers}</tr>')
-        anchors.append((anchor, comp.label))
+        anchors.append((anchor, comp.label + " 差异分析"))
+        if len(comparisons) == 1:
+            anchors.extend([(f"go-{index}", "功能富集"), (f"ppi-{index}", "PPI 互作网络")])
         comparison_html.append(_comparison_section(item, index, cfg, species))
     columns = ("比较", "进入常规比较", "常规上调", "常规下调", "最终上调", "最终下调")
     headers = "".join(f'<th scope="col">{name}</th>' for name in columns)
     overview = f"""<section id="overview">
 <header class="hero"><div class="hero-text">
-<p class="hero-species"><i>{_esc(species)}</i></p>
+<p class="hero-species"><i>{_esc(species)}</i>　·　{_esc(source_label.strip())}</p>
 <h1>{_esc(title)}</h1><p class="hero-groups">{group_names}</p>
 <p class="hero-species">{n_samples} 份样本 · {len(comparisons)} 个比较</p>
 </div></header>
 <div class="panel batch-summary"><h2>比较概览</h2>
 <div class="table-scroll"><table><thead><tr>{headers}</tr></thead><tbody>{''.join(stats_rows)}</tbody></table></div>
 <p class="muted">每组至少 {cfg.min_nonzero_per_group} 个非零定量值。{ttest_desc}，{sig_desc} &lt; {cfg.p_threshold}，
-上调 FC ≥ {cfg.up_fc}，下调 0 &lt; FC ≤ {cfg.down_fc}。最终计数含对应方向的组特异检出。</p>
+上调 FC ≥ {cfg.up_fc}，下调 0 &lt; FC ≤ {cfg.down_fc}。最终计数含对应方向的组特异检出，组特异要求本组至少 {cfg.min_specific_replicates} 次检出且另一组无检出。</p>
 </div></section>"""
 
     protein = _figure(
@@ -481,7 +586,8 @@ def generate_v12_report(
     )
     peptide = _figure(
         batch_figures.get("id_peptide"), "肽段检出数量",
-        "<p>单样本肽段数来自 Spectronaut 的鉴定记录。Total 为上游批次去重定量肽段数（有该值时显示）。</p>",
+        ("<p>按配套 DIA-NN 前体矩阵的正值去重统计未修饰序列。Total 为输入批次的并集。</p>"
+         if engine == "DIA-NN" else "<p>单样本肽段数来自 Spectronaut 的鉴定记录。Total 为上游批次去重定量肽段数（有该值时显示）。</p>"),
     ) or _notice("输入未提供可用的肽段检出数量。")
     detection = _section("detection", "蛋白组与肽段检出", _grid([protein, peptide], "detection-grid"))
     qc = "".join(
@@ -490,38 +596,18 @@ def generate_v12_report(
     )
     boxplot = _section("boxplots", "箱线图", _figure(
         batch_figures.get("intensity"), "样本信号强度",
-        f"<p>{n_samples} 份样本按组着色。箱体中线为各样本 log₁₀ MaxLFQ 正值强度的中位数。</p>",
+        f"<p>{n_samples} 份样本按组着色。箱体中线为各样本 log₁₀ 正值强度的中位数。</p>",
         css_class="signal-boxplot",
     ))
 
     nav_items = [
-        ("overview", "数据概览"), ("detection", "蛋白与肽段检出"), ("pcc", "PCC"), ("pca", "PCA"),
-        ("boxplots", "箱线图"), *anchors, ("downloads", "方法与附件"),
+        ("overview", "数据概览"), ("detection", "蛋白与肽段检出"), ("pcc", "PCC 与 PCA"),
+        ("boxplots", "箱线图"), *anchors, ("downloads", "附件中心"),
     ]
     nav = "".join(f'<a href="#{anchor}">{_esc(label)}</a>' for anchor, label in nav_items)
-    dataset_title = _esc(ds.project_name)
-    norm = _esc(audit.get("normalization") or "未记录")
-    imputation = _esc(audit.get("imputation") or "未记录")
-    quant = _esc(audit.get("lfq_method") or "未记录")
-    extra_norm = "另施加了跨样本中位数再校正。" if cfg.cross_run_norm == "median" else ""
-    methods = f"""<details class="inline"><summary>数据来源与统计方法</summary>
-<p>项目：{dataset_title}。批次 UUID：{_esc(ds.run_uuid or "本地矩阵")}。分析工具：Spectronaut PASS v{VERSION}。
-上游引擎：Spectronaut {_esc(audit.get("spectronaut_version") or "未记录")}（{_esc(audit.get("workflow_name") or "未记录")}）。</p>
-<p>上游定量：{quant}。归一化：{norm}。缺失值填补设置：{imputation}。
-本次导入保留 {len(table.accessions):,} 个蛋白组，剔除 {len(table.removed_audit):,} 条污染物、内标或诱饵记录。{extra_norm}</p>
-<p>比较组与对照组的平均定量值之比为 FC。统计检验在 log₂ 正值上执行{ttest_desc}，并同步计算 Benjamini-Hochberg FDR。
-组特异检出要求本组至少 {cfg.min_specific_replicates} 次正值检出且另一组没有正值检出。</p>
-<p>功能富集与蛋白互作使用 {_esc(species)}（TaxID {_esc(cfg.species_taxid or ds.species.get("taxid") or "未记录")}）注释。</p>
-</details>"""
-    downloads = f"""<section id="downloads"><h2>方法与附件</h2><div class="panel">
-{methods}
-<div class="attachment-header"><h3>数据表与图件</h3>
-<button class="primary" id="all" type="button">下载全部 {len(meta)} 项 ↓</button></div>
-<div class="download-tables">{''.join(download_cards)}</div>
-<details class="inline"><summary>逐项下载 · {len(meta)} 个附件</summary><div class="all-files" id="file-list"></div></details>
-</div><footer><span>Spectronaut PASS · {_esc(batch_id)} · 离线报告</span><a href="#overview">返回首页 ↑</a></footer></section>"""
+    downloads = center + f'<footer><span>Report PASS · {_esc(batch_id)} · 离线报告</span><a href="#overview">返回首页 ↑</a></footer></section>'
 
-    zip_name = f"{output_html.stem}_附件.zip"
+    zip_name = f"{safe_label(output_html.stem)}_附件.zip"
     data_json = json.dumps({"meta": meta, "zipName": zip_name}, ensure_ascii=False).replace("<", "\\u003c")
     output_html.write_text(f"""<!DOCTYPE html>
 <html lang="zh-CN"><head>
@@ -530,10 +616,10 @@ def generate_v12_report(
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>{_esc(title)}</title><style>{V12_CSS}</style></head>
 <body><div class="layout">
-<aside class="sidebar"><a class="brand" href="#overview"><b>Spectronaut<span>PASS</span></b><small>客户分析报告</small></a>
+<aside class="sidebar"><a class="brand" href="#overview"><b>Report<span>PASS</span></b><small>客户分析报告</small></a>
 <nav aria-label="报告目录">{nav}</nav><div class="sidebar-foot"><b>{_esc(batch_id)}</b><span>{datetime.now():%Y.%m.%d} · 离线报告</span></div></aside>
-<main><div class="utility"><span>V12 离线报告</span><a class="btn" href="#downloads">查看 {len(meta)} 个附件 ↓</a></div>
-{overview}{detection}{qc}{boxplot}{''.join(comparison_html)}{downloads}
+<main><div class="utility"><span>V12 离线报告</span><a class="btn" href="#downloads">附件中心 · {len(meta)} ↓</a></div>
+{overview}{detection}<div class="qc-pair">{qc}</div>{boxplot}{''.join(comparison_html)}{downloads}
 </main></div>
 <dialog aria-labelledby="figure-title" id="figure-dialog">
 <div class="dialog-bar"><h2 id="figure-title"></h2><div><button id="zoom">原始尺寸</button> <button data-close>关闭 ×</button></div></div>
