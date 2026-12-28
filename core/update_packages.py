@@ -90,6 +90,42 @@ def reuse_dependencies(stage, current):
     return True
 
 
+def preserve_workspace(module, previous, stage):
+    """Carry application-owned writable folders forward without overwriting package files."""
+    names = {
+        'prm-pass': ('data',),
+        'dia-nn-pass': ('config','runs','databases','engine'),
+    }.get(module.name, ())
+    if not names:
+        return set()
+    def app_root(folder):
+        info = json.loads((folder/'release-meta.json').read_text(encoding='utf8'))
+        entry = (folder/info['entry']).resolve()
+        if not entry.is_relative_to(folder.resolve()) or not entry.is_file():
+            raise ValueError('无法定位插件数据目录，已保留原版本')
+        return entry.parent
+    source, destination = app_root(previous), app_root(stage)
+    carried = set()
+    for name in names:
+        data = source/name
+        if not data.is_dir():
+            continue
+        for item in data.rglob('*'):
+            relative = item.relative_to(source)
+            target = destination/relative
+            if item.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            target.parent.mkdir(parents=True,exist_ok=True)
+            if not target.exists():
+                shutil.copy2(item,target)
+            if not target.is_file() or digest(target) != digest(item):
+                raise ValueError(f'用户文件冲突，已保留原版本：{relative}')
+        (destination/name).mkdir(parents=True,exist_ok=True)
+        carried.add(data)
+    return carried
+
+
 def deploy_plugin(module, stage, tag, tmp):
     """Move old managed releases aside until the new entry and pointer are committed."""
     versions = module / 'releases'
@@ -102,7 +138,10 @@ def deploy_plugin(module, stage, tag, tmp):
         check_tree(path)
         if not (path/'release-meta.json').is_file():
             raise ValueError(f'无法确认目录归属，请检查 {path}')
+        carried = preserve_workspace(module, path, stage)
         for item in path.rglob('*'):
+            if any(root in item.parents for root in carried):
+                continue
             if item.name.lower() in ('user-preferences.json','settings.local.json') or item.suffix.lower() in ('.d','.raw','.mzml','.wiff','.sne','.cys'):
                 raise ValueError(f'检测到用户文件，请先将其移出托管目录：{item.name}')
         old.append(path)

@@ -80,3 +80,24 @@ class Updates(unittest.TestCase):
 
     def test_full_when_corrupt(self):
         self.install(True)
+
+    def test_user_files_and_conflicts(self):
+        for tool, folder in (('prm-pass','data/runs'),('dia-nn-pass','config')):
+            module = self.base/tool
+            old = module/'releases/v1.0.0'
+            work = module/'pending'
+            stage = work/'stage'
+            for root in [old,stage]:
+                (root/'app'/folder).mkdir(parents=True)
+                (root/'app/open.exe').write_bytes(b'program')
+                (root/'release-meta.json').write_text(json.dumps({'entry':'app/open.exe'}))
+            file = Path('app')/folder/'experiment.xlsx'
+            (old/file).write_bytes(b'original')
+            (stage/file).write_bytes(b'different')
+            with self.assertRaises(ValueError):
+                deploy_plugin(module,stage,'v1.1.0',work)
+            self.assertEqual((old/file).read_bytes(),b'original')
+            (stage/file).unlink()
+            deploy_plugin(module,stage,'v1.1.0',work)
+            self.assertFalse(old.exists())
+            self.assertEqual((old.parent/'v1.1.0'/file).read_bytes(),b'original')

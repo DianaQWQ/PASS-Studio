@@ -41,7 +41,7 @@ from core.runtime import inspect_shared_python
 
 
 APP_NAME = 'PASS Studio'
-VERSION = '0.7.0'
+VERSION = '0.7.1'
 ROOT = Path(__file__).resolve().parent
 FRONTEND = ROOT / 'frontend'
 ICONS_DIR = FRONTEND / 'icons'
@@ -954,11 +954,15 @@ class StudioApi:
                          and x['managed']['current']]
                 rt = snapshot['runtime']
                 if rt['kind']=='portable' or any(SPEC_BY_ID[x['id']].get('usesSharedPython') for x in tools):
-                    tag = newer(snapshot['runtimeRemote'], rt.get('release') or '0')
+                    tag = newer(snapshot['runtimeRemote'], (rt.get('release') or '0') if rt['portableReady'] else '0')
                     if tag:
                         plan.append(('pass-runtime','共享环境',tag))
                 for x in tools:
                     tag = newer(x['remote'], x['managed']['current'])
+                    if not tag and len(x['managed']['versions'])>1:
+                        # Reinstall the same verified version if an older Studio retained previous builds.
+                        tag = next((r['tag'] for r in x['remote']['releases']
+                                    if r['tag']==x['managed']['current']), '')
                     if tag:
                         plan.append((x['id'], x['name'], tag))
                 tag = newer(self._self_release_cache, VERSION)
