@@ -347,7 +347,7 @@ function ResultsPanel({job, wrap}) {
       <div className="tab-body">
         <div className="empty-hero">
           <h3>尚未生成分析结果</h3>
-          <p className="muted">配置好样本分组、比较对与输出目录后，点击右侧「开始分析并生成 V12 报告」。</p>
+          <p className="muted">配置好样本分组、比较对与输出目录后，点击右侧「开始分析并导出」。</p>
         </div>
       </div>
     );
@@ -362,10 +362,7 @@ function ResultsPanel({job, wrap}) {
           </div>
           <div className="inline-actions">
             {result.report_html && (
-              <button className="primary" onClick={() => wrap(() => api().open_path(result.report_html))}>打开 V12 整合报告</button>
-            )}
-            {result.multi_summary_excel && (
-              <button onClick={() => wrap(() => api().open_path(result.multi_summary_excel))}>打开多组汇总 Excel</button>
+              <button className="primary" onClick={() => wrap(() => api().open_path(result.report_html))}>打开分析网页</button>
             )}
             <button onClick={() => wrap(() => api().open_path(result.run_dir))}>打开输出目录</button>
           </div>
@@ -389,7 +386,6 @@ function ResultsPanel({job, wrap}) {
             </p>
             <div className="inline-actions" style={{marginTop: 10}}>
               <button onClick={() => wrap(() => api().open_path(item.de_excel))}>差异明细 Excel</button>
-              <button onClick={() => wrap(() => api().open_path(item.centered_excel))}>标准化表 Excel</button>
               {item.enrichment_excel && <button onClick={() => wrap(() => api().open_path(item.enrichment_excel))}>富集表 Excel</button>}
               {item.ppi_excel && <button onClick={() => wrap(() => api().open_path(item.ppi_excel))}>PPI 表 Excel</button>}
             </div>
@@ -494,8 +490,8 @@ function App() {
         } else if (st.status === 'ready' && st.data) {
           setSamples(st.data.samples || []);
           setSpeciesLatin(st.data.species?.latin || 'Mus musculus');
-          const spCn = st.data.species?.cn && !st.data.species.cn.includes('未自动') ? `${st.data.species.cn} ` : '';
-          setProjectTitle(`${spCn}DIA 蛋白组分析报告`);
+
+          setProjectTitle(st.data.project_name || "");
           // Auto-seed comparison if >=2 suggested groups with >=2 samples exist
           const gCounts = new Map();
           for (const s of st.data.samples || []) {
@@ -651,7 +647,7 @@ function App() {
                 <div className="feature-row">
                   <div><strong>上游透明审计</strong><span>识别来源、定量字段、样本检出与污染标记</span></div>
                   <div><strong>ProMS PASS 统计口径</strong><span>逐行中心化、log₂ t 检验、BH-FDR、组特异检出</span></div>
-                  <div><strong>V12 客户离线报告</strong><span>图旁 PDF 下载、分类附件与离线交付</span></div>
+                  <div><strong>交付文件夹</strong><span>分析网页、独立 PDF、精简 Excel 和定量矩阵</span></div>
                 </div>
               </div>
             </div>
@@ -671,8 +667,8 @@ function App() {
                 })}>浏览…</button>
               </div>
 
-              <label>报告标题</label>
-              <input value={projectTitle} onChange={e => setProjectTitle(e.target.value)} disabled={busy} placeholder="例如：小鼠 DIA 蛋白组分析报告" />
+              <label>项目名称</label>
+              <input value={projectTitle} onChange={e => setProjectTitle(e.target.value)} disabled={busy} placeholder="例如：CMs_DIA" />
 
               <label>物种（富集与 PPI）</label>
               <select value={speciesLatin} onChange={e => setSpeciesLatin(e.target.value)} disabled={busy}>
@@ -784,7 +780,7 @@ function App() {
                 disabled={!ready || busy || !dataset || !comparisons.length || !outputDir.trim()}
                 onClick={runAnalysis}
               >
-                {['running', 'cancelling'].includes(job?.status) ? '分析运行中…' : '开始分析并生成 V12 报告'}
+                {['running', 'cancelling'].includes(job?.status) ? '分析运行中…' : '开始分析并导出'}
               </button>
               {['running', 'cancelling'].includes(job?.status) && (
                 <button disabled={job?.status !== 'running'} onClick={() => wrap(() => api().cancel_job())}>取消</button>

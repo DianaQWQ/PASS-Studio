@@ -9,7 +9,8 @@ from __future__ import annotations
 import base64
 import math
 import json
-from report_delivery import ICON, ReportFiles, csv_bytes, safe_label
+from report_delivery import ICON, ReportFiles, folder_guide
+from excel_export import enrichment_rows
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
@@ -19,7 +20,7 @@ from typing import Any
 
 from analysis_engine import AnalysisConfig, ComparisonResult, FilteredProteinTable
 from report_dataset import ReportDataset
-from spectronaut_version import REPORT_TEMPLATE, VERSION
+from spectronaut_version import REPORT_TEMPLATE
 
 
 V12_CSS = r"""*{box-sizing:border-box}
@@ -214,8 +215,24 @@ figure p,.muted{font-size:14px;line-height:1.7}
 @media(max-width:740px){.enrich-grid.single{grid-template-columns:minmax(0,1fr)}}
 """
 
+V12_CSS += """
+.folder-guide>p{margin:0 0 4px;color:var(--muted)}
+.folder-guide dl{margin:0}.folder-guide dl>div{display:grid;grid-template-columns:minmax(156px,200px) minmax(0,1fr);gap:16px;padding:13px 0;border-bottom:1px solid #e3eaf2}
+.folder-guide dl>div:last-child{border-bottom:0;padding-bottom:0}.folder-guide dt{font-weight:700}.folder-guide dd{margin:0;color:var(--muted)}
+.section-nav{min-width:0}.section-nav summary{cursor:pointer;list-style:none;display:flex;justify-content:space-between;align-items:center;gap:7px;padding:8px 11px;border-radius:7px}
+.section-nav summary::-webkit-details-marker{display:none}.section-nav summary::after{content:"";width:6px;height:6px;border-right:1px solid currentColor;border-bottom:1px solid currentColor;transform:rotate(45deg);flex-shrink:0}
+.section-nav[open] summary::after{transform:rotate(225deg)}.section-nav summary:hover,.section-nav summary:focus-visible,.section-nav.active-section>summary{background:#e6f0f8}
+.section-nav-links{display:grid;gap:2px;margin:2px 0 3px 12px}.section-nav-links a{font-size:13px}
+.search-detection{margin-top:12px}.quant-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:18px}
+.quant-grid .subsection{margin:0;min-width:0}.quant-grid .subsection>h3,.search-detection>h3{margin:0 0 10px}
+.quant-grid .qc-grid{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
+.quant-grid .signal-boxplot{max-width:900px}.quant-grid figure{margin:0}.quant-grid #boxplots{margin-top:0}
+@media(max-width:860px){.quant-grid .qc-grid{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:640px){.folder-guide dl>div{grid-template-columns:1fr;gap:4px}}
+"""
+
 V12_JS = r"""const $ = id => document.getElementById(id);
-const {meta, zipName} = JSON.parse($('data').textContent);
+const {meta} = JSON.parse($('data').textContent);
 const make = (tag,text,className) => {
   const node=document.createElement(tag);
   if(text!=null) node.textContent=text;
@@ -257,30 +274,16 @@ function save(data,name){
   link.remove();
   setTimeout(()=>URL.revokeObjectURL(url),60000);
 }
-$('all').onclick=()=>save(new Blob([zip()],{type:'application/zip'}), zipName);
 async function file(index){
   const [name,start,len]=meta[index];
   try{
     const stream=new Blob([zip().subarray(start,start+len)]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
     save(await new Response(stream,{headers:{'Content-Type':name.endsWith('.pdf')?'application/pdf':'application/octet-stream'}}).blob(),name.split('/').pop());
   }catch{
-    alert('当前浏览器未能单独解压，请点击「下载全部」获取完整 ZIP 附件包。');
+    alert('当前浏览器未能下载此图。可在交付文件夹中查看对应的 PDF。');
   }
 }
 
-$('findfile').addEventListener('input',e=>{
- const query=e.target.value.trim().toLowerCase();let total=0;
- for(const cat of document.querySelectorAll('.bucket')){
-  let count=0;
-  for(const btn of cat.querySelectorAll('.asset')){
-   btn.hidden=!(cat.dataset.cat+' '+btn.textContent).toLowerCase().includes(query);
-   if(!btn.hidden)count++;
-  }
-  cat.hidden=!count;cat.open=!!query&&!!count;total+=count;
-  cat.querySelector('em').textContent=count+' 项';
- }
- $('hits').textContent=query?(total?'找到 '+total+' 个文件':'没有匹配文件，请换个关键词'):'';
-});
 document.addEventListener('click',e=>{
   const b=e.target.closest('button');
   if(!b) return;
@@ -298,10 +301,21 @@ function mark(){
   }
   if(location.hash==='#downloads'&&innerHeight+scrollY>=document.documentElement.scrollHeight-3) selected=nav.at(-1);
   selected.setAttribute('aria-current','location');
+  for (const menu of document.querySelectorAll('.section-nav')) {
+    menu.classList.toggle('active-section',menu.contains(selected));
+  }
 }
 window.addEventListener('scroll',mark,{passive:true});
 window.addEventListener('resize',mark);
-mark();"""
+function revealSection() {
+  const link = nav.find(item => item.hash === location.hash);
+  const menu = link?.closest('details');
+  if (menu) menu.open = true;
+  mark();
+}
+for (const menu of document.querySelectorAll('.section-nav')) menu.addEventListener('toggle',mark);
+window.addEventListener('hashchange',revealSection);
+revealSection();"""
 
 
 def _png_data_uri(path: Path) -> str:
@@ -317,7 +331,7 @@ def _esc(val: Any) -> str:
 class ReportComparison:
     comparison: ComparisonResult
     figures: dict[str, dict[str, Any]]
-    workbooks: dict[str, Path]
+    pdf_suffix: str = ""
 
 
 def _grid(cards: list[str], css_class: str = "") -> str:
@@ -363,12 +377,12 @@ def _qc_card(item: ReportComparison, key: str) -> str:
             f"纳入 {info.get('features_used', 0):,} 个蛋白条目，PC1 解释 "
             f"{info.get('pc1_percent', 0):.1f}%，PC2 解释 {info.get('pc2_percent', 0):.1f}% 变异。"
         )
-    return _figure(item.figures.get(key), comp.label, f"<p>{caption}</p>", description=f"{comp.label} · {key.upper()}") or _notice(
+    return _figure(item.figures.get(key), f"{key.upper()} · {comp.label}", f"<p>{caption}</p>", description=f"{comp.label} · {key.upper()}") or _notice(
         f"{comp.label} 的 {key.upper()} 图因有效数据不足而无法生成。"
     )
 
 
-def _comparison_section(item: ReportComparison, index: int, cfg: AnalysisConfig, species: str) -> str:
+def _comparison_charts(item: ReportComparison, cfg: AnalysisConfig) -> tuple[str, str, str, str]:
     comp, figures = item.comparison, item.figures
     s = comp.summary
     up, down = s["up_rows"], s["down_rows"]
@@ -381,28 +395,32 @@ def _comparison_section(item: ReportComparison, index: int, cfg: AnalysisConfig,
         ),
         _figure(
             figures.get("all_heatmap"), "差异蛋白热图",
-            f"<p>显著差异蛋白组共 {up + down:,} 个，含 {up:,} 个上调和 {down:,} 个下调。"
-            "每行一个蛋白组，每列一个样本。按行对 log₂ 定量值计算 Z-score（色标 −2 至 2）。"
+            f"<p>显著差异蛋白共 {up + down:,} 个，含 {up:,} 个上调和 {down:,} 个下调。"
+            "每行一个蛋白，每列一个样本。按行对 log₂ 定量值计算 Z-score（色标 −2 至 2）。"
             "红色表示相对较高，蓝色表示相对较低，灰色表示缺失。</p>",
             width_percent=float(figures.get("volcano", {}).get("paired_heatmap_width", 100)),
         ) or _notice("没有符合差异阈值的蛋白组可生成热图。"),
     ], "paired-differential")
 
-    enrichment = []
-    for direction, word in (("up", "上调"), ("down", "下调")):
-        for kind in ("go", "kegg"):
-            enrichment.append(_figure(figures.get(f"{direction}_{kind}"), f"{word}候选 · {kind.upper()} 富集"))
-    drawn_enrichment = [card for card in enrichment if card]
-    if drawn_enrichment:
-        engine = next((r["engine"] for r in comp.enrichment.values() if r.get("engine")), cfg.enrichment_mode)
-        caption = f'<p class="muted">富集引擎：{_esc(engine)}（<i>{_esc(species)}</i>）。</p>'
-        if cfg.enrichment_mode == "david":
-            caption += (f'<p class="muted">上下调名单含组特异检出，按原始 EASE P &lt; {cfg.enrichment_fdr} '
-                        f'筛选，每类最多展示 {cfg.enrichment_top_n} 项。未达到阈值的类别不绘图。</p>')
-        enrich_html = caption + _grid(drawn_enrichment, "enrich-grid single" if len(drawn_enrichment) == 1 else "enrich-grid")
-    else:
-        messages = list(dict.fromkeys(r["message"] for r in comp.enrichment.values() if r.get("message")))
-        enrich_html = _notice(" ".join(messages) or "本比较未生成 GO / KEGG 富集气泡图。")
+    significant, _ = enrichment_rows(comp.enrichment, cfg.enrichment_fdr)
+    enrichment = {}
+    for kind in ("go", "kegg"):
+        cards = [_figure(figures.get(f"{direction}_{kind}"), f"{word}候选 · {kind.upper()} 富集")
+                 for direction, word in (("up", "上调"), ("down", "下调"))]
+        cards = [card for card in cards if card]
+        counts = [sum(row[0] == word and (row[1] == "KEGG") == (kind == "kegg") for row in significant)
+                  for word in ("上调", "下调")]
+        processed = all(result.get("status") in {"complete", "empty"} for result in comp.enrichment.values())
+        if cards:
+            caption = (f"<p>按原始 P &lt; {cfg.enrichment_fdr:g} 筛选，上调方向有 {counts[0]} 条显著结果，"
+                       f"下调方向有 {counts[1]} 条。完整条目见富集汇总表。</p>")
+            enrichment[kind] = caption + _grid(cards, "enrich-grid single" if len(cards) == 1 else "enrich-grid")
+        elif processed and not any(counts):
+            enrichment[kind] = _notice(f"上调和下调方向均无 {kind.upper()} 条目达到原始 P < {cfg.enrichment_fdr:g}。"
+                                       "筛选前条目可在汇总 Excel 中查看。")
+        else:
+            messages = list(dict.fromkeys(r["message"] for r in comp.enrichment.values() if r.get("message")))
+            enrichment[kind] = _notice(" ".join(messages) or f"本比较未生成 {kind.upper()} 富集图。")
 
     networks = []
     for direction, word in (("up", "上调"), ("down", "下调")):
@@ -447,13 +465,17 @@ def _comparison_section(item: ReportComparison, index: int, cfg: AnalysisConfig,
         messages = list(dict.fromkeys(comp.ppi[d]["message"] for d in ("up", "down") if comp.ppi.get(d, {}).get("message")))
         ppi_html = _notice(" ".join(messages) or "本比较未生成蛋白互作网络图。")
 
-    return _section(
-        f"comparison-{index}", comp.label,
-        f'<div class="subsection"><h3>差异分析</h3>{chart_pair}</div>'
-        f'<div class="subsection" id="go-{index}"><h3>功能通路</h3>{enrich_html}</div>'
-        f'<div class="subsection" id="ppi-{index}"><h3>蛋白互作网络（PPI）</h3>{ppi_html}</div>',
-        "comparison-section",
-    )
+    return chart_pair, enrichment["go"], enrichment["kegg"], ppi_html
+
+
+def _navigation_link(anchor, label):
+    return f'<a href="#{anchor}">{_esc(label)}</a>'
+
+
+def _navigation_menu(label, links):
+    children = "".join(_navigation_link(anchor, title) for anchor, title in links)
+    return (f'<details class="section-nav"><summary>{_esc(label)}</summary>'
+            f'<div class="section-nav-links">{children}</div></details>')
 
 
 def generate_v12_report(
@@ -463,13 +485,12 @@ def generate_v12_report(
     cfg: AnalysisConfig,
     batch_figures: dict[str, dict[str, Any]],
     comparisons: list[ReportComparison],
-    summary_book: Path | None,
+    *,
+    peptides_available: bool,
 ) -> Path:
     """Render one offline report for all selected comparisons in a run."""
     species = cfg.species_latin or ds.species.get("latin", "")
-    species_cn = cfg.species_cn or ds.species.get("cn", "")
-    prefix = f"{species_cn} " if species_cn and "未自动" not in species_cn else ""
-    title = cfg.project_title.strip() or f"{prefix}DIA 蛋白组分析报告"
+    title = "DIA 蛋白质组分析"
     batch_id = (ds.run_uuid[:8].upper() if ds.run_uuid else ds.project_name[:12]) or "SN20"
     groups = Counter(table.sample_groups)
     group_names = " · ".join(f"{_esc(group)}（{count}）" for group, count in groups.items())
@@ -480,80 +501,14 @@ def generate_v12_report(
 
     engine = audit.get("engine", "Spectronaut")
     source_label = engine + " " + str(audit.get("engine_version") or "").removeprefix(engine).strip()
-    files = ReportFiles()
-    files.add(0, "样本分组.csv", csv_bytes([
-        ["样本", "组别", "输入列"],
-        *[(name, group, Path(col).name) for name, group, col in
-          zip(table.sample_names, table.sample_groups, table.raw_columns)],
-    ]))
-    columns = [ds.raw_sample_columns.index(col) for col in table.raw_columns]
-
-    def input_rows():
-        yield ["Protein.Group", "Genes", *table.sample_names]
-        for accession, gene, row in zip(ds.protein_group_ids, ds.gene_ids, ds.matrix):
-            yield [accession, gene, *(row[i] if math.isfinite(row[i]) else "" for i in columns)]
-
-    files.add(1, "过滤前蛋白定量矩阵.csv", csv_bytes(input_rows()))
-    log = {
-        "项目": ds.project_name, "批次": ds.run_uuid, "生成时间": datetime.now().isoformat(timespec="seconds"),
-        "报告软件": f"Report PASS {VERSION}", "物种": species, "输入类型": ds.source_kind, "输入文件": Path(ds.source_path).name,
-        "上游参数": {key: audit.get(key) for key in (
-            "engine", "engine_version", "filter_rule", "input_file", "workflow_name", "lfq_method", "normalization", "imputation", "analysis_date"
-        )},
-        "下游参数": {key: getattr(cfg, key) for key in (
-            "remove_contaminants", "remove_irt", "remove_decoys", "cross_run_norm", "min_nonzero_per_group",
-            "min_specific_replicates", "ttest_method", "significance_metric", "p_threshold", "up_fc", "down_fc",
-            "enrichment_mode", "enrichment_fdr", "enrichment_top_n", "enable_ppi", "ppi_score_threshold", "ppi_max_genes"
-        )},
-        "过滤前蛋白组": len(ds.protein_group_ids), "过滤后蛋白组": len(table.accessions),
-        "比较": [], "说明": "输入矩阵仅含入选样本。组特异检出不参与 t 检验。校验清单不含自身。",
-    }
-    if summary_book:
-        files.output(3, summary_book, "")
+    files = ReportFiles(output_html.parent)
     files.figures(batch_figures)
-    for idx, item in enumerate(comparisons, 1):
-        comp = item.comparison
-        prefix = f"{idx:02d}-{safe_label(comp.label)}_" if len(comparisons) > 1 else ""
-        log["比较"].append({
-            "名称": comp.label, "统计": comp.summary,
-            "富集": {k: {f: v.get(f) for f in ("engine", "status")} for k, v in comp.enrichment.items()},
-            "PPI": {k: {f: comp.ppi.get(k, {}).get(f) for f in
-                         ("database", "renderer", "status", "submitted", "node_count", "edge_count")}
-                    for k in ("up", "down")},
-        })
-        for key, path in item.workbooks.items():
-            if path:
-                files.output({"ppi": 5, "enrichment": 4}.get(key, 3), path, prefix)
-        files.figures(item.figures, prefix)
-        if cfg.enrichment_mode != "none":
-            for label, mask in (
-                ("上调候选", comp.up_mask | comp.case_specific_mask),
-                ("下调候选", comp.down_mask | comp.control_specific_mask),
-                ("背景候选", comp.keep_mask | comp.case_specific_mask | comp.control_specific_mask),
-            ):
-                rows = [["Protein accession", "Gene", "组特异"]]
-                for i in mask.nonzero()[0]:
-                    specific = comp.case_specific_mask[i] or comp.control_specific_mask[i]
-                    rows.append([table.primary_accessions[i], table.primary_genes[i], "是" if specific else "否"])
-                files.add(4, prefix + label + ".csv", csv_bytes(rows))
-        for direction in ("up", "down"):
-            genes = comp.ppi.get(direction, {}).get("submitted_genes")
-            if genes:
-                files.add(5, prefix + "STRING_" + direction + ".csv", csv_bytes([["Gene"], *[[g] for g in genes]]))
-    if ds.run_identifications:
-        fields = list(ds.run_identifications[0])
-        files.add(1, "单针鉴定统计.csv", csv_bytes([fields, *[
-            [Path(str(r.get(k, ""))).name if k in {"FileName", "Run"} else r.get(k, "") for k in fields]
-            for r in ds.run_identifications]]))
-    if cfg.enrichment_mode == "david":
-        log["DAVID 条目筛选"] = f"原始 EASE P < {cfg.enrichment_fdr}，每类别最多 {cfg.enrichment_top_n} 项"
-    files.add(0, "分析记录.json", json.dumps(log, indent=2, ensure_ascii=False, default=str).encode("utf-8"))
-    b64_zip, meta, center = files.finish()
-
+    for item in comparisons:
+        files.figures(item.figures, item.pdf_suffix)
+    b64_zip, meta = files.finish()
 
     stats_rows = []
-    anchors = []
-    comparison_html = []
+    differential, go_results, kegg_results, networks = [], [], [], []
     for index, item in enumerate(comparisons, 1):
         comp = item.comparison
         anchor = f"comparison-{index}"
@@ -562,10 +517,12 @@ def generate_v12_report(
             "kept_rows", "up_rows", "down_rows", "final_up_rows", "final_down_rows"
         ))
         stats_rows.append(f'<tr><th scope="row"><a href="#{anchor}">{_esc(comp.label)}</a></th>{numbers}</tr>')
-        anchors.append((anchor, comp.label + " 差异分析"))
-        if len(comparisons) == 1:
-            anchors.extend([(f"go-{index}", "功能富集"), (f"ppi-{index}", "PPI 互作网络")])
-        comparison_html.append(_comparison_section(item, index, cfg, species))
+        chart, go, kegg, ppi = _comparison_charts(item, cfg)
+        label = f"<h3>{_esc(comp.label)}</h3>"
+        differential.append(f'<div id="{anchor}" class="subsection">{label}{chart}</div>')
+        compare_label = label if len(comparisons) > 1 else ""
+        for block, body in ((go_results, go), (kegg_results, kegg), (networks, ppi)):
+            block.append(f'<div class="subsection">{compare_label}{body}</div>')
     columns = ("比较", "进入常规比较", "常规上调", "常规下调", "最终上调", "最终下调")
     headers = "".join(f'<th scope="col">{name}</th>' for name in columns)
     overview = f"""<section id="overview">
@@ -581,34 +538,43 @@ def generate_v12_report(
 </div></section>"""
 
     protein = _figure(
-        batch_figures.get("id_protein"), "蛋白组检出数量",
-        f"<p>展示本次纳入分析的 {n_samples} 份样本。Total 为全部入选样本去重检出的蛋白组数。</p>",
+        batch_figures.get("id_protein"), "蛋白检出数量",
+        f"<p>展示本次纳入分析的 {n_samples} 份样本。Total 为全部入选样本去重检出的蛋白数。</p>",
     )
     peptide = _figure(
         batch_figures.get("id_peptide"), "肽段检出数量",
         ("<p>按配套 DIA-NN 前体矩阵的正值去重统计未修饰序列。Total 为输入批次的并集。</p>"
          if engine == "DIA-NN" else "<p>单样本肽段数来自 Spectronaut 的鉴定记录。Total 为上游批次去重定量肽段数（有该值时显示）。</p>"),
     ) or _notice("输入未提供可用的肽段检出数量。")
-    detection = _section("detection", "蛋白组与肽段检出", _grid([protein, peptide], "detection-grid"))
-    qc = "".join(
-        _section(key, label, _grid([_qc_card(item, key) for item in comparisons], "qc-grid"))
-        for key, label in (("pcc", "Pearson 相关性热图（PCC）"), ("pca", "PCA 主成分分析"))
+    detection = _section(
+        "database-search", "数据库检索",
+        '<div id="detection" class="subsection search-detection"><h3>蛋白与肽段检出</h3>'
+        + _grid([protein, peptide], "detection-grid") + "</div>",
     )
-    boxplot = _section("boxplots", "箱线图", _figure(
+    qc_cards = [_qc_card(item, key) for item in comparisons for key in ("pcc", "pca")]
+    repeatability = ('<div id="pcc" class="subsection"><h3>样品重复性检验</h3>'
+                     + _grid(qc_cards, "qc-grid") + "</div>")
+    boxplot = ('<div id="boxplots" class="subsection"><h3>强度值分布</h3>' + _figure(
         batch_figures.get("intensity"), "样本信号强度",
         f"<p>{n_samples} 份样本按组着色。箱体中线为各样本 log₁₀ 正值强度的中位数。</p>",
         css_class="signal-boxplot",
-    ))
-
-    nav_items = [
-        ("overview", "数据概览"), ("detection", "蛋白与肽段检出"), ("pcc", "PCC 与 PCA"),
-        ("boxplots", "箱线图"), *anchors, ("downloads", "附件中心"),
-    ]
-    nav = "".join(f'<a href="#{anchor}">{_esc(label)}</a>' for anchor, label in nav_items)
-    downloads = center + f'<footer><span>Report PASS · {_esc(batch_id)} · 离线报告</span><a href="#overview">返回首页 ↑</a></footer></section>'
-
-    zip_name = f"{safe_label(output_html.stem)}_附件.zip"
-    data_json = json.dumps({"meta": meta, "zipName": zip_name}, ensure_ascii=False).replace("<", "\\u003c")
+    ) + "</div>")
+    quant = _section("quantification", "定量分析", f'<div class="quant-grid">{repeatability}{boxplot}</div>')
+    screening = _section("screening", "差异蛋白筛选", "".join(differential), "comparison-section")
+    enrichment = _section("enrichment", "差异蛋白功能富集分析",
+                          '<div class="subsection" id="go"><h3>GO 富集</h3>' + "".join(go_results) + "</div>"
+                          + '<div class="subsection" id="kegg"><h3>KEGG 富集</h3>' + "".join(kegg_results) + "</div>",
+                          "comparison-section")
+    ppi_html = _section("ppi", "蛋白互作网络（PPI）", "".join(networks))
+    nav = "".join([
+        _navigation_link("overview", "数据概览"), _navigation_link("database-search", "数据库检索"),
+        _navigation_menu("定量分析", [("pcc", "样品重复性检验"), ("boxplots", "强度值分布")]),
+        _navigation_link("screening", "差异蛋白筛选"),
+        _navigation_menu("差异蛋白功能富集分析", [("go", "GO 富集"), ("kegg", "KEGG 富集")]),
+        _navigation_link("ppi", "PPI 互作网络"), _navigation_link("downloads", "附件中心"),
+    ])
+    downloads = folder_guide(peptides_available) + f'<footer><span>Report PASS · {_esc(batch_id)}</span><a href="#overview">返回首页 ↑</a></footer></section>'
+    data_json = json.dumps({"meta": meta}, ensure_ascii=False).replace("<", "\\u003c")
     output_html.write_text(f"""<!DOCTYPE html>
 <html lang="zh-CN"><head>
 <meta charset="utf-8"/>
@@ -616,10 +582,10 @@ def generate_v12_report(
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>{_esc(title)}</title><style>{V12_CSS}</style></head>
 <body><div class="layout">
-<aside class="sidebar"><a class="brand" href="#overview"><b>Report<span>PASS</span></b><small>客户分析报告</small></a>
-<nav aria-label="报告目录">{nav}</nav><div class="sidebar-foot"><b>{_esc(batch_id)}</b><span>{datetime.now():%Y.%m.%d} · 离线报告</span></div></aside>
-<main><div class="utility"><span>V12 离线报告</span><a class="btn" href="#downloads">附件中心 · {len(meta)} ↓</a></div>
-{overview}{detection}<div class="qc-pair">{qc}</div>{boxplot}{''.join(comparison_html)}{downloads}
+<aside class="sidebar"><a class="brand" href="#overview"><b>Report <span>PASS</span></b></a>
+<nav aria-label="报告目录">{nav}</nav><div class="sidebar-foot"><b>{_esc(batch_id)}</b><span>{datetime.now():%Y.%m.%d}</span></div></aside>
+<main>
+{overview}{detection}{quant}{screening}{enrichment}{ppi_html}{downloads}
 </main></div>
 <dialog aria-labelledby="figure-title" id="figure-dialog">
 <div class="dialog-bar"><h2 id="figure-title"></h2><div><button id="zoom">原始尺寸</button> <button data-close>关闭 ×</button></div></div>

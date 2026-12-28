@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import json
 import re
 from datetime import datetime
+from tempfile import TemporaryDirectory
 from pathlib import Path
 from uuid import uuid4
 from typing import Any, Callable
@@ -19,10 +19,8 @@ from analysis_engine import (
 from cytoscape_ppi import CytoscapeSession
 from enrichment_ppi import query_string_ppi, run_enrichment_for_direction
 from excel_export import (
-    export_centered_workbook,
     export_de_workbook,
     export_enrichment_workbook,
-    export_multi_comparison_summary,
     export_ppi_workbook,
 )
 from figures import (
@@ -35,6 +33,7 @@ from figures import (
     draw_ppi_network,
     draw_volcano_plot,
 )
+from report_delivery import FOLDERS, DE, ENRICHMENT, PPI, export_inputs
 from report_v12 import ReportComparison, generate_v12_report
 from report_dataset import ReportDataset
 from report_io import load_report_source
@@ -45,7 +44,7 @@ class CancelledError(Exception):
 
 
 def _safe_name(text: str, max_len: int = 36) -> str:
-    cleaned = re.sub(r'[\\/:*?"<>|]+', "_", text).strip(" ._") or "comparison"
+    cleaned = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", text).strip(" ._") or "comparison"
     return cleaned[:max_len].rstrip(" ._") or "comparison"
 
 
@@ -128,7 +127,48 @@ def run_report_pipeline(
     progress: Callable[[str, int, str], None] = lambda *_: None,
     cancelled: Callable[[], bool] = lambda: False,
 ) -> dict[str, Any]:
-    """Execute full Spectronaut analysis pipeline and return structured deliverable paths."""
+    """Create a complete delivery and keep intermediate artifacts in temporary storage."""
+    out_base = Path(output_root).expanduser().resolve()
+    if not out_base.is_dir():
+        raise ValueError(f"输出目录不存在：{out_base}")
+    with TemporaryDirectory(prefix=".report-pass-", dir=out_base) as pending:
+        staging = Path(pending)
+        workspace = staging / "work"
+        result = _run_report_pipeline(source_path, staging, cfg, workspace=workspace,
+                                      dataset=dataset, progress=progress, cancelled=cancelled)
+        if cancelled():
+            raise CancelledError("用户取消了分析任务。")
+        staged = Path(result["run_dir"])
+        destination = out_base / staged.name
+        try:
+            staged.rename(destination)
+        except FileExistsError:
+            destination = out_base / f"{staged.name}_{uuid4().hex[:8]}"
+            staged.rename(destination)
+
+        def move_path(value):
+            return str(destination / Path(value).relative_to(staged))
+
+        result["run_dir"] = str(destination)
+        result["report_html"] = move_path(result["report_html"])
+        for item in result["deliverables"]:
+            for key in ("dir", "de_excel", "enrichment_excel", "ppi_excel", "report_html"):
+                item[key] = move_path(item[key])
+    progress("done", 100, "分析完成，已生成网页及五个交付文件夹。")
+    return result
+
+
+def _run_report_pipeline(
+    source_path: str | Path,
+    output_root: str | Path,
+    cfg: AnalysisConfig,
+    *,
+    workspace: Path,
+    dataset: ReportDataset | None = None,
+    progress: Callable[[str, int, str], None] = lambda *_: None,
+    cancelled: Callable[[], bool] = lambda: False,
+) -> dict[str, Any]:
+
 
     def check_cancel() -> None:
         if cancelled():
@@ -151,28 +191,30 @@ def run_report_pipeline(
     progress("filtering", 12, "正在执行污染物/iRT 过滤与矩阵准备…")
     table = filter_and_prepare_table(ds, cfg)
 
+    project_name = cfg.project_title.strip() or ds.project_name
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    run_dir = out_base / f"{_safe_name(ds.project_name, 28)}_Report_{stamp}"
+    run_dir = out_base / f"{_safe_name(project_name, 28)}_Report_{stamp}"
     try:
         run_dir.mkdir()
     except FileExistsError:
         run_dir = out_base / f"{run_dir.name}_{uuid4().hex[:8]}"
         run_dir.mkdir()
 
-    # Write manifest / upstream audit JSON
-    (run_dir / "upstream_audit.json").write_text(
-        json.dumps(ds.upstream_audit, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    for folder, _ in FOLDERS:
+        (run_dir / folder).mkdir()
+    peptide_exported = export_inputs(run_dir, ds, table)
+    if not peptide_exported:
+        progress("inputs", 14, "输入未提供可匹配的肽段定量矩阵。")
 
     check_cancel()
     progress("global_qc", 16, "正在生成全样本检出柱状图和信号强度箱线图…")
-    g_dir = run_dir / "00_全样本质控"
+    g_dir = workspace / "batch"
     unique_groups = list(dict.fromkeys(table.sample_groups))
     protein, peptide = _compute_identification_bar_series(ds, table, unique_groups)
     batch_figures = {
         "id_protein": draw_group_identification_bar(
-            protein[0], protein[1], "Identified Protein Groups", g_dir,
-            stem="全样本_蛋白组检出数量", groups=protein[2],
+            protein[0], protein[1], "Identified Proteins", g_dir,
+            stem="全样本_蛋白检出数量", groups=protein[2],
         ),
         "intensity": draw_intensity_boxplot(
             table.matrix, table.primary_accessions, table.primary_genes,
@@ -188,6 +230,7 @@ def run_report_pipeline(
     report_comparisons: list[ReportComparison] = []
     deliverables: list[dict[str, Any]] = []
     n_comp = len(cfg.comparisons)
+    used_names = set()
     cy_session: CytoscapeSession | None = None
 
     try:
@@ -196,11 +239,14 @@ def run_report_pipeline(
             base_pct = 18 + int(76 * idx / n_comp)
             span_pct = max(10, int(76 / n_comp))
             comp_label = f"{case_g} vs {ctrl_g}"
-            comp_dir = run_dir if n_comp == 1 else (run_dir / _safe_name(f"{idx + 1:02d}_{case_g}_vs_{ctrl_g}", 32))
+            comp_dir = workspace / f"comparison-{idx + 1}"
+            pair_name = f"{_safe_name(case_g)}_vs_{_safe_name(ctrl_g)}"
+            if pair_name.casefold() in used_names:
+                pair_name = f"{pair_name}_{idx + 1}"
+            used_names.add(pair_name.casefold())
+            pdf_suffix = f"_{pair_name}" if n_comp > 1 else ""
             fig_dir = comp_dir / "figures"
-            tab_dir = comp_dir / "tables"
             fig_dir.mkdir(parents=True, exist_ok=True)
-            tab_dir.mkdir(parents=True, exist_ok=True)
 
             progress("stats", base_pct, f"[{comp_label}] 正在执行 ProMS PASS 差异统计与质控计算…")
             comp = run_comparison(table, case_g, ctrl_g, cfg)
@@ -373,32 +419,25 @@ def run_report_pipeline(
             check_cancel()
             progress("tables", base_pct + int(span_pct * 0.84), f"[{comp_label}] 正在导出 ProMS PASS 规范 Excel 数据表…")
             excel_paths: dict[str, Path] = {}
-            excel_paths["centered"] = export_centered_workbook(
-                tab_dir / f"蛋白定量与标准化表_{_safe_name(case_g)}_vs_{_safe_name(ctrl_g)}.xlsx",
-                ds, table, comp,
-            )
             excel_paths["de"] = export_de_workbook(
-                tab_dir / f"差异分析明细_{_safe_name(case_g)}_vs_{_safe_name(ctrl_g)}.xlsx",
+                run_dir / DE / f"差异分析明细_{pair_name}.xlsx",
                 table, comp, cfg,
             )
-            if enr_up["go_all"] or enr_up["kegg_all"] or enr_dn["go_all"] or enr_dn["kegg_all"]:
-                excel_paths["enrichment"] = export_enrichment_workbook(
-                    tab_dir / f"GO与KEGG富集汇总_{_safe_name(case_g)}_vs_{_safe_name(ctrl_g)}.xlsx",
-                    comp.enrichment,
-                )
-            if comp.ppi.get("status") == "complete":
-                excel_paths["ppi"] = export_ppi_workbook(
-                    tab_dir / f"PPI互作网络明细_{_safe_name(case_g)}_vs_{_safe_name(ctrl_g)}.xlsx",
-                    comp.ppi,
-                )
+            excel_paths["enrichment"] = export_enrichment_workbook(
+                run_dir / ENRICHMENT / f"GO与KEGG富集汇总_{pair_name}.xlsx",
+                comp.enrichment, cutoff=cfg.enrichment_fdr, label=comp.label,
+            )
+            excel_paths["ppi"] = export_ppi_workbook(
+                run_dir / PPI / f"PPI互作网络明细_{pair_name}.xlsx",
+                comp.ppi, label=comp.label,
+            )
 
-            report_comparisons.append(ReportComparison(comp, fig_paths, excel_paths))
+            report_comparisons.append(ReportComparison(comp, fig_paths, pdf_suffix))
 
             deliverables.append({
                 "label": comp_label,
-                "dir": str(comp_dir),
+                "dir": str(run_dir),
                 "de_excel": str(excel_paths["de"]),
-                "centered_excel": str(excel_paths["centered"]),
                 "enrichment_excel": str(excel_paths.get("enrichment", "")),
                 "ppi_excel": str(excel_paths.get("ppi", "")),
                 "summary": comp.summary,
@@ -410,19 +449,11 @@ def run_report_pipeline(
         if cy_session is not None:
             cy_session.close()
 
-    multi_excel = ""
-    if len(report_comparisons) > 1:
-        progress("tables", 96, "正在汇总多组比较总表…")
-        m_path = export_multi_comparison_summary(
-            run_dir / "多组比较总汇总.xlsx", table, [item.comparison for item in report_comparisons]
-        )
-        multi_excel = str(m_path)
-
     check_cancel()
-    progress("report", 98, "正在生成 V12 整合离线报告…")
+    progress("report", 98, "正在生成网页与独立 PDF…")
     report_html = generate_v12_report(
-        run_dir / f"{_safe_name(ds.project_name)}_分析报告_V12.html",
-        ds, table, cfg, batch_figures, report_comparisons, Path(multi_excel) if multi_excel else None,
+        run_dir / f"{_safe_name(project_name, 90)}_Results.html",
+        ds, table, cfg, batch_figures, report_comparisons, peptides_available=peptide_exported,
     )
     for item in deliverables:
         item["report_html"] = str(report_html)
@@ -430,16 +461,12 @@ def run_report_pipeline(
     result_manifest = {
         "report_html": str(report_html),
         "run_dir": str(run_dir),
-        "project_name": ds.project_name,
+        "project_name": project_name,
         "source_path": ds.source_path,
         "generated_at": datetime.now().isoformat(),
-        "multi_summary_excel": multi_excel,
         "deliverables": deliverables,
+        "peptides_available": peptide_exported,
     }
-    (run_dir / "run_summary.json").write_text(
-        json.dumps(result_manifest, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
-    progress("done", 100, "分析完成，已生成 1 份 V12 整合报告及配套数据表。")
     return result_manifest
 
 

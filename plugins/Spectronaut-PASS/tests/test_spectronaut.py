@@ -138,6 +138,12 @@ def _make_synthetic_bps_zip(dest: Path) -> Path:
             "11111111-2222-3333-4444-555555555555,demo_mouse_dia,com.bruker.lsms.mbr,f1a96b3f,dia-PASEF-LFQ Spectronaut® 20 Quant,1\n",
         )
         zf.writestr("summary-results.proteinpgquantity.parquet", pq_bytes)
+        precursor = io.BytesIO()
+        pq.write_table(pa.table({"stripped_sequence": ["PEPTIDE"],
+                                **{col.replace("_pg_quantity", "_precursor_quantity"): [float(i + 1)]
+                                   for i, col in enumerate(sample_cols)}}), precursor)
+        zf.writestr("summary-results.peptideprecursorquantity.parquet", precursor.getvalue(),
+                    compress_type=zipfile.ZIP_DEFLATED)
         zf.writestr("spectronaut-combine.spectronautreports.zip", nested_bytes)
     return dest
 
@@ -241,7 +247,19 @@ class SpectronautTests(unittest.TestCase):
             report_path = Path(deliv["report_html"])
             self.assertTrue(report_path.is_file())
             self.assertTrue(Path(deliv["de_excel"]).is_file())
-            self.assertTrue(Path(deliv["centered_excel"]).is_file())
+            from report_delivery import FOLDERS
+            self.assertTrue(report_path.name.endswith("_Results.html"))
+            self.assertEqual({p.name for p in report_path.parent.iterdir() if p.is_dir()},
+                             {name for name, _ in FOLDERS})
+            self.assertTrue((report_path.parent / "01_原始数据" / "report_proteins_matrix.tsv").is_file())
+            peptide_rows = (report_path.parent / "01_原始数据" / "report_peptides_matrix.tsv").read_text(encoding="utf8").splitlines()
+            self.assertEqual(peptide_rows[0].split("\t"),
+                             ["stripped_sequence", *(c.replace("_pg_quantity", "_precursor_quantity")
+                                                     for c in table.raw_columns)])
+            self.assertEqual(peptide_rows[1].split("\t"), ["PEPTIDE", "1.0", "2.0", "3.0", "4.0", "5.0", "6.0"])
+
+            self.assertTrue(Path(deliv["enrichment_excel"]).is_file())
+            self.assertTrue(Path(deliv["ppi_excel"]).is_file())
 
             # Validate embedded ZIP & raw-deflate byte offsets inside V12 HTML!
             html = report_path.read_text(encoding="utf-8")
@@ -258,11 +276,15 @@ class SpectronautTests(unittest.TestCase):
 
             with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
                 self.assertIsNone(zf.testzip())
-                self.assertIn('id="findfile"', html)
+                self.assertNotIn('id="findfile"', html)
                 self.assertNotIn('id="trace"', html)
                 self.assertIn("附件中心", html)
                 self.assertFalse(any(n.lower().endswith((".png", ".svg", ".d")) or ".d/" in n.lower() for n in zf.namelist()))
-                self.assertTrue(any(n.endswith("文件校验清单.csv") for n in zf.namelist()))
+                self.assertTrue(all(n.endswith(".pdf") for n in zf.namelist()))
+                self.assertIn('id="kegg"', html)
+                self.assertEqual(len(list(report_path.parent.rglob("*.csv"))), 1)
+                for n in zf.namelist():
+                    self.assertEqual(zf.read(n), (report_path.parent / n).read_bytes())
                 buttons = re.findall(r'class="getpdf" data-file="(\d+)"', html)
                 self.assertEqual(len(buttons), html.count("<figure "))
                 self.assertGreater(len(buttons), 3)
@@ -301,20 +323,20 @@ class SpectronautTests(unittest.TestCase):
             self.assertEqual(list(Path(result["run_dir"]).rglob("*.html")), [report])
             self.assertEqual([item["label"] for item in result["deliverables"]], ["B vs A", "C vs B"])
             self.assertEqual({item["report_html"] for item in result["deliverables"]}, {str(report)})
-            self.assertTrue(Path(result["multi_summary_excel"]).is_file())
+            self.assertEqual(len(list(report.parent.rglob("*.xlsx"))), 6)
             page = report.read_text(encoding="utf-8")
             self.assertIn('href="#comparison-1">B vs A', page)
             self.assertIn('href="#comparison-2">C vs B', page)
             payload = re.search(r'<script id="payload"[^>]*>([^<]+)</script>', page)
             with zipfile.ZipFile(io.BytesIO(base64.b64decode(payload.group(1)))) as archive:
                 pn = [Path(entry).name for entry in archive.namelist() if entry.endswith(".pdf")]
-                self.assertEqual(sum(name.startswith("全样本_") for name in pn), 3)
+                self.assertEqual(sum(name.startswith(("01_", "02_", "05_")) for name in pn), 3)
                 self.assertEqual(len(pn), page.count('<figure '))
                 self.assertEqual(len(pn), len(set(pn)))
-                for prefix in ("01-B vs A_", "02-C vs B_"):
-                    self.assertEqual(sum(name.startswith((prefix + "01_", prefix + "02_")) for name in pn), 2)
+                for suffix in ("_B_vs_A.pdf", "_C_vs_B.pdf"):
+                    self.assertEqual(sum(name.startswith(("03_", "04_")) and name.endswith(suffix) for name in pn), 2)
                 self.assertFalse(any(name.endswith((".png", ".svg")) for name in archive.namelist()))
-                blocked = r"RSD|^00[ab]_|^03_|^05_|^06_|^09_"
+                blocked = r"RSD|^00[ab]_|绘图数据|过滤审计|^run_summary|^upstream_audit|\.cys$"
                 self.assertFalse(any(re.search(blocked, f.name) for f in Path(result["run_dir"]).rglob("*")))
 
     @unittest.skipUnless((PLUGIN_ROOT / "cytoscape").is_dir(), "Portable Cytoscape is tested in the Windows package")

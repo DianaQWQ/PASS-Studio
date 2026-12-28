@@ -271,7 +271,7 @@ class DesktopApi:
                     self._job["status"] = "done"
                     self._job["stage"] = "done"
                     self._job["percent"] = 100
-                    self._job["message"] = "分析完成，已生成 V12 客户报告与 Excel 数据表。"
+                    self._job["message"] = "分析完成，已生成分析网页与五个交付文件夹。"
                     self._job["result"] = result
             except CancelledError:
                 with self._lock:

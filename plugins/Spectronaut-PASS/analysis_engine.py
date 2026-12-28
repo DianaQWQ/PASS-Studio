@@ -245,7 +245,7 @@ def filter_and_prepare_table(ds: ReportDataset, cfg: AnalysisConfig) -> Filtered
         col = item["column"]
         if col not in col_to_idx:
             raise ValueError(f"找不到样本列：{col}")
-        name = (item.get("name") or col).strip()
+        name = (item.get("name") or ds.sample_names[col_to_idx[col]]).strip()
         group = (item.get("group") or "").strip()
         if not name:
             raise ValueError(f"样本 {col} 缺少显示名称。")

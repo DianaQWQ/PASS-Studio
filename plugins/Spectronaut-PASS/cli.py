@@ -64,7 +64,7 @@ def main() -> int:
     p_run.add_argument("--output", type=Path, required=True)
     p_run.add_argument("--groups", type=Path, help="Sample grouping CSV (columns: column/name, group, included)")
     p_run.add_argument("--compare", action="append", required=True, help="Comparison pair Case:Control (repeatable)")
-    p_run.add_argument("--title", default="")
+    p_run.add_argument("--project-name", "--title", dest="title", default="", help="交付项目名称，用于命名 Results.html")
     p_run.add_argument("--species", default="", help="Latin species name, e.g. 'Mus musculus'")
     p_run.add_argument("--ttest", choices=["student", "welch"], default="student")
     p_run.add_argument("--sig", choices=["raw_p", "bh_fdr"], default="raw_p")

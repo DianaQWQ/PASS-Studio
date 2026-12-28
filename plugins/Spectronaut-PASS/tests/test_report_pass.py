@@ -1,4 +1,5 @@
 """Offline regression tests for automatic input routing."""
+import csv
 import sys
 import tempfile
 import unittest
@@ -10,6 +11,7 @@ sys.path[:0] = [str(root), str(root / 'runtime')]
 import pyarrow as pa
 import pyarrow.parquet as pq
 from report_io import load_report_source
+from report_delivery import RAW, export_inputs
 from spectronaut_io import dataset_summary_payload
 from pipeline import _compute_identification_bar_series
 from analysis_engine import AnalysisConfig, filter_and_prepare_table
@@ -41,6 +43,41 @@ class ReportPassTests(unittest.TestCase):
             self.assertEqual(peptides[1], [2,1,2,2,2])
             with self.assertRaises(ValueError):
                 load_report_source(folder/"report.pr_matrix.tsv")
+
+    def test_diann_downloads_use_selected_sample_names(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            samples = [f"heart_{name}_human.d" for name in ("C1", "C2", "P1", "P2", "P3")]
+            pg_header = ["Protein.Group", "Protein.Names", "N.Sequences", *samples]
+            pr_header = ["Stripped.Sequence", *reversed(samples)]
+            for name, header, values in (
+                ("pg", pg_header, ["A", "A_HUMAN", "1", "1.00", "", "3", "4", "5"]),
+                ("pr", pr_header, ["AAA", "5", "4", "3", "", "1.00"]),
+            ):
+                with (folder / f"report.{name}_matrix.tsv").open("w", newline="") as stream:
+                    csv.writer(stream, delimiter="\t").writerows([header, values])
+            ds = load_report_source(folder / "report.pg_matrix.tsv")
+            assignments = dataset_summary_payload(ds)["samples"]
+            assignments[0]["name"] = "Control-1"
+            assignments[1].pop("name")
+            assignments[-1]["included"] = False
+            cfg = AnalysisConfig([("P", "C")], assignments[::-1])
+            table = filter_and_prepare_table(ds, cfg)
+            (folder / RAW).mkdir()
+            self.assertTrue(export_inputs(folder, ds, table))
+            for kind, metadata, values in (
+                ("proteins", pg_header[:3], ["A", "A_HUMAN", "1"]),
+                ("peptides", pr_header[:1], ["AAA"]),
+            ):
+                with (folder / RAW / f"report_{kind}_matrix.tsv").open(encoding="utf8", newline="") as stream:
+                    rows = list(csv.reader(stream, delimiter="\t"))
+                self.assertEqual(rows, [
+                    [*metadata, samples[3], samples[2], samples[1], samples[0]],
+                    [*values, "4", "3", "", "1.00"],
+                ])
+            with (folder / RAW / "样本分组.csv").open(encoding="utf-8-sig", newline="") as stream:
+                rows = list(csv.DictReader(stream))
+            self.assertEqual([row["样本"] for row in rows], ["P2", "P1", "C2", "Control-1"])
 
     def test_long_format_dedup_and_filter(self):
         with tempfile.TemporaryDirectory() as temp:

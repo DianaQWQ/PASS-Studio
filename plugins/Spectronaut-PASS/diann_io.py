@@ -15,6 +15,7 @@ from spectronaut_io import (
 
 META = {"Protein.Group", "Protein.Ids", "Protein.Names", "Genes", "First.Protein.Description",
         "N.Sequences", "N.Proteotypic.Sequences", "Protein.Description", "Organism", "Proteotypic"}
+PRECURSOR_META = META | {"Stripped.Sequence", "Modified.Sequence", "Precursor.Charge", "Precursor.Id"}
 
 
 def is_pg_header(header):
@@ -109,6 +110,49 @@ def _long(path, progress):
     return list(runs), annotations, mat, quantity, rule
 
 
+def export_parquet_precursors(source, runs, target):
+    """Pivot real precursor quantities when no companion precursor matrix was supplied."""
+    parquet = pq.ParquetFile(source)
+    names = parquet.schema_arrow.names
+    quantity = next((c for c in ("Precursor.Quantity", "Precursor.Normalised", "Precursor.Normalized")
+                     if c in names), None)
+    if not quantity or not {"Run", "Precursor.Id"}.issubset(names):
+        return
+    annotation = [c for c in ("Protein.Group", "Protein.Ids", "Protein.Names", "Genes",
+                              "First.Protein.Description", "Proteotypic", "Stripped.Sequence",
+                              "Modified.Sequence", "Precursor.Charge", "Precursor.Id") if c in names]
+    filters = [next((c for c in (f"Global.{key}", key) if c in names), "")
+               for key in ("Q.Value", "PG.Q.Value")]
+    filters = [c for c in filters if c]
+    columns = ["Run", *annotation, *filters, quantity] + (["Decoy"] if "Decoy" in names else [])
+    run_idx = {name: idx for idx, name in enumerate(runs)}
+    precursors = {}
+    for batch in parquet.iter_batches(batch_size=65536, columns=columns):
+        data = batch.to_pydict()
+        for i, run in enumerate(data["Run"]):
+            column = run_idx.get(str(run or "").strip())
+            ident = data["Precursor.Id"][i]
+            if column is None or not ident:
+                continue
+            if "Decoy" in data and data["Decoy"][i] in (True, 1, "1", "True"):
+                continue
+            if any(data[c][i] is None or not 0 <= float(data[c][i]) <= .01 + 1e-9 for c in filters):
+                continue
+            value = _number(data[quantity][i])
+            if not value > 0:
+                continue
+            metadata = tuple(data[field][i] for field in annotation)
+            values = precursors.setdefault(metadata, [None] * len(runs))
+            if values[column] is not None and not math.isclose(values[column], value, rel_tol=1e-6):
+                raise ValueError("DIA-NN 长表存在重复前体定量值，请提供上游前体矩阵。")
+            values[column] = value
+    if precursors:
+        with target.open("w", encoding="utf-8", newline="") as stream:
+            writer = csv.writer(stream, delimiter="\t", lineterminator="\n")
+            writer.writerow([*annotation, *runs])
+            writer.writerows([*metadata, *values] for metadata, values in precursors.items())
+
+
 def _peptides(path, samples):
     by_run = [set() for _ in samples]
     with path.open(encoding="utf-8-sig", newline="") as f:
@@ -152,6 +196,8 @@ def load_diann(path, progress=lambda *_: None):
         raw_sample_columns=samples, sample_names=names, suggested_groups=suggest_sample_groups(names, samples),
         matrix=mat,
     )
+    if not long:
+        ds.diann_input_tables[str(path)] = {column: column for column in samples}
     audit = _build_upstream_audit(ds)
     prefix = path.name[:-len(".pg_matrix.tsv")] if path.name.lower().endswith(".pg_matrix.tsv") else path.stem
     log = parent / (prefix + ".log.txt")
@@ -174,6 +220,8 @@ def load_diann(path, progress=lambda *_: None):
             lookup = {_base(x): x for x in header}
             matched = [x if x in header else lookup[_base(x)] for x in samples]
             sets = _peptides(pr, matched)
+            if len(set(header)) == len(header) and set(header) - PRECURSOR_META == set(matched):
+                ds.diann_input_tables[str(pr)] = dict(zip(samples, matched))
             ds.run_identifications = [{"Run": _base(x), "Peptides": str(len(v))} for x, v in zip(samples, sets)]
             audit["peptides_quantified"] = len(set().union(*sets))
             audit["done_steps"].append("肽段按匹配前体矩阵中正值的 Stripped.Sequence 去重。")

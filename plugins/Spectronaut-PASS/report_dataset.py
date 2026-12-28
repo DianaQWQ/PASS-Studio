@@ -36,3 +36,4 @@ class ReportDataset:
     condition_setup: list[dict[str, str]] = field(default_factory=list)
     upstream_audit: dict[str, Any] = field(default_factory=dict)
     parquet_inventory: list[dict[str, Any]] = field(default_factory=list)
+    diann_input_tables: dict[str, dict[str, str]] = field(default_factory=dict)
