@@ -147,8 +147,8 @@ def build_python_plugin(src_root: Path, out_zip: Path, top_folder: str,
                         cytoscape_dir: Path | None = None) -> Path:
     """Prepare frontend and plugin-local dependencies in an isolated staging tree."""
     out_zip.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='plugin-build-', dir=out_zip.parent) as temp:
-        stage = Path(temp) / src_root.name
+    with tempfile.TemporaryDirectory(prefix='pb-', dir=out_zip.parent) as temp:
+        stage = Path(temp) / ('report' if cytoscape_dir is not None else src_root.name)
         shutil.copytree(src_root, stage, ignore=shutil.ignore_patterns(
             '__pycache__', 'node_modules', 'dist', 'runtime', '.git', '.work', '.venv', 'data', '_probe', '.qa', 'cytoscape'))
         if cytoscape_dir is not None:
