@@ -33,6 +33,8 @@ def version_key(tag: str) -> tuple[int, ...]:
 
 
 def prefix(tool: str) -> str:
+    if tool == 'pass-runtime':
+        return 'PASS-Runtime/'
     return '' if tool == 'pass-studio' else SPEC_BY_ID[tool]['releasePrefix']
 
 
@@ -48,6 +50,7 @@ def source_version(tool: str) -> str:
         return 'v' + json.loads(package.read_text(encoding='utf-8'))['version']
     path = {
         'pass-studio': 'studio.py',
+        'pass-runtime': 'core/runtime.py',
         'prosearch-pass': 'plugins/ProSearch-PASS/desktop.py',
         'dia-nn-pass': 'plugins/DIA-NN-PASS/engine.py',
         'proms-pass': 'plugins/ProMS-PASS/app/version.py',

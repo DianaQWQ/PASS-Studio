@@ -12,6 +12,7 @@ from datetime import datetime
 from pathlib import Path
 
 
+VERSION = '1.0.0'
 PYTHON_VERSION = '3.12.10'
 PYTHON_EMBED_URL = f'https://www.python.org/ftp/python/{PYTHON_VERSION}/python-{PYTHON_VERSION}-embed-amd64.zip'
 GET_PIP_URL = 'https://bootstrap.pypa.io/get-pip.py'
@@ -101,6 +102,7 @@ def inspect_shared_python(suite_root: Path) -> dict:
         'ready': ready,
         'portableReady': kind == 'portable' and has_mpl,
         'hasMatplotlib': has_mpl,
+        'release': meta.get('release',''),
         'path': str(py_dir) if py_dir else str(portable),
         'portableDir': str(portable),
         'pythonExe': str(py_dir / 'python.exe') if py_dir else '',

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import shutil
 import subprocess
 import sys
@@ -165,6 +166,37 @@ def build_python_plugin(src_root: Path, out_zip: Path, top_folder: str,
         return build_portable_zip(stage, out_zip, top_folder, extra_skip_dirs={'frontend_src', 'launcher'})
 
 
+def build_code_package(asset: Path, tag: str) -> Path | None:
+    """Create a small business archive with a per-file dependency manifest."""
+    if asset.suffix != '.zip':
+        return None
+    with zipfile.ZipFile(asset) as full:
+        paths = [p for p in full.namelist() if not p.endswith('/')]
+        roots = {p.split('/')[0] for p in paths}
+        if len(roots)!=1:
+            return None
+        root = roots.pop()
+        deps = {'runtime','cytoscape','python','python312','deps','jre','_internal'}
+        heavy = {p for p in paths if len(p.split('/'))>2 and p.split('/')[1].lower() in deps
+                 and not p.endswith(('/RECORD','/direct_url.json')) and '/runtime/bin/' not in p}
+        if not heavy:
+            return None
+        folder = asset.parent / asset.stem
+        folder.mkdir(exist_ok=True)
+        out = folder/f'PASS-code-{tag}.zip'
+        items = []
+        with zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED) as code:
+            for path in paths:
+                if path in heavy:
+                    with full.open(path) as stream:
+                        sha = hashlib.file_digest(stream,'sha256').hexdigest()
+                    items.append(dict(path=path.split('/',1)[1],size=full.getinfo(path).file_size,sha256=sha))
+                else:
+                    code.writestr(path,full.read(path))
+            code.writestr('pass-dependencies.json',json.dumps(dict(root=root,files=items)))
+    return out
+
+
 def publish_github_release(
     repo: str,
     tag: str,
@@ -192,7 +224,7 @@ def publish_github_release(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description='Build, checksum, and publish PASS suite Windows releases.')
-    parser.add_argument('tool', choices=['pass-studio', 'prosearch-pass', 'dia-nn-pass', 'prm-pass', 'proms-pass', 'spectronaut-pass'])
+    parser.add_argument('tool', choices=['pass-studio', 'pass-runtime', 'prosearch-pass', 'dia-nn-pass', 'prm-pass', 'proms-pass', 'spectronaut-pass'])
     parser.add_argument('version', help='Version tag, e.g. v0.3.0 or 1.6.6')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--publish', action='store_true', help='Build and publish from clean, synchronized main')
@@ -216,7 +248,20 @@ def main() -> int:
     repo = REPO
     release_dir = ROOT / '.work' / 'releases'
 
-    if args.tool == 'pass-studio':
+    if args.tool == 'pass-runtime':
+        from core.runtime import install_shared_python
+        title = f'PASS Runtime {tag}'
+        release_dir.mkdir(parents=True, exist_ok=True)
+        asset = release_dir / f'PASS-Runtime-{tag}-win64.zip'
+        with tempfile.TemporaryDirectory(dir=release_dir) as tmp:
+            install_shared_python(Path(tmp))
+            runtime = Path(tmp)/'runtime'/'python312'
+            manifest = runtime/'pass-runtime.json'
+            meta = json.loads(manifest.read_text(encoding='utf8'))
+            meta['release'] = tag
+            manifest.write_text(json.dumps(meta, ensure_ascii=False), encoding='utf8')
+            build_portable_zip(runtime, asset, 'python312')
+    elif args.tool == 'pass-studio':
         root = ROOT
         title = f'PASS Studio {tag}'
         asset = build_pyinstaller_onefile(
@@ -269,12 +314,18 @@ def main() -> int:
                                    cytoscape_dir=cy)
 
     sidecar = write_sha256_sidecar(asset)
+    files = [asset, sidecar]
+    if args.tool != 'pass-runtime':
+        code = build_code_package(asset,tag)
+        if code:
+            files.extend([code, write_sha256_sidecar(code)])
+            print('Code package:',code,code.stat().st_size)
     print(f'Asset:   {asset}')
     print(f'SHA-256: {sidecar.read_text(encoding="ascii").strip()}')
 
     if args.publish:
         check_publish(args.tool, tag, args.proms_package, built_from=commit)
-        publish_github_release(repo, release_tag, title, [asset, sidecar], commit, notes_file=args.notes_file)
+        publish_github_release(repo, release_tag, title, files, commit, notes_file=args.notes_file)
     else:
         print('Local build only. Use --check before publishing with --publish from main.')
     return 0

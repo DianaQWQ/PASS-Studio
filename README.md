@@ -1,10 +1,10 @@
-# PASS Studio v0.6.4
+# PASS Studio v0.7.0
 
 Report PASS（原 Spectronaut PASS）支持 DIA-NN 和 Spectronaut，统一输出 V12 离线报告和配套 Excel。完整便携套装包含 ProSearch PASS、DIA-NN PASS、PRM PASS、ProMS PASS 与 Report PASS。
 
 原有本地 AI 工作台、资料问答、模型管理和确认式原生分析工作流，同时统一 PRM PASS v1.7.0 的峰形分块显示、积分修订与报告导出。AI 模型使用本机 Strata 服务，模型权重及个人配置由本机管理。
 
-蛋白质组学统一桌面工具箱（Cage-Style Omics Desktop Toolbox）——便携单目录收纳所有自研插件与统一共享 Python 3.12 运行时，**工作站只需拷入单个 `PASS Studio.exe` 即可按需一键安装、SHA-256 校验、版本回滚与独立窗口启动**。
+蛋白质组学统一桌面工具箱（Cage-Style Omics Desktop Toolbox）——便携单目录收纳所有自研插件与统一共享 Python 3.12 运行时，**工作站只需拷入单个 `PASS Studio.exe` 即可按需一键安装、SHA-256 校验、单版本升级与独立窗口启动**。
 
 ## 统一源码仓库
 
@@ -35,11 +35,11 @@ python studio.py
 统一打包入口示例：
 
 ```powershell
-python scripts/release_tool.py pass-studio v0.6.4
+python scripts/release_tool.py pass-studio v0.7.0
 python scripts/release_tool.py prosearch-pass v0.4.8
 python scripts/release_tool.py dia-nn-pass v0.4.16 --diann-python-dir <嵌入式Python目录> --diann-deps <依赖目录>
 python scripts/release_tool.py prm-pass v1.7.0
-python scripts/release_tool.py spectronaut-pass v2.1.0 --cytoscape-dir <Cytoscape便携目录>
+python scripts/release_tool.py spectronaut-pass v2.1.1 --cytoscape-dir <Cytoscape便携目录>
 python scripts/release_tool.py proms-pass v2026.12.03.1 --proms-package <已验证的便携包目录>
 ```
 
@@ -60,11 +60,11 @@ python scripts/bundle_suite.py --python-runtime D:\PASS\runtime\python312 --outp
 
 ## 工作站极简部署（便携单目录模式）
 
-1. 在工作站新建任意目录，例如 `D:\PASS\`，仅拷入一个 [PASS Studio v0.6.4.exe](https://github.com/DianaQWQ/PASS-Studio/releases/latest) 并双击运行。
+1. 在工作站新建任意目录，例如 `D:\PASS\`，仅拷入一个 [PASS Studio v0.7.0.exe](https://github.com/DianaQWQ/PASS-Studio/releases/latest) 并双击运行。
 2. PASS Studio 会自动启用**便携单目录模式**，所有文件全部收敛在同级目录下，绝不散落到 C 盘或系统目录：
    ```text
    D:\PASS\
-   ├── PASS Studio v0.6.4.exe    # 唯一入口程序
+   ├── PASS Studio v0.7.0.exe    # 唯一入口程序
    ├── config\                   # toolbox.json / appearance.json / DPAPI 加密 Token / 图标缓存
    ├── runtime\python312\        # 统一共享便携 Python 3.12（含 matplotlib，一键自动部署）
    └── plugins\                  # 按需下载的独立插件与历史版本（自带 pass-plugin.json）
@@ -80,7 +80,7 @@ python scripts/bundle_suite.py --python-runtime D:\PASS\runtime\python312 --outp
 ## 核心能力
 
 - **统一共享便携 Python 3.12 运行时**：`PRM PASS` 与 `Report PASS` 共用 `runtime\python312\pythonw.exe`（自动配置 `matplotlib/numpy/pillow`），工作站无需安装系统 Python，且支持运行态绿灯、窗口前置唤醒与进程日志。
-- **插件化架构与版本回滚**：每个插件包独立安装并生成 `pass-plugin.json`，支持多版本保留与一键回滚。
+- **托管插件单版本更新**：每个插件包独立安装并生成 `pass-plugin.json`，更新成功后自动移除旧版。
 - **共享引擎与全局外观联动**：一次配置 `FragPipe`、`MaxQuant`、`SkylineCmd`、`FASTA`、`Rscript` 与 Cage 14 套 WCAG 主题，启动子工具时自动注入 `PASS_*` 环境变量与 `PASS_APPEARANCE_FILE`。
 - **工具箱自更新 + 拖拽排序 + 隐藏恢复 + 真实 `.exe` 图标提取**。
 - **统一发版脚本**：内置 [scripts/release_tool.py](scripts/release_tool.py)，一条命令完成全套件打包、`.sha256` 生成与 GitHub Release 发布。
@@ -88,3 +88,11 @@ python scripts/bundle_suite.py --python-runtime D:\PASS\runtime\python312 --outp
 ## 致谢
 
 前端视觉设计令牌、WCAG 14 主题引擎与 Windows DWM 标题栏同步架构参考自 [Claude Cage](https://github.com/d0k3/cage)（MIT License）。
+
+### v0.7.0 更新中心
+
+一键更新按共享运行环境、已安装的托管插件、工作台的顺序执行。已打开的插件会提示关闭，其他独立项目可继续。工作台下载后点击重启完成切换。手动检查可选包含 GitHub 标记的数字版本预发布包，一键更新只选正式版。每次检查共用同一份分页发布列表，缺少有效 SHA-256 的包无法安装。
+
+PRM 和 Report 共用的 Python 3.12 通过独立通道 PASS-Runtime/ 发布。运行 python scripts/release_tool.py pass-runtime v1.0.0 可构建干净环境。发布仍需通过同一套 main、版本和标签检查。
+
+插件发布脚本对含有独立依赖目录的 ZIP 生成 PASS-code 小包，附带逐文件 SHA-256。已安装的工作站可验证并复用原有依赖，首次安装或依赖不一致时采用完整包。单文件 EXE 仍按完整程序更新。请将数据和用户配置放在托管 releases 目录外。升级过程中临时暂存旧程序以便在切换失败时恢复，成功后清理。外部程序、开发目录与 GitHub 历史发布不参与清理。

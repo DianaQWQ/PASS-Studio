@@ -16,10 +16,11 @@ import zipfile
 from datetime import datetime
 from pathlib import Path
 
+from .update_packages import VERSION_RE, download, deploy_plugin, reuse_dependencies, linked, digest
 from .catalog import find_entry_in_dir, match_release_asset
 
 
-USER_AGENT = 'PASS-Studio/0.6.1'
+USER_AGENT = 'PASS-Studio/0.7.0'
 
 SELF_SPEC: dict = {
     'id': 'pass-studio',
@@ -120,6 +121,10 @@ def _api_request(url: str, token: str = '', accept: str = 'application/vnd.githu
     if token:
         headers['Authorization'] = f'Bearer {token}'
     req = urllib.request.Request(url, headers=headers)
+    # Keep the access token on the API host during signed release redirects.
+    if token:
+        req.remove_header('Authorization')
+        req.add_unredirected_header('Authorization', f'Bearer {token}')
     return urllib.request.urlopen(req, timeout=timeout)
 
 
@@ -150,7 +155,7 @@ def get_auth_status(home: Path) -> dict:
         }
 
 
-def fetch_module_releases(home: Path, spec: dict, limit: int = 6) -> dict:
+def fetch_module_releases(home: Path, spec: dict, limit: int = 6, *, pages=None, preview=False) -> dict:
     token, _ = resolve_token(home)
     prefix = spec.get('releasePrefix', '')
     raw = []
@@ -158,15 +163,27 @@ def fetch_module_releases(home: Path, spec: dict, limit: int = 6) -> dict:
         page = 1
         while True:
             url = f'https://api.github.com/repos/{spec["repo"]}/releases?per_page=100&page={page}'
-            with _api_request(url, token=token, timeout=12) as resp:
-                batch = json.loads(resp.read().decode('utf-8'))
+            if pages is None:
+                pages = {}
+            if url not in pages:
+                try:
+                    with _api_request(url, token=token, timeout=12) as resp:
+                        pages[url] = json.loads(resp.read().decode('utf-8'))
+                except Exception as exc:
+                    pages[url] = exc
+                    raise
+            batch = pages[url]
+            if isinstance(batch, Exception):
+                raise batch
             for release in batch:
                 tag = release.get('tag_name', '')
                 if prefix and not tag.startswith(prefix):
                     continue
                 if not prefix and '/' in tag:
                     continue
-                if release.get('draft'):
+                if release.get('draft') or (release.get('prerelease') and not preview):
+                    continue
+                if not VERSION_RE.fullmatch(tag.removeprefix(prefix)):
                     continue
                 asset, _ = match_release_asset(release.get('assets', []), spec['assetPatterns'], allow_fallback=False)
                 if asset:
@@ -181,24 +198,16 @@ def fetch_module_releases(home: Path, spec: dict, limit: int = 6) -> dict:
     except Exception as exc:
         return {'ok': False, 'error': f'无法连接 GitHub：{exc}', 'releases': []}
 
-    # Existing installations can still retrieve their original releases while
-    # new releases are published exclusively in the unified repository.
-    if len(raw) < limit and spec.get('legacyRepo'):
-        try:
-            url = f'https://api.github.com/repos/{spec["legacyRepo"]}/releases?per_page=100'
-            with _api_request(url, token=token, timeout=12) as resp:
-                legacy = json.loads(resp.read().decode('utf-8'))
-            tags = {r.get('tag_name', '').removeprefix(prefix) for r in raw}
-            raw.extend(r for r in legacy if not r.get('draft') and r.get('tag_name') not in tags)
-        except (OSError, ValueError):
-            pass
-
     releases = []
     for rel in raw:
         asset, sha_asset = match_release_asset(rel.get('assets', []), spec['assetPatterns'], allow_fallback=False)
         if not asset:
             continue
+        code, code_sha = match_release_asset(rel['assets'], ['PASS-code-v*.zip'], allow_fallback=False)
         releases.append({
+            'code': {'asset': {'name': code['name'], 'size': code.get('size', 0), 'apiUrl': code['url'],
+                               'digest': code.get('digest')},
+                     'shaAsset': {'apiUrl': code_sha['url']} if code_sha else None} if code else None,
             'tag': rel.get('tag_name', '').removeprefix(prefix),
             'name': rel.get('name') or rel.get('tag_name', ''),
             'publishedAt': rel.get('published_at', ''),
@@ -208,7 +217,7 @@ def fetch_module_releases(home: Path, spec: dict, limit: int = 6) -> dict:
             'asset': {
                 'name': asset['name'],
                 'size': asset.get('size', 0),
-                'apiUrl': asset['url'],
+                'apiUrl': asset['url'], 'digest': asset.get('digest'),
                 'downloadUrl': asset.get('browser_download_url', ''),
             } if asset else None,
             'shaAsset': {
@@ -234,7 +243,7 @@ def _parse_expected_sha256(text: str, filename: str) -> str:
         if m:
             digest = m.group(1).lower()
             fname = (m.group(2) or '').strip().lower()
-            if not fallback:
+            if not fname and not fallback:
                 fallback = digest
             if fname and (fname == low_target or fname.endswith('/' + low_target) or fname.endswith('\\' + low_target)):
                 return digest
@@ -274,65 +283,48 @@ def install_module_release(
     asset = release.get('asset')
     if not asset:
         raise ValueError(f'{release.get("tag")} 未附带可安装的 Windows 资产（.exe / .zip）。')
-    token, _ = resolve_token(home)
     tag = release['tag']
-    if not tag or any(ch in tag for ch in ('/', '\\', '..')):
+    if not VERSION_RE.fullmatch(tag):
         raise ValueError(f'非法版本标签：{tag}')
 
     mod_dir = modules_root / spec['id']
     releases_dir = mod_dir / 'releases'
+    if linked(modules_root) or linked(mod_dir) or linked(releases_dir) or linked(mod_dir/'current.txt'):
+        raise ValueError('托管目录不能是链接')
     releases_dir.mkdir(parents=True, exist_ok=True)
-    target_dir = releases_dir / tag
-
     with tempfile.TemporaryDirectory(prefix='pass-dl-', dir=_filesystem_path(mod_dir)) as tmp:
         tmp_path = Path(tmp)
-        dl_file = tmp_path / asset['name']
-
-        # 1. Download asset via GitHub API octet-stream (works for BOTH public and private repos!)
-        if on_progress:
-            on_progress('downloading', 0, f'正在下载 {asset["name"]}…')
-        total = int(asset.get('size') or 0)
-        received = 0
-        hasher = hashlib.sha256()
-        with _api_request(asset['apiUrl'], token=token, accept='application/octet-stream', timeout=60) as resp:
-            if not total:
-                total = int(resp.headers.get('Content-Length') or 0)
-            with dl_file.open('wb') as out:
-                while True:
-                    chunk = resp.read(262144)
-                    if not chunk:
-                        break
-                    out.write(chunk)
-                    hasher.update(chunk)
-                    received += len(chunk)
-                    if on_progress:
-                        pct = min(99, int(received * 100 / total)) if total > 0 else 0
-                        on_progress('downloading', pct, f'正在下载 {asset["name"]} ({received // 1048576} MB)…')
-        actual_sha = hasher.hexdigest()
-
-        # 2. Optional SHA-256 verification if sidecar exists
-        sha_asset = release.get('shaAsset')
-        if sha_asset:
-            if on_progress:
-                on_progress('verifying', 99, '正在校验 SHA-256…')
-            with _api_request(sha_asset['apiUrl'], token=token, accept='application/octet-stream', timeout=20) as resp:
-                sha_text = resp.read().decode('utf-8', errors='replace')
-            expected_sha = _parse_expected_sha256(sha_text, asset['name'])
-            if expected_sha and expected_sha != actual_sha:
-                raise ValueError(f'SHA-256 校验失败！预期 {expected_sha[:12]}…，实际 {actual_sha[:12]}…')
-
-        # 3. Stage extracted / copied files
-        if on_progress:
-            on_progress('installing', 99, '正在解压并部署版本…')
         stage_dir = tmp_path / 'staged'
         stage_dir.mkdir()
-        if dl_file.suffix.lower() == '.zip':
-            _safe_extract_zip(dl_file, stage_dir)
-        else:
-            shutil.copy2(dl_file, stage_dir / dl_file.name)
-
+        current = mod_dir / 'current.txt'
+        previous = current.read_text(encoding='utf8').strip() if current.exists() else ''
+        reused = False
+        if release.get('code') and VERSION_RE.fullmatch(previous):
+            package, actual_sha = download(home, release['code'], tmp_path, on_progress)
+            _safe_extract_zip(package, stage_dir)
+            if on_progress:
+                on_progress('installing', 99, '校验并复用已有运行依赖…')
+            old = releases_dir / previous
+            roots = [d for d in old.iterdir() if d.is_dir() and d.name != '__pycache__'] if old.is_dir() else []
+            if not linked(old) and not any(linked(root) for root in roots):
+                reused = reuse_dependencies(stage_dir, roots[0] if len(roots)==1 else old)
+            if reused:
+                asset = release['code']['asset']
+            else:
+                shutil.rmtree(stage_dir)
+                stage_dir.mkdir()
+        if not reused:
+            dl_file, actual_sha = download(home, release, tmp_path, on_progress)
+            if on_progress:
+                on_progress('installing', 99, '正在部署完整安装包…')
+            if dl_file.suffix.lower() == '.zip':
+                _safe_extract_zip(dl_file, stage_dir)
+            else:
+                shutil.copy2(dl_file, stage_dir / dl_file.name)
         entry = find_entry_in_dir(stage_dir, spec['entryGlobs'])
-        rel_entry = str(entry.relative_to(stage_dir)) if entry else ''
+        if not entry or not entry.is_file() or not entry.stat().st_size:
+            raise ValueError('安装包缺少启动入口')
+        rel_entry = str(entry.relative_to(stage_dir))
         meta = {
             'tag': tag,
             'asset': asset['name'],
@@ -355,14 +347,7 @@ def install_module_release(
         }
         (stage_dir / 'pass-plugin.json').write_text(json.dumps(plugin_manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
 
-        if target_dir.exists():
-            shutil.rmtree(_filesystem_path(target_dir))
-        stage_dir.replace(_filesystem_path(target_dir))
-
-    # 4. Atomic current.txt switch
-    tmp_cur = mod_dir / 'current.txt.tmp'
-    tmp_cur.write_text(tag + '\n', encoding='utf-8')
-    tmp_cur.replace(mod_dir / 'current.txt')
+        deploy_plugin(mod_dir, stage_dir, tag, tmp_path)
     if on_progress:
         on_progress('done', 100, f'已安装并切换至 {tag}')
     return {'version': tag, 'sha256': actual_sha, 'entry': rel_entry}
@@ -396,52 +381,19 @@ def download_self_update(home: Path, release: dict, on_progress=None) -> dict:
     asset = release.get('asset')
     if not asset:
         raise ValueError(f'{release.get("tag")} 未附带可下载的 Windows 可执行文件。')
-    token, _ = resolve_token(home)
     tag = release['tag']
-    if not tag or any(ch in tag for ch in ('/', '\\', '..')):
+    if not VERSION_RE.fullmatch(tag):
         raise ValueError(f'非法版本标签：{tag}')
 
     updates_root = home / 'self-updates'
+    if linked(updates_root) or linked(updates_root / tag):
+        raise ValueError('自更新目录不能是链接')
     updates_root.mkdir(parents=True, exist_ok=True)
     target_dir = updates_root / tag
 
     with tempfile.TemporaryDirectory(prefix='pass-self-', dir=updates_root) as tmp:
         tmp_path = Path(tmp)
-        dl_file = tmp_path / asset['name']
-
-        if on_progress:
-            on_progress('downloading', 0, f'正在下载 {asset["name"]}…')
-        total = int(asset.get('size') or 0)
-        received = 0
-        hasher = hashlib.sha256()
-        with _api_request(asset['apiUrl'], token=token, accept='application/octet-stream', timeout=60) as resp:
-            if not total:
-                total = int(resp.headers.get('Content-Length') or 0)
-            with dl_file.open('wb') as out:
-                while True:
-                    chunk = resp.read(262144)
-                    if not chunk:
-                        break
-                    out.write(chunk)
-                    hasher.update(chunk)
-                    received += len(chunk)
-                    if on_progress:
-                        pct = min(99, int(received * 100 / total)) if total > 0 else 0
-                        on_progress('downloading', pct, f'正在下载 {asset["name"]} ({received / 1048576:.1f} MB)…')
-        actual_sha = hasher.hexdigest()
-
-        sha_asset = release.get('shaAsset')
-        if sha_asset:
-            if on_progress:
-                on_progress('verifying', 99, '正在校验 SHA-256…')
-            with _api_request(sha_asset['apiUrl'], token=token, accept='application/octet-stream', timeout=20) as resp:
-                sha_text = resp.read().decode('utf-8', errors='replace')
-            expected_sha = _parse_expected_sha256(sha_text, asset['name'])
-            if expected_sha and expected_sha != actual_sha:
-                raise ValueError(f'SHA-256 校验失败！预期 {expected_sha[:12]}…，实际 {actual_sha[:12]}…')
-
-        if on_progress:
-            on_progress('installing', 99, '正在校验并准备升级包…')
+        dl_file, actual_sha = download(home, release, tmp_path, on_progress)
         stage_dir = tmp_path / 'staged'
         stage_dir.mkdir()
         if dl_file.suffix.lower() == '.zip':
@@ -459,6 +411,13 @@ def download_self_update(home: Path, release: dict, on_progress=None) -> dict:
         stage_dir.replace(_filesystem_path(target_dir))
 
     final_exe = (target_dir / staged_name).resolve()
+    for path in updates_root.iterdir():
+        if path != target_dir and VERSION_RE.fullmatch(path.name) and path.is_dir() and not linked(path):
+            for file in path.iterdir():
+                if re.fullmatch(r'PASS[. ]Studio[. ]v[0-9.]+\.exe',file.name,re.I):
+                    file.unlink()
+            if not any(path.iterdir()):
+                path.rmdir()
     return {
         'tag': tag,
         'path': str(final_exe),
@@ -473,34 +432,58 @@ $oldPid = [int]$env:PASS_OLD_PID
 $oldExe = $env:PASS_OLD_EXE
 $srcExe = $env:PASS_NEW_SRC
 $dstExe = $env:PASS_NEW_DST
-$bakDir = $env:PASS_BACKUP_DIR
-
-for ($i = 0; $i -lt 60; $i++) {
-    if (-not (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) { break }
-    Start-Sleep -Milliseconds 250
-}
+$ErrorActionPreference = 'Stop'
+for ($i=0; $i -lt 120 -and (Get-Process -Id $oldPid -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 250 }
+if(Get-Process -Id $oldPid -ErrorAction SilentlyContinue){exit 1}
+$backup = "$srcExe.previous"
+$next = $null
 try {
-    if ($bakDir) { New-Item -ItemType Directory -Path $bakDir -Force | Out-Null }
-    if (Test-Path -LiteralPath $oldExe) {
-        Copy-Item -LiteralPath $oldExe -Destination (Join-Path $bakDir (Split-Path $oldExe -Leaf)) -Force -ErrorAction SilentlyContinue
+    if ((Get-FileHash -LiteralPath $srcExe).Hash -ne $env:PASS_SHA) {throw 'hash'}
+    Move-Item -LiteralPath $oldExe -Destination $backup
+    Copy-Item -LiteralPath $srcExe -Destination $dstExe
+    if ((Get-FileHash -LiteralPath $dstExe).Hash -ne $env:PASS_SHA) {throw 'copy'}
+    $next = Start-Process -FilePath $dstExe -WorkingDirectory (Split-Path $dstExe) -PassThru
+    for ($i=0; $i -lt 90; $i++) {
+        if(Test-Path -LiteralPath $env:PASS_READY_FILE){break}
+        if($next.HasExited){throw 'startup'}
+        Start-Sleep -Milliseconds 500
     }
-    Copy-Item -LiteralPath $srcExe -Destination $dstExe -Force
-    if (($oldExe.ToLower() -ne $dstExe.ToLower()) -and (Test-Path -LiteralPath $oldExe)) {
-        Remove-Item -LiteralPath $oldExe -Force -ErrorAction SilentlyContinue
-    }
-    Start-Process -FilePath $dstExe
+    if(!(Test-Path -LiteralPath $env:PASS_READY_FILE)){throw 'timeout'}
 } catch {
-    Start-Process -FilePath $srcExe
+    if(Test-Path -LiteralPath $backup){
+        if($next -and !$next.HasExited){$next.CloseMainWindow() | Out-Null; $next.WaitForExit(5000) | Out-Null}
+        if(Test-Path -LiteralPath $dstExe){Remove-Item -LiteralPath $dstExe}
+        Move-Item -LiteralPath $backup -Destination $oldExe
+    }
+    Start-Process -FilePath $oldExe
+    exit 1
 }
+Remove-Item -LiteralPath $backup,$srcExe,$env:PASS_READY_FILE
+try {
+    $shell=New-Object -ComObject WScript.Shell
+    Get-ChildItem -LiteralPath ([Environment]::GetFolderPath('Desktop')) -Filter '*.lnk' | ForEach-Object {
+        $link=$shell.CreateShortcut($_.FullName)
+        if($link.TargetPath -eq $oldExe) {
+            $link.TargetPath=$dstExe
+            $link.IconLocation="$dstExe,0"
+            $link.Save()
+            if($_.BaseName -eq [IO.Path]::GetFileNameWithoutExtension($oldExe)){
+                Rename-Item -LiteralPath $_.FullName -NewName ([IO.Path]::GetFileNameWithoutExtension($dstExe)+'.lnk')
+            }
+        }
+    }
+} catch {}
 """
 
 
-def apply_self_update_and_restart(home: Path, staged_exe_str: str, tag: str) -> dict:
+def apply_self_update_and_restart(home: Path, staged_exe_str: str, tag: str, expected: str) -> dict:
     """Apply a verified PASS Studio self-update. In frozen .exe mode, swaps & relaunches cleanly."""
     staged = Path(staged_exe_str).expanduser().resolve()
     if not staged.is_file() or staged.suffix.lower() != '.exe':
         raise ValueError(f'找不到已下载的升级程序：{staged}')
 
+    if not VERSION_RE.fullmatch(tag) or digest(staged) != expected or not staged.is_relative_to((home/'self-updates'/tag).resolve()):
+        raise ValueError('升级包校验失败')
     if not getattr(sys, 'frozen', False):
         os.startfile(staged.parent)
         return {
@@ -519,16 +502,15 @@ def apply_self_update_and_restart(home: Path, staged_exe_str: str, tag: str) -> 
 
     ps = shutil.which('powershell.exe') or shutil.which('powershell')
     if not ps:
-        os.startfile(staged)
-        return {'restarting': True, 'target': str(staged)}
+        raise RuntimeError('需要 Windows PowerShell 才能安全切换版本')
 
     env = os.environ.copy()
     env['PASS_OLD_PID'] = str(os.getpid())
     env['PASS_OLD_EXE'] = str(cur_exe)
     env['PASS_NEW_SRC'] = str(staged)
     env['PASS_NEW_DST'] = str(dst_exe)
-    env['PASS_BACKUP_DIR'] = str((home / 'self-updates' / 'backup').resolve())
-
+    env['PASS_SHA'] = expected
+    env['PASS_READY_FILE'] = str(staged.parent / ('ready-' + os.urandom(10).hex()))
     flags = subprocess.CREATE_NO_WINDOW | getattr(subprocess, 'DETACHED_PROCESS', 0x00000008)
     subprocess.Popen(
         [ps, '-NoProfile', '-NonInteractive', '-Command', _PS_SELF_SWAP],

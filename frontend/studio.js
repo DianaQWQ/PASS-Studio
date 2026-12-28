@@ -48,7 +48,7 @@
   };
 
   const state = {
-    version: '0.6.4',
+    version: '0.7.0',
     home: '',
     suite: { root: '', configDir: '', pluginsDir: '', portable: false },
     appearance: T.defaultAppearance(),
@@ -57,7 +57,7 @@
     runtimeTask: null,
     tools: [],
     auth: { authenticated: false, source: 'none', login: '', hasPat: false, detail: '' },
-    selfUpdate: { currentVersion: '0.6.4', repo: 'DianaQWQ/PASS-Studio', frozen: false, remote: null, installTask: null },
+    selfUpdate: { currentVersion: '0.7.0', repo: 'DianaQWQ/PASS-Studio', frozen: false, remote: null, installTask: null },
     prefs: { autoCheckUpdates: true, lastUpdateCheck: '', hasCustomOrder: false, previewMode: false },
     activeView: 'toolbox', // 'toolbox' | 'updates'
     activeFilter: 'all',   // 'all' | 'pass' | 'external' | 'running'
@@ -205,6 +205,8 @@
     if (res.suite) state.suite = res.suite;
     if (Array.isArray(res.engines)) state.engines = res.engines;
     if (res.runtime) state.runtime = res.runtime;
+    state.batch = res.batch || state.batch;
+    if ('runtimeRemote' in res) state.runtimeRemote = res.runtimeRemote;
     if ('runtimeTask' in res) state.runtimeTask = res.runtimeTask;
     if (Array.isArray(res.tools)) state.tools = res.tools;
     if (res.auth) state.auth = res.auth;
@@ -604,7 +606,7 @@
         html += `
           <div class="section-bar">
             <h2>PASS 自研套件 <span class="section-count">${passTools.length}</span></h2>
-            <span>点击即开独立窗口 · 拖拽排序 · 支持版本回滚与源码态切换</span>
+            <span>点击即开独立窗口 · 拖拽排序 · 托管版自动清理旧版本</span>
           </div>
           <div class="toolbox-grid">${passTools.map((t) => renderToolTile(t, true)).join('')}</div>
         `;
@@ -1181,15 +1183,17 @@
   async function checkUpdates(toolId = '', silent = false) {
     if (state.checkingUpdates) return;
     state.checkingUpdates = true;
+    if (state.activeView === 'updates') renderUpdates();
     if (!silent) {
       setBusy(true);
       notify('');
       setFeedback(toolId ? '正在检查 GitHub 更新…' : '正在检查 PASS Studio 与全部套件 Release…');
     }
     try {
-      const res = await api('check_updates', toolId);
+      const res = await api('check_updates', toolId, !silent && $('show-preview').checked);
       applyStatePayload(res);
-      const updCount = state.tools.filter(hasUpdateAvailable).length + (hasSelfUpdateAvailable() ? 1 : 0);
+      if (state.selfUpdate?.remote?.error && !toolId) throw new Error(state.selfUpdate.remote.error);
+      const updCount = Number(runtimeUpdate()) + state.tools.filter(hasUpdateAvailable).length + (hasSelfUpdateAvailable() ? 1 : 0);
       if (!silent) {
         setFeedback(updCount > 0 ? `检查完成：发现 ${updCount} 个可更新版本` : '检查完成：工作台与已安装套件均为最新或已同步状态');
       } else if (updCount > 0) {
@@ -1199,6 +1203,7 @@
       if (!silent) notify(err.message);
     } finally {
       state.checkingUpdates = false;
+      if (state.activeView === 'updates') renderUpdates();
       if (!silent) setBusy(false);
     }
   }
@@ -1255,9 +1260,9 @@
         statusText = '仓库暂未发布 GitHub Release';
       } else {
         const assetText = latest.asset
-          ? `${latest.asset.name} (${formatBytes(latest.asset.size)})${latest.shaAsset ? ' · 含 SHA-256 校验' : ''}`
+          ? `${latest.asset.name} (${formatBytes(latest.asset.size)})${(latest.shaAsset || latest.asset.digest) ? ' · SHA-256' : ' · 缺少校验，无法安装'}`
           : '无 Windows 可执行附件';
-        statusText = `最新 Release：${latest.tag} · ${(latest.publishedAt || '').slice(0, 10)} · ${assetText}`;
+        statusText = `${latest.prerelease ? "预发布版" : "正式版"} · ${latest.tag} · ${(latest.publishedAt || '').slice(0, 10)} · ${assetText}`;
       }
     }
 
@@ -1324,7 +1329,28 @@
     });
   }
 
+  function runtimeUpdate() {
+    const r = state.runtimeRemote?.releases?.[0];
+    return Boolean(r && (state.runtime?.portableReady || state.tools.some(t => t.usesSharedPython && t.managed?.current)) &&
+      (!state.runtime?.release || compareVersions(r.tag,state.runtime.release)>0));
+  }
+
   function renderUpdates() {
+    const busy = state.batch?.state === 'running';
+    const rt = state.runtime || {}, latestRt = state.runtimeRemote?.releases?.[0];
+    const taskRt = state.runtimeTask;
+    const running = taskRt?.state === 'installing';
+    $('updates-install-all').disabled = busy || running || state.checkingUpdates;
+    $('updates-install-all').textContent = busy ? '正在更新…' : '一键更新全部';
+    $('updates-check-all').disabled = busy || state.checkingUpdates;
+    $('show-preview').disabled = busy || state.checkingUpdates;
+    $('batch-status').textContent = state.batch?.message || '一键更新只使用正式版。已打开的插件请先保存并关闭，工作台下载后需重启。';
+    $('batch-status').style.color = state.batch?.state==='error' ? 'var(--danger)' : '';
+    $('update-runtime').disabled = busy || running;
+    $('update-runtime').textContent = running ? '正在部署…' : !rt.portableReady ? '安装共享环境' : runtimeUpdate() ? '更新共享环境' : '检查并修复';
+    $('runtime-status').textContent = [rt.portableReady ? '当前 ' + (rt.release || '旧版环境') : '尚未部署便携环境',
+      latestRt ? '最新 ' + latestRt.tag + ' · ' + formatBytes(latestRt.asset.size) : state.runtimeRemote?.error,
+      taskRt?.error || taskRt?.message || '业务程序更新时复用已安装的共享环境'].filter(Boolean).join(' ｜ ');
     renderSelfUpdateCard();
 
     const repoTools = state.tools.filter((t) => Boolean(t.repo));
@@ -1344,9 +1370,9 @@
           statusText = '该仓库暂未发布 GitHub Release';
         } else {
           const assetText = latest.asset
-            ? `${latest.asset.name} (${formatBytes(latest.asset.size)})${latest.shaAsset ? ' · 含 SHA-256 校验' : ''}`
+            ? `${latest.asset.name} (${formatBytes(latest.asset.size)})${(latest.shaAsset || latest.asset.digest) ? ' · SHA-256' : ' · 缺少校验，无法安装'}`
             : '仅含源码包（无 Windows 成品附件）';
-          statusText = `最新 Release：${latest.tag} · ${(latest.publishedAt || '').slice(0, 10)} · ${assetText}`;
+          statusText = (latest.code && tool.managed?.current ? '业务包 ' + formatBytes(latest.code.asset.size) + ' · 依赖不匹配时使用完整包 ｜ ' : '') + `${latest.prerelease ? "预发布版" : "正式版"} · ${latest.tag} · ${(latest.publishedAt || '').slice(0, 10)} · ${assetText}`;
         }
       }
 
@@ -1366,7 +1392,7 @@
         taskHtml = `<div class="start-error">${esc(task.error)}</div>`;
       }
 
-      const canInstall = Boolean(latest && latest.asset) && !(task && ['downloading', 'verifying', 'installing'].includes(task.state));
+      const canInstall = !busy && Boolean(latest && latest.asset) && !(task && ['downloading', 'verifying', 'installing'].includes(task.state));
       const managedCount = (tool.managed && tool.managed.versions) ? tool.managed.versions.length : 0;
       const localCount = (tool.local && tool.local.versions) ? tool.local.versions.length : 0;
 
@@ -1388,7 +1414,7 @@
               <button type="button" data-upd-check="${esc(tool.id)}">检查</button>
               ${canInstall ? `<button type="button" class="${hasUpd ? 'primary' : ''}" data-upd-install="${esc(tool.id)}" data-upd-tag="${esc(latest.tag)}">${hasUpd ? `更新至 ${esc(latest.tag)}` : `安装托管版 ${esc(latest.tag)}`}</button>` : ''}
               ${latest && latest.htmlUrl ? `<button type="button" data-open-url="${esc(latest.htmlUrl)}">Release 页面</button>` : ''}
-              <button type="button" data-upd-manage="${esc(tool.id)}">管理 / 回滚 (${managedCount + localCount})</button>
+              <button type="button" data-upd-manage="${esc(tool.id)}">管理安装 (${managedCount + localCount})</button>
             </div>
           </div>
           <div class="update-card-body">
@@ -1589,6 +1615,7 @@
 
   // --- Polling when any process or install task (incl. self-update) is active ---
   function needsPolling() {
+    if (state.batch?.state === 'running') return true;
     if (state.runtimeTask && state.runtimeTask.state === 'installing') return true;
     const selfTask = state.selfUpdate && state.selfUpdate.installTask;
     if (selfTask && ['downloading', 'verifying', 'installing'].includes(selfTask.state)) return true;
@@ -1717,6 +1744,14 @@
       searchInput.focus();
     });
 
+    $('show-preview').addEventListener('change', () => checkUpdates(''));
+    $('updates-install-all').addEventListener('click', async () => {
+      $('show-preview').checked = false;
+      $('updates-install-all').disabled = true;
+      try { applyStatePayload(await api('update_all')); }
+      catch (err) { notify(err.message); renderUpdates(); }
+    });
+    $('update-runtime').addEventListener('click', () => $('runtime-install-btn').click());
     $('updates-check-all').addEventListener('click', () => checkUpdates(''));
     $('updates-auth-btn').addEventListener('click', () => openSettings('github'));
 
@@ -1949,12 +1984,14 @@
     bindEvents();
     try {
       const init = await api('studio_initialize');
-      state.version = init.version || '0.6.4';
+      state.version = init.version || '0.7.0';
       state.home = init.home || '';
       state.suite = init.suite || state.suite;
       state.appearance = T.normalizeAppearance(init.appearance || {});
       state.engines = init.engines || [];
       state.runtime = init.runtime || state.runtime;
+      state.batch = init.batch;
+      state.runtimeRemote = init.runtimeRemote;
       state.runtimeTask = init.runtimeTask || null;
       state.tools = init.tools || [];
       state.auth = init.auth || state.auth;
@@ -1981,7 +2018,7 @@
   }
 
   if (window.pywebview && window.pywebview.api) {
-    boot();
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded",boot,{once:true}); else boot();
   } else {
     window.addEventListener('pywebviewready', boot, { once: true });
   }

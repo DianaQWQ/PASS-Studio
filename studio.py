@@ -23,6 +23,7 @@ from core.catalog import (
     scan_managed_versions,
 )
 from core.engines import auto_detect_engines, inspect_all_engines
+from core.update_packages import RUNTIME_SPEC, install_runtime
 from core.github_updater import (
     SELF_SPEC,
     apply_self_update_and_restart,
@@ -36,11 +37,11 @@ from core.github_updater import (
 )
 from core.icons import extract_tool_icon, load_custom_icon_data_uri, remove_custom_icon
 from core.launcher import ToolboxLauncher
-from core.runtime import inspect_shared_python, install_shared_python
+from core.runtime import inspect_shared_python
 
 
 APP_NAME = 'PASS Studio'
-VERSION = '0.6.4'
+VERSION = '0.7.0'
 ROOT = Path(__file__).resolve().parent
 FRONTEND = ROOT / 'frontend'
 ICONS_DIR = FRONTEND / 'icons'
@@ -220,6 +221,9 @@ class StudioApi:
         self._self_release_cache: dict | None = None
         self._self_install_task: dict | None = None
         self._runtime_task: dict | None = None
+        self._batch = {}
+        self._batch_lock = threading.Lock()
+        self._batch_worker = None
 
     def _strata(self, *args):
         control = self._find_companion('Strata/control')
@@ -622,6 +626,8 @@ class StudioApi:
             'engines': inspect_all_engines(self._studio_cfg['engines']),
             'runtime': inspect_shared_python(self._suite_root),
             'runtimeTask': self._runtime_task,
+            'runtimeRemote': self._release_cache.get('pass-runtime'),
+            'batch': self._batch,
             'tools': [self._build_tool_state(s, proc_map) for s in self._all_specs()],
             'auth': get_auth_status(self._config_dir),
             'selfUpdate': self._self_update_state(),
@@ -635,6 +641,8 @@ class StudioApi:
             'engines': inspect_all_engines(self._studio_cfg['engines']),
             'runtime': inspect_shared_python(self._suite_root),
             'runtimeTask': self._runtime_task,
+            'runtimeRemote': self._release_cache.get('pass-runtime'),
+            'batch': self._batch,
             'tools': [self._build_tool_state(s, proc_map) for s in self._all_specs()],
             'selfUpdate': self._self_update_state(),
             'prefs': self._prefs_state(),
@@ -642,6 +650,9 @@ class StudioApi:
 
     def launch_tool(self, tool_id: str, force_new: bool = False) -> dict:
         spec = self._find_spec(tool_id)
+        if (self._install_tasks.get(tool_id) or {}).get('state') in ('downloading','installing','verifying') or (
+            spec and spec.get('usesSharedPython') and (self._runtime_task or {}).get('state')=='installing'):
+            return {'error':'正在更新，请稍后启动'}
         if not spec:
             return {'error': f'未知工具：{tool_id}'}
         try:
@@ -830,15 +841,22 @@ class StudioApi:
 
     # --- Unified Shared Portable Python 3.12 Runtime ---
     def install_shared_runtime(self) -> dict:
+        if self._occupied():
+            return {'error': '一键更新正在运行'}
+        if self._runtime_busy():
+            return {'error': '请先关闭使用共享环境的插件'}
         if self._runtime_task and self._runtime_task.get('state') == 'installing':
             return {'error': '共享便携 Python 3.12 正在部署中，请稍候。'}
         self._runtime_task = {'state': 'installing', 'percent': 2, 'message': '正在准备部署统一便携 Python 3.12…', 'error': ''}
 
         def _worker():
             def _progress(st, pct, msg):
-                self._runtime_task = {'state': st, 'percent': pct, 'message': msg, 'error': ''}
+                self._runtime_task = {'state': 'installing', 'percent': pct, 'message': msg, 'error': ''}
             try:
-                info = install_shared_python(self._suite_root, on_progress=_progress)
+                remote = self._release_cache.get('pass-runtime') or fetch_module_releases(self._config_dir, RUNTIME_SPEC)
+                if not remote.get('releases'):
+                    raise ValueError(remote.get('error') or '未找到共享环境正式包')
+                info = install_runtime(self._config_dir, self._suite_root, remote['releases'][0], _progress)
                 self._runtime_task = {
                     'state': 'done',
                     'percent': 100,
@@ -888,27 +906,102 @@ class StudioApi:
             return {'error': str(exc)}
         return get_auth_status(self._config_dir)
 
-    def check_updates(self, tool_id: str = '') -> dict:
-        if tool_id == 'pass-studio':
-            self._self_release_cache = fetch_module_releases(self._config_dir, SELF_SPEC)
-            return self.studio_state()
+    def _occupied(self):
+        return self._batch_lock.locked() and threading.current_thread() is not self._batch_worker
 
-        repo_tools = [s for s in BUILTIN_TOOLS if s.get('repo')]
-        if tool_id:
-            if tool_id in SPEC_BY_ID and SPEC_BY_ID[tool_id].get('repo'):
-                self._release_cache[tool_id] = fetch_module_releases(self._config_dir, SPEC_BY_ID[tool_id])
-        else:
-            self._self_release_cache = fetch_module_releases(self._config_dir, SELF_SPEC)
-            for spec in repo_tools:
-                self._release_cache[spec['id']] = fetch_module_releases(self._config_dir, spec)
+    def _runtime_busy(self):
+        states = self._launcher.status_all()
+        return any((states.get(s['id']) or {}).get('running') for s in BUILTIN_TOOLS if s.get('usesSharedPython'))
+
+    def check_updates(self, tool_id: str = '', preview: bool = False) -> dict:
+        if self._occupied():
+            return {'error':'一键更新正在运行'}
+        pages = {}
+        for spec in [SELF_SPEC, RUNTIME_SPEC, *BUILTIN_TOOLS]:
+            if not spec.get('repo') or (tool_id and spec['id'] != tool_id):
+                continue
+            result = fetch_module_releases(self._config_dir, spec, pages=pages, preview=preview and spec is not RUNTIME_SPEC)
+            if spec is SELF_SPEC:
+                self._self_release_cache = result
+            else:
+                self._release_cache[spec['id']] = result
+        if not tool_id and not preview and self._self_release_cache.get('ok'):
             self._studio_cfg['lastUpdateCheck'] = datetime.now().astimezone().isoformat()
+            self._save_studio_config()
+        return self.studio_state()
+
+    def update_all(self):
+        if not self._batch_lock.acquire(False):
+            return {'error': '正在执行一键更新'}
+        busy = ('downloading','verifying','installing')
+        if any((task or {}).get('state') in busy for task in
+               [*self._install_tasks.values(), self._self_install_task, self._runtime_task]):
+            self._batch_lock.release()
+            return {'error': '请等待当前安装完成'}
+        self._batch = {'state':'running','message':'正在检查正式版…'}
+
+        def worker():
+            done, errors = [], []
             try:
-                self._save_studio_config()
-            except OSError:
-                pass
+                snapshot = self.check_updates()
+                def newer(remote, version):
+                    if not remote or not remote.get('ok'):
+                        raise ValueError((remote or {}).get('error') or '获取版本失败')
+                    key = lambda v: tuple(int(n) for n in v.lstrip('v').split('.'))
+                    return next((r['tag'] for r in remote['releases'] if key(r['tag']) > key(version)), '')
+                plan = []
+                tools = [x for x in snapshot['tools'] if x.get('repo') and x.get('source')=='managed'
+                         and x['managed']['current']]
+                rt = snapshot['runtime']
+                if rt['kind']=='portable' or any(SPEC_BY_ID[x['id']].get('usesSharedPython') for x in tools):
+                    tag = newer(snapshot['runtimeRemote'], rt.get('release') or '0')
+                    if tag:
+                        plan.append(('pass-runtime','共享环境',tag))
+                for x in tools:
+                    tag = newer(x['remote'], x['managed']['current'])
+                    if tag:
+                        plan.append((x['id'], x['name'], tag))
+                tag = newer(self._self_release_cache, VERSION)
+                if tag and snapshot['selfUpdate']['frozen']:
+                    plan.append(('pass-studio','PASS Studio',tag))
+                for i,(tid,name,tag) in enumerate(plan,1):
+                    self._batch = {'state':'running','message':f'{i}/{len(plan)} · {name} {tag}'}
+                    try:
+                        if tid=='pass-runtime':
+                            start, poll = self.install_shared_runtime, lambda: self._runtime_task
+                        elif tid=='pass-studio':
+                            start, poll = lambda: self.install_self_update(tag), lambda: self._self_install_task
+                        else:
+                            if 'pass-runtime' in failed and SPEC_BY_ID[tid].get('usesSharedPython'):
+                                raise ValueError('共享环境未能更新')
+                            start, poll = lambda: self.install_release(tid, tag), lambda: self._install_tasks.get(tid)
+                        result = start()
+                        if result.get('error'):
+                            raise ValueError(result['error'])
+                        while (poll() or {}).get('state') in busy:
+                            threading.Event().wait(.4)
+                        task = poll() or {}
+                        if task.get('state') not in ('done','ready'):
+                            raise ValueError(task.get('error') or '未完成')
+                        done.append(name + ('（待重启）' if tid=='pass-studio' else ''))
+                    except Exception as exc:
+                        failed.add(tid)
+                        errors.append(f'{name} · {exc}')
+            except Exception as exc:
+                errors.append(str(exc))
+            finally:
+                msg = ('已完成 ' + '、'.join(done)) if done else ('已是最新正式版' if not errors else '')
+                self._batch = {'state':'error' if errors else 'done','message':' ｜ '.join(filter(None,[msg,*errors]))}
+                self._batch_lock.release()
+
+        failed = set()
+        self._batch_worker = threading.Thread(target=worker,daemon=True)
+        self._batch_worker.start()
         return self.studio_state()
 
     def install_latest_tool(self, tool_id: str) -> dict:
+        if self._occupied():
+            return {'error':'一键更新正在运行，请稍候'}
         """One-click install for uninstalled PASS plugin tiles (auto-provisions shared Python if needed)."""
         spec = SPEC_BY_ID.get(tool_id)
         if not spec or not spec.get('repo'):
@@ -919,19 +1012,15 @@ class StudioApi:
             self._release_cache[tool_id] = cached
         if not cached.get('ok'):
             return {'error': cached.get('error') or '无法连接 GitHub 获取安装包（私有仓库请先在设置中配置 GitHub Token）'}
-        latest = next((r for r in cached.get('releases', []) if r.get('asset')), None)
+        latest = next((r for r in cached.get('releases', []) if r.get('asset') and not r.get('prerelease')), None)
         if not latest:
             return {'error': f'{spec["name"]} 暂无可下载的 Windows 成品 Release。'}
-
-        # If this plugin uses shared Python 3.12 and no Python 3.12 is available yet, auto-install portable Python!
-        if spec.get('usesSharedPython'):
-            rt = inspect_shared_python(self._suite_root)
-            if not rt['ready'] and not (self._runtime_task and self._runtime_task.get('state') == 'installing'):
-                self.install_shared_runtime()
 
         return self.install_release(tool_id, latest['tag'])
 
     def install_self_update(self, tag: str) -> dict:
+        if self._occupied():
+            return {'error':'一键更新正在运行，请稍候'}
         cached = self._self_release_cache or fetch_module_releases(self._config_dir, SELF_SPEC)
         self._self_release_cache = cached
         if not cached.get('ok'):
@@ -970,7 +1059,7 @@ class StudioApi:
                     'percent': 100,
                     'message': f'已校验 {res["tag"]}（SHA-256: {res["sha256"][:10]}…），点击「立即重启升级」完成更新',
                     'tag': res['tag'],
-                    'stagedPath': res['path'],
+                    'stagedPath': res['path'], 'sha256': res['sha256'],
                     'error': '',
                 }
             except Exception as exc:
@@ -987,11 +1076,13 @@ class StudioApi:
         return self.studio_state()
 
     def apply_self_update(self) -> dict:
+        if self._occupied():
+            return {'error':'一键更新正在运行，请稍候'}
         task = self._self_install_task
         if not task or task.get('state') != 'ready' or not task.get('stagedPath'):
             return {'error': '尚未准备好可安装的 PASS Studio 升级包。'}
         try:
-            res = apply_self_update_and_restart(self._config_dir, task['stagedPath'], task['tag'])
+            res = apply_self_update_and_restart(self._config_dir, task['stagedPath'], task['tag'], task['sha256'])
         except Exception as exc:
             return {'error': str(exc)}
         if res.get('restarting') and self._window is not None:
@@ -999,6 +1090,8 @@ class StudioApi:
         return res
 
     def install_release(self, tool_id: str, tag: str) -> dict:
+        if self._occupied():
+            return {'error':'一键更新正在运行，请稍候'}
         spec = SPEC_BY_ID.get(tool_id)
         if not spec or not spec.get('repo'):
             return {'error': f'该工具未绑定 GitHub 仓库：{tool_id}'}
@@ -1010,6 +1103,13 @@ class StudioApi:
         if not rel or not rel.get('asset'):
             return {'error': f'{tag} 未附带可下载的 Windows 安装包。'}
 
+        if spec.get('usesSharedPython') and not inspect_shared_python(self._suite_root)['ready']:
+            if (self._runtime_task or {}).get('state')!='installing':
+                error = self.install_shared_runtime().get('error')
+                if error:
+                    return {'error':error}
+        if (self._launcher.status_all().get(tool_id) or {}).get('running'):
+            return {'error': '请先关闭正在运行的插件'}
         existing = self._install_tasks.get(tool_id)
         if existing and existing.get('state') in ('downloading', 'verifying', 'installing'):
             return {'error': f'{spec["name"]} 正在安装中，请稍候。'}
@@ -1020,6 +1120,11 @@ class StudioApi:
             def _progress(state_name, pct, msg):
                 self._install_tasks[tool_id] = {'state': state_name, 'percent': pct, 'message': msg, 'tag': tag, 'error': ''}
             try:
+                if spec.get('usesSharedPython'):
+                    while (self._runtime_task or {}).get('state')=='installing':
+                        threading.Event().wait(.4)
+                    if not inspect_shared_python(self._suite_root)['ready']:
+                        raise RuntimeError((self._runtime_task or {}).get('error') or '共享环境未就绪')
                 res = install_module_release(self._config_dir, self._plugins_dir, spec, rel, on_progress=_progress)
                 self._studio_cfg['tools'][tool_id]['source'] = 'managed'
                 self._save_studio_config()
@@ -1037,6 +1142,8 @@ class StudioApi:
         return self.studio_state()
 
     def switch_tool_version(self, tool_id: str, scope: str, version: str) -> dict:
+        if self._occupied():
+            return {'error':'一键更新正在运行，请稍候'}
         spec = SPEC_BY_ID.get(tool_id)
         if not spec:
             return {'error': f'未知工具：{tool_id}'}
@@ -1070,6 +1177,9 @@ class StudioApi:
         return {}
 
     def _on_shown(self, *_):
+        ready = os.environ.pop('PASS_READY_FILE', '')
+        if ready and Path(ready).parent == (self._config_dir/'self-updates'/('v'+VERSION)).resolve() and Path(ready).name.startswith('ready-'):
+            Path(ready).touch()
         if self._last_chrome:
             _apply_dwm_chrome(self._window, self._last_chrome)
 
