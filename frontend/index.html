@@ -223,7 +223,7 @@
             <div class="toolbox-header">
               <div class="toolbox-header-copy">
                 <h1>更新与版本中心</h1>
-                <p>从 GitHub Releases 更新工作台、共享环境及已安装的托管插件。校验通过并成功切换后仅保留当前版本。</p>
+                <p id="check-time"></p>
               </div>
               <div class="heading-actions">
                 <label class="form-hint"><input type="checkbox" id="show-preview"> 包含预发布版</label>
@@ -233,15 +233,17 @@
               </div>
             </div>
             <div class="form-hint" role="status" id="batch-status"></div>
-            <article class="update-card">
-              <div class="update-card-head">
-                <div class="update-card-title"><strong>共享运行环境</strong><small>Python 3.12 · PRM PASS / Report PASS 共享</small></div>
-                <button type="button" id="update-runtime">更新共享环境</button>
+            <div class="version-table">
+              <div class="ver-row ver-head"><span>组件</span><span>当前版本</span><span>更新状态</span><span>操作</span></div>
+              <div id="self-update-slot"></div>
+              <div id="updates-list"></div>
+              <div class="ver-row runtime-row">
+                <strong><span class="rt-icon" aria-hidden="true">Py</span>共享运行环境</strong>
+                <code id="rt-version"></code><span id="runtime-status" role="status"></span>
+                <div><button type="button" id="update-runtime">检查并修复</button></div>
               </div>
-              <div class="update-card-body" id="runtime-status" role="status"></div>
-            </article>
-            <div id="self-update-slot"></div>
-            <div id="updates-list"></div>
+              <div class="form-hint" id="rt-note"></div>
+            </div>
           </section>
         </div>
       </main>
@@ -266,7 +268,7 @@
       <div class="status-spacer">
         <span class="status-feedback" id="sb-feedback">就绪 · 点击图标启动独立窗口</span>
         <span class="status-divider"></span>
-        <span id="sb-version">v0.7.2</span>
+        <span id="sb-version">v0.7.3</span>
       </div>
     </footer>
   </div>
@@ -565,7 +567,7 @@
             <p>蛋白质组学桌面工具箱 —— 集中收纳自研与常用组学桌面软件，点击图标即开独立窗口，统一管理版本更新与共享引擎。</p>
           </div>
           <div class="settings-card">
-            <div class="settings-row"><div class="settings-row-copy"><strong>当前版本</strong><small id="about-version">PASS Studio v0.7.2</small></div></div>
+            <div class="settings-row"><div class="settings-row-copy"><strong>当前版本</strong><small id="about-version">PASS Studio v0.7.3</small></div></div>
             <div class="settings-row"><div class="settings-row-copy"><strong id="about-mode-title">套件根目录</strong><small id="about-home" class="mono-val"></small></div><button type="button" id="about-open-home">打开目录</button></div>
             <div class="settings-row"><div class="settings-row-copy"><strong>插件存放目录</strong><small id="about-plugins" class="mono-val"></small></div><button type="button" id="about-open-plugins">打开插件目录</button></div>
             <div class="settings-row"><div class="settings-row-copy"><strong>数据安全原则</strong><small>PASS Studio 仅负责统一启动、版本管理与环境变量注入，不会移动或修改各工具原有数据目录与分析结果。</small></div></div>

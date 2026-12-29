@@ -48,7 +48,7 @@
   };
 
   const state = {
-    version: '0.7.2',
+    version: '0.7.3',
     home: '',
     suite: { root: '', configDir: '', pluginsDir: '', portable: false },
     appearance: T.defaultAppearance(),
@@ -57,7 +57,7 @@
     runtimeTask: null,
     tools: [],
     auth: { authenticated: false, source: 'none', login: '', hasPat: false, detail: '' },
-    selfUpdate: { currentVersion: '0.7.2', repo: 'DianaQWQ/PASS-Studio', frozen: false, remote: null, installTask: null },
+    selfUpdate: { currentVersion: '0.7.3', repo: 'DianaQWQ/PASS-Studio', frozen: false, remote: null, installTask: null },
     prefs: { autoCheckUpdates: true, lastUpdateCheck: '', hasCustomOrder: false, previewMode: false },
     activeView: 'toolbox', // 'toolbox' | 'updates'
     activeFilter: 'all',   // 'all' | 'pass' | 'external' | 'running'
@@ -116,6 +116,29 @@
     const rem = obj && obj.remote;
     if (!rem || !rem.ok || !Array.isArray(rem.releases)) return null;
     return rem.releases[0] || null;
+  }
+
+  function versionStatus(latest, current) {
+    if (!latest?.asset) return '';
+    const cmp = compareVersions(latest.tag, current);
+    if (cmp === 0) return '<span class="sidebar-badge success">已是最新版本</span>';
+    if (cmp === -1) return '<span class="sidebar-badge">本地版本较新</span>';
+    return '';
+  }
+
+  function canInstallRelease(release) {
+    return Boolean(release?.asset && (release.shaAsset || release.asset.digest));
+  }
+
+  function pluginAction(tool, busy) {
+    const latest = latestReleaseOf(tool);
+    if (busy || !latest?.asset || ['downloading', 'verifying', 'installing'].includes(tool.installTask?.state)) return '';
+    const status = versionStatus(latest, tool.activeVersion);
+    if (status) return status;
+    if (!canInstallRelease(latest)) return '';
+    const label = tool.source !== 'managed' ? '安装并切换至托管版'
+      : hasUpdateAvailable(tool) ? '更新至' : '安装';
+    return `<button type="button" class="primary" data-upd-install="${esc(tool.id)}" data-upd-tag="${esc(latest.tag)}">${label} ${esc(latest.tag)}</button>`;
   }
 
   function hasUpdateAvailable(tool) {
@@ -339,7 +362,7 @@
     const extCount = visibleTools.filter((t) => t.group === 'external' || t.group === 'custom').length;
     const readyEngines = state.engines.filter((e) => e.ready).length;
     const totalEngines = state.engines.length || 5;
-    const updateCount = state.tools.filter(hasUpdateAvailable).length + (hasSelfUpdateAvailable() ? 1 : 0);
+    const updateCount = Number(runtimeUpdate()) + state.tools.filter(hasUpdateAvailable).length + (hasSelfUpdateAvailable() ? 1 : 0);
 
     $('badge-all').textContent = String(visibleTools.length);
     $('badge-pass').textContent = String(passCount);
@@ -393,7 +416,7 @@
       $('header-detail').textContent = '本地推理 · 确认后执行';
     } else if (state.activeView === 'updates') {
       $('header-title').textContent = '更新与版本中心';
-      $('header-detail').textContent = updateCount > 0 ? `${updateCount} 个可更新` : '工作台 + 4 个套件仓库';
+      $('header-detail').textContent = updateCount > 0 ? `${updateCount} 个可更新` : String(state.tools.filter(t => t.repo).length + 2) + ' 个组件';
     } else {
       $('header-title').textContent = filterTitles[state.activeFilter] || '组学工具箱';
       const hiddenNote = hiddenTools.length > 0 ? ` · 已隐藏 ${hiddenTools.length}` : '';
@@ -862,6 +885,10 @@
       const src = tool.source || 'local';
       const activeVersions = src === 'managed' ? (tool.managed.versions || []) : (tool.local.versions || []);
       const canSwitch = src === 'managed' || Boolean(tool.local.supportsSwitch);
+      const release = src === 'managed' && activeVersions.length && tool.remote?.ok
+        ? tool.remote.releases?.find(r => r.tag === tool.managed.current) : null;
+      const canReinstall = canInstallRelease(release) && !running && !state.checkingUpdates &&
+        state.batch?.state !== 'running' && !['downloading', 'verifying', 'installing'].includes(tool.installTask?.state);
 
       bodyHtml += `
         <div class="modal-section">
@@ -900,6 +927,7 @@
                       <strong>${esc(v.version)} ${v.active ? '· 当前激活' : ''}</strong>
                       <small title="${esc(v.entry || v.path)}">${esc(v.entry || v.path)}</small>
                     </div>
+                    ${v.active && canReinstall ? `<button type="button" id="tm-reinstall" data-tag="${esc(release.tag)}">重新安装</button>` : ''}
                     ${(!v.active && canSwitch)
                       ? `<button type="button" data-switch-ver="${esc(v.version)}" data-switch-scope="${esc(src)}">切换到此版本</button>`
                       : (v.active ? '<span class="sidebar-badge accent">使用中</span>' : '')}
@@ -990,6 +1018,13 @@
     if ($('tm-open-dir')) {
       $('tm-open-dir').addEventListener('click', () => api('open_folder', entryDir).catch((e) => notify(e.message)));
     }
+    $('tm-reinstall')?.addEventListener('click', (event) => {
+      const tag = event.currentTarget.dataset.tag;
+      if (!window.confirm(`确定重新安装 ${tool.name} ${tag}？将替换当前托管版本的程序文件。`)) return;
+      closeToolModal();
+      switchToUpdates();
+      installRelease(tool.id, tag);
+    });
     if ($('tm-go-updates')) {
       $('tm-go-updates').addEventListener('click', () => {
         closeToolModal();
@@ -1244,6 +1279,36 @@
     }
   }
 
+  const expandedReleases = new Set();
+  function versionRow(id, icon, name, version, status, actions, detail, latest, taskHtml, error) {
+    const open = expandedReleases.has(id);
+    return `<article class="ver-item">
+      <div class="ver-row">
+        <strong>${icon}${esc(name)}</strong>
+        <code>${esc(version)}</code>
+        <div class="ver-state">${status}</div>
+        <div class="ver-actions">${actions}
+          <button type="button" data-notes="${esc(id)}" aria-expanded="${open}">详情</button>
+        </div>
+      </div>
+      ${taskHtml ? `<div class="ver-task">${taskHtml}</div>` : ''}
+      <div class="ver-detail" ${open ? '' : 'hidden'}>
+        <div class="form-hint" style="${error ? 'color:var(--danger)' : ''}">${esc(detail)}</div>
+        ${latest?.body ? `<div class="release-notes">${esc(latest.body)}</div>` : ''}
+        ${latest?.htmlUrl ? `<button type="button" data-open-url="${esc(latest.htmlUrl)}">查看 GitHub 发布页</button>` : ''}
+      </div>
+    </article>`;
+  }
+
+  function fallbackStatus(remote, latest) {
+    if (state.checkingUpdates) return '检查中…';
+    if (!remote) return '待检查';
+    if (!remote.ok) return '<span class="ver-error">检查失败</span>';
+    if (!latest) return '暂无发布';
+    if (!canInstallRelease(latest)) return '缺少校验';
+    return '待处理';
+  }
+
   function renderSelfUpdateCard() {
     const su = state.selfUpdate || {};
     const rem = su.remote;
@@ -1252,7 +1317,7 @@
     const hasNew = hasSelfUpdateAvailable();
     const logoSrc = document.querySelector('.brand-logo')?.getAttribute('src') || '';
 
-    let statusText = '点击「检查」获取 PASS Studio 最新 GitHub Release';
+    let statusText = '点击「检查更新」获取 PASS Studio 最新 GitHub Release';
     if (rem) {
       if (!rem.ok) {
         statusText = `检查失败：${rem.error || '网络错误'}`;
@@ -1283,41 +1348,19 @@
       taskHtml = `<div class="start-error">${esc(task.error)}</div>`;
     }
 
-    const canDownload = Boolean(latest && latest.asset) && !busy && !(task && task.state === 'ready' && task.tag === latest.tag);
+    const idle = !busy && task?.state !== 'ready' && !state.checkingUpdates && state.batch?.state !== 'running';
+    const canDownload = idle && hasNew && canInstallRelease(latest);
     const canApply = Boolean(task && task.state === 'ready');
 
-    $('self-update-slot').innerHTML = `
-      <article class="update-card self-card">
-        <div class="update-card-head">
-          <div class="update-card-left">
-            <div class="tool-icon-frame tool-icon-sm is-fullbleed">
-              ${logoSrc ? `<img src="${logoSrc}" alt="PASS Studio">` : ''}
-            </div>
-            <div class="update-card-title">
-              <div class="update-card-title-row">
-                <strong>PASS Studio（本工具箱）</strong>
-                <span class="tool-cat-chip">工作台自更新</span>
-                <span class="sidebar-badge ${hasNew ? 'accent' : 'success'}">当前 v${esc(su.currentVersion || state.version)}</span>
-              </div>
-              <small>${esc(su.repo || 'DianaQWQ/PASS-Studio')}</small>
-            </div>
-          </div>
-          <div class="heading-actions">
-            <button type="button" id="self-upd-check">检查</button>
-            ${canApply ? `<button type="button" class="primary" id="self-upd-apply">${su.frozen ? `立即重启升级至 ${esc(task.tag)}` : '打开已校验升级包'}</button>` : ''}
-            ${canDownload ? `<button type="button" class="${hasNew ? 'primary' : ''}" id="self-upd-dl" data-tag="${esc(latest.tag)}">${hasNew ? `下载升级 ${esc(latest.tag)}` : `重新下载 ${esc(latest.tag)}`}</button>` : ''}
-            ${latest && latest.htmlUrl ? `<button type="button" data-open-url="${esc(latest.htmlUrl)}">Release 页面</button>` : ''}
-          </div>
-        </div>
-        <div class="update-card-body">
-          <div class="form-hint" style="${rem && !rem.ok ? 'color:var(--danger)' : ''}">${esc(statusText)}</div>
-          ${taskHtml}
-          ${latest && latest.body ? `<div class="release-notes">${esc(latest.body)}</div>` : ''}
-        </div>
-      </article>
-    `;
+    const status = busy ? '下载中…' : canApply ? '等待重启'
+      : (idle && versionStatus(latest, su.currentVersion || state.version)) ||
+        (canDownload ? `<button type="button" class="primary" id="self-upd-dl" data-tag="${esc(latest.tag)}">下载升级 ${esc(latest.tag)}</button>` : fallbackStatus(rem, latest));
+    const actions = canApply ? `<button type="button" class="primary" id="self-upd-apply">${su.frozen ? '重启升级' : '打开升级包'}</button>` : '';
+    $('self-update-slot').innerHTML = versionRow('pass-studio',
+      `<div class="tool-icon-frame tool-icon-sm is-fullbleed"><img src="${esc(logoSrc)}" alt=""></div>`,
+      'PASS Studio', 'v' + (su.currentVersion || state.version), status, actions,
+      statusText, latest, taskHtml, rem && !rem.ok);
 
-    $('self-upd-check').addEventListener('click', () => checkUpdates('pass-studio'));
     if ($('self-upd-dl')) {
       $('self-upd-dl').addEventListener('click', (e) => installSelfUpdate(e.currentTarget.dataset.tag));
     }
@@ -1340,17 +1383,36 @@
     const rt = state.runtime || {}, latestRt = state.runtimeRemote?.releases?.[0];
     const taskRt = state.runtimeTask;
     const running = taskRt?.state === 'installing';
-    $('updates-install-all').disabled = busy || running || state.checkingUpdates;
-    $('updates-install-all').textContent = busy ? '正在更新…' : '一键更新全部';
+    const installed = state.tools.filter(t => t.repo && t.source === 'managed' && t.managed?.current);
+    const remotes = [state.selfUpdate?.remote, ...installed.map(t => t.remote)];
+    if (rt.portableReady) remotes.push(state.runtimeRemote);
+    const failed = remotes.filter(r => r && !r.ok).length;
+    const complete = remotes.every(r => r?.ok && r.releases?.length);
+    const ahead = [state.selfUpdate, ...installed].some(t => compareVersions(latestReleaseOf(t)?.tag, t.activeVersion || t.currentVersion) === -1)
+      || compareVersions(latestRt?.tag, rt.release) === -1;
+    const count = Number(runtimeUpdate()) + Number(hasSelfUpdateAvailable()) + installed.filter(hasUpdateAvailable).length;
+    const pending = state.checkingUpdates || busy || running;
+    const preview = $('show-preview').checked;
+    const last = state.prefs?.lastUpdateCheck;
+    $('check-time').textContent = last ? '上次完整检查  ' + new Date(last).toLocaleString('zh-CN', {hour12:false}) : '工作台、托管插件与共享运行环境';
+    $('updates-install-all').disabled = pending || (complete && !count && !preview);
+    $('updates-install-all').textContent = busy ? '正在更新…' : preview ? '更新全部正式版' : count ? `一键更新 (${count})` : '一键更新';
     $('updates-check-all').disabled = busy || state.checkingUpdates;
     $('show-preview').disabled = busy || state.checkingUpdates;
-    $('batch-status').textContent = state.batch?.message || '一键更新只使用正式版。已打开的插件请先保存并关闭，工作台下载后需重启。';
-    $('batch-status').style.color = state.batch?.state==='error' ? 'var(--danger)' : '';
-    $('update-runtime').disabled = busy || running;
-    $('update-runtime').textContent = running ? '正在部署…' : !rt.portableReady ? '安装共享环境' : runtimeUpdate() ? '更新共享环境' : '检查并修复';
-    $('runtime-status').textContent = [rt.portableReady ? '当前 ' + (rt.release || '旧版环境') : '尚未部署便携环境',
-      latestRt ? '最新 ' + latestRt.tag + ' · ' + formatBytes(latestRt.asset.size) : state.runtimeRemote?.error,
-      taskRt?.error || taskRt?.message || '业务程序更新时复用已安装的共享环境'].filter(Boolean).join(' ｜ ');
+    const summary = $('batch-status');
+    const problem = failed || state.batch?.state === 'error';
+    summary.className = 'ver-summary ' + (problem ? 'problem' : !pending && complete && !count ? 'current' : '');
+    summary.textContent = state.checkingUpdates ? '正在检查版本…' : busy || state.batch?.state === 'error' ? state.batch.message
+      : failed ? `${failed} 个组件检查失败，请展开详情查看原因` : count ? `发现 ${count} 个可用更新`
+      : complete ? (ahead ? '没有可用更新，部分本地版本较新' : '已安装组件均为最新版本') : '点击「检查更新」获取最新版本';
+    $('update-runtime').disabled = pending;
+    $('update-runtime').textContent = running ? '正在部署…' : !rt.portableReady ? '安装' : runtimeUpdate() ? '更新共享环境' : '检查并修复';
+    $('rt-version').textContent = rt.release || '未安装';
+    $('runtime-status').textContent = running ? '部署中…' : !rt.portableReady ? '未部署' : state.checkingUpdates ? '检查中…'
+      : state.runtimeRemote?.error ? '检查失败' : !latestRt ? '待检查' : runtimeUpdate() ? '可更新至 ' + latestRt.tag
+      : compareVersions(latestRt.tag, rt.release) === 0 ? '已是最新版本' : '本地版本较新';
+    $('runtime-status').classList.toggle('current', $('runtime-status').textContent === '已是最新版本');
+    $('rt-note').textContent = taskRt?.error || taskRt?.message || state.runtimeRemote?.error || '';
     renderSelfUpdateCard();
 
     const repoTools = state.tools.filter((t) => Boolean(t.repo));
@@ -1360,7 +1422,7 @@
       const rem = tool.remote;
       const task = tool.installTask;
       const latest = latestReleaseOf(tool);
-      const hasUpd = hasUpdateAvailable(tool);
+
 
       let statusText = '点击「检查更新」获取最新 GitHub Release';
       if (rem) {
@@ -1392,42 +1454,21 @@
         taskHtml = `<div class="start-error">${esc(task.error)}</div>`;
       }
 
-      const canInstall = !busy && Boolean(latest && latest.asset) && !(task && ['downloading', 'verifying', 'installing'].includes(task.state));
-      const managedCount = (tool.managed && tool.managed.versions) ? tool.managed.versions.length : 0;
-      const localCount = (tool.local && tool.local.versions) ? tool.local.versions.length : 0;
-
-      return `
-        <article class="update-card">
-          <div class="update-card-head">
-            <div class="update-card-left">
-              ${renderIconFrame(tool, 'tool-icon-sm')}
-              <div class="update-card-title">
-                <div class="update-card-title-row">
-                  <strong>${esc(tool.name)}</strong>
-                  <span class="tool-cat-chip">${tool.private ? '私有仓库' : '公开仓库'}</span>
-                  <span class="sidebar-badge ${hasUpd ? 'accent' : ''}">${esc(sourceShortLabel(tool))}</span>
-                </div>
-                <small>${esc(tool.repo)}</small>
-              </div>
-            </div>
-            <div class="heading-actions">
-              <button type="button" data-upd-check="${esc(tool.id)}">检查</button>
-              ${canInstall ? `<button type="button" class="${hasUpd ? 'primary' : ''}" data-upd-install="${esc(tool.id)}" data-upd-tag="${esc(latest.tag)}">${hasUpd ? `更新至 ${esc(latest.tag)}` : `安装托管版 ${esc(latest.tag)}`}</button>` : ''}
-              ${latest && latest.htmlUrl ? `<button type="button" data-open-url="${esc(latest.htmlUrl)}">Release 页面</button>` : ''}
-              <button type="button" data-upd-manage="${esc(tool.id)}">管理安装 (${managedCount + localCount})</button>
-            </div>
-          </div>
-          <div class="update-card-body">
-            <div class="form-hint" style="${rem && !rem.ok ? 'color:var(--danger)' : ''}">${esc(statusText)}</div>
-            ${taskHtml}
-            ${latest && latest.body ? `<div class="release-notes">${esc(latest.body)}</div>` : ''}
-          </div>
-        </article>
-      `;
+      const status = ['downloading','verifying','installing'].includes(task?.state) ? '安装中…'
+        : pluginAction(tool, busy || state.checkingUpdates) || fallbackStatus(rem, latest);
+      return versionRow(tool.id, renderIconFrame(tool, 'tool-icon-sm'), tool.name, tool.activeVersion || '未安装',
+        status, `<button type="button" data-upd-manage="${esc(tool.id)}">管理</button>`,
+        sourceShortLabel(tool) + ' · ' + statusText, latest, taskHtml, rem && !rem.ok);
     }).join('');
-
-    list.querySelectorAll('[data-upd-check]').forEach((btn) => {
-      btn.addEventListener('click', () => checkUpdates(btn.dataset.updCheck));
+    $('view-updates').querySelectorAll('[data-notes]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.notes;
+        const panel = btn.closest('article').querySelector('.ver-detail');
+        panel.hidden = !panel.hidden;
+        btn.setAttribute('aria-expanded', String(!panel.hidden));
+        if (panel.hidden) expandedReleases.delete(id);
+        else expandedReleases.add(id);
+      });
     });
     list.querySelectorAll('[data-upd-install]').forEach((btn) => {
       btn.addEventListener('click', () => installRelease(btn.dataset.updInstall, btn.dataset.updTag));
@@ -1984,7 +2025,7 @@
     bindEvents();
     try {
       const init = await api('studio_initialize');
-      state.version = init.version || '0.7.2';
+      state.version = init.version || '0.7.3';
       state.home = init.home || '';
       state.suite = init.suite || state.suite;
       state.appearance = T.normalizeAppearance(init.appearance || {});

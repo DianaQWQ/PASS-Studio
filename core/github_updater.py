@@ -20,7 +20,7 @@ from .update_packages import VERSION_RE, download, deploy_plugin, reuse_dependen
 from .catalog import find_entry_in_dir, match_release_asset
 
 
-USER_AGENT = 'PASS-Studio/0.7.2'
+USER_AGENT = 'PASS-Studio/0.7.3'
 
 SELF_SPEC: dict = {
     'id': 'pass-studio',
