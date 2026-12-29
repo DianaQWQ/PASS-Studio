@@ -103,6 +103,8 @@ def build_pyinstaller_onefile(
     rejected = Path(base) / 'Lib' / 'codex-rejected-cas.pem'
     if rejected.is_file():
         cmd.extend(['--add-data', f'{rejected};.'])
+    if app_name == 'PASS Studio':
+        cmd.extend(['--paths', str(PLUGINS / 'ProSearch-PASS')])
     for src, dst in add_datas:
         cmd.extend(['--add-data', f'{src};{dst}'])
     cmd.append(str(entry_script))
@@ -275,7 +277,7 @@ def main() -> int:
         asset = build_pyinstaller_onefile(
             args.python, 'PASS Studio', tag, root,
             root / 'studio.py', root / 'assets' / 'pass-studio.ico',
-            [(root / 'frontend', 'frontend')],
+            [(root / 'frontend', 'frontend'), (PLUGINS / 'ProSearch-PASS' / 'workflows', 'workflows')],
         )
         subprocess.run([str(asset), '--test-update', 'tls'], check=True, timeout=60)
     elif args.tool == 'prosearch-pass':

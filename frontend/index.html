@@ -133,6 +133,10 @@
               <button id="ai-connect" title="连接设置">Strata · 连接设置</button>
               <button id="ai-power" disabled>检测中…</button>
               <button id="ai-root" title="添加历史或当前项目的任务目录">＋ 任务目录</button>
+              <button id="ai-search-launch">ProSearch PASS</button>
+              <button id="ai-dia-launch">DIA-NN PASS</button>
+              <button id="ai-prm-launch">PRM PASS</button>
+              <button id="ai-report-launch">Report PASS</button>
               <button id="ai-plan">创建分析任务</button>
               <button id="ai-replay-history">历史分析任务</button>
               <button id="ai-fresh">＋ 新对话</button>
@@ -165,7 +169,7 @@
                 </div>
                 <div><button id="ai-prepare">校验并生成方案</button></div>
                 <pre id="ai-plan-summary" hidden></pre>
-                <div><button id="ai-execute" hidden>确认并执行</button><button id="ai-open-run" hidden>打开结果目录</button><button id="ai-replay" hidden>原样复现</button></div>
+                <div><button id="ai-execute" hidden>确认并执行</button><button id="ai-open-run" hidden>打开结果目录</button><button id="ai-search-transfer" hidden>生成 PRM 靶标表</button><button id="ai-dia-transfer" hidden>交给 Report PASS</button><button id="ai-replay" hidden>原样复现</button></div>
                 <div id="ai-run-state" role="status"></div>
               </div>
               <div id="ai-welcome">
@@ -268,7 +272,7 @@
       <div class="status-spacer">
         <span class="status-feedback" id="sb-feedback">就绪 · 点击图标启动独立窗口</span>
         <span class="status-divider"></span>
-        <span id="sb-version">v0.7.3</span>
+        <span id="sb-version">v0.7.4</span>
       </div>
     </footer>
   </div>
@@ -567,7 +571,7 @@
             <p>蛋白质组学桌面工具箱 —— 集中收纳自研与常用组学桌面软件，点击图标即开独立窗口，统一管理版本更新与共享引擎。</p>
           </div>
           <div class="settings-card">
-            <div class="settings-row"><div class="settings-row-copy"><strong>当前版本</strong><small id="about-version">PASS Studio v0.7.3</small></div></div>
+            <div class="settings-row"><div class="settings-row-copy"><strong>当前版本</strong><small id="about-version">PASS Studio v0.7.4</small></div></div>
             <div class="settings-row"><div class="settings-row-copy"><strong id="about-mode-title">套件根目录</strong><small id="about-home" class="mono-val"></small></div><button type="button" id="about-open-home">打开目录</button></div>
             <div class="settings-row"><div class="settings-row-copy"><strong>插件存放目录</strong><small id="about-plugins" class="mono-val"></small></div><button type="button" id="about-open-plugins">打开插件目录</button></div>
             <div class="settings-row"><div class="settings-row-copy"><strong>数据安全原则</strong><small>PASS Studio 仅负责统一启动、版本管理与环境变量注入，不会移动或修改各工具原有数据目录与分析结果。</small></div></div>

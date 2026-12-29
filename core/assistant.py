@@ -8,10 +8,10 @@ from pathlib import Path
 
 RULES = Path(__file__).resolve().parents[1] / 'frontend' / 'ai'
 DOMAINS = {
-    'search': r'prosearch|搜库|fragpipe|maxquant|fasta|diann',
+    'search': r'prosearch|搜库|fragpipe|maxquant|fasta|dia[- ]?nn',
     'proms': r'proms|差异|热图|富集|预设|批处理|火山图|蛋白组',
-    'prm': r'\bprm\b|skyline|靶向',
-    'spectronaut': r'spectronaut|parquet|proteoscape|artifact-export',
+    'prm': r'prm\s*pass|\bprm\b|skyline|靶向|prm-pasef',
+    'spectronaut': r'report\s*pass|pg_matrix|dia[- ]?nn|spectronaut|parquet|proteoscape|artifact-export',
 }
 SECRET = re.compile(r'(?i)((?:api[_-]?key|token|password|secret|authorization|密码)["\x27 ]*[:=]\s*).*')
 
@@ -189,12 +189,18 @@ class Assistant:
             requested = route.get('module')
             if isinstance(requested,str) and requested in registry:
                 job['module'] = requested
-            if re.search(r'PRM|靶向定量',question,re.I):
+            if requested=='prosearch_targets' or re.search(r'combined_ion|导出.*靶标',question,re.I):
+                job['module']='prosearch_targets'
+            elif re.search(r'report\s*pass|pg_matrix|spectronaut|dia-?nn.*(?:报告|差异|下游)', question,re.I) or requested == 'report':
+                job['module'] = 'report'
+            elif re.search(r'PRM|靶向定量',question,re.I):
                 job['module'] = 'prm'
             elif re.search(r'MaxQuant.*搜库|MaxQuant.*mqpar',question,re.I):
                 job['module'] = 'maxquant'
-            elif re.search(r'FragPipe|搜库',question,re.I):
-                job['module'] = 'fragpipe'
+            elif requested == 'diann' or re.search(r'dia[- ]?nn|dia-pasef',question,re.I):
+                job['module'] = 'diann'
+            elif re.search(r'ProSearch|FragPipe|搜库',question,re.I) or requested=='fragpipe':
+                job['module'] = 'prosearch'
             elif re.search(r'乙酰化.*预处理',question):
                 job['module'] = 'acetyl_preprocess'
             elif re.search(r'批处理|完整预设|PCA|Pearson|RSD|DAVID|富集分析|MaxQuant.*整理',question,re.I):

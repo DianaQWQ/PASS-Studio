@@ -41,7 +41,7 @@ from core.runtime import inspect_shared_python
 
 
 APP_NAME = 'PASS Studio'
-VERSION = '0.7.3'
+VERSION = '0.7.4'
 ROOT = Path(__file__).resolve().parent
 FRONTEND = ROOT / 'frontend'
 ICONS_DIR = FRONTEND / 'icons'
@@ -336,6 +336,86 @@ class StudioApi:
                                                     file_types=(f"{field['label']} ({pattern})",))
         return {'path': (chosen if isinstance(chosen, str) else chosen[0])} if chosen else {}
 
+    def ai_search_settings(self):
+        from core.prosearch_task import settings
+        import sqlite3
+        try:
+            return settings(self._config_dir)
+        except (OSError, ValueError, KeyError, sqlite3.Error) as exc:
+            return {'error':str(exc)}
+
+    def ai_search_pick(self, key):
+        import webview
+        from core.prosearch_task import sample_rows
+        try:
+            if key in ('folder','installation','output_parent'):
+                selected = self._window.create_file_dialog(webview.FileDialog.FOLDER)
+            else:
+                filters = {'raw':'MS (*.raw;*.mzML;*.mzXML;*.wiff;*.mgf)',
+                           'workflow':'FragPipe (*.workflow)', 'manifest':'FragPipe (*.fp-manifest)',
+                           'fasta':'FASTA (*.fa;*.fas;*.faa;*.fasta)'}
+                if key not in filters:
+                    return {'error':'未知输入类型'}
+                selected = self._window.create_file_dialog(webview.FileDialog.OPEN,
+                    allow_multiple=key=='raw',file_types=(filters[key],))
+            if not selected:
+                return {}
+            paths = [selected] if isinstance(selected,str) else list(selected)
+            if key=='manifest':
+                return {'samples':sample_rows(paths[0])}
+            if key=='folder' and Path(paths[0]).suffix.lower()!='.d':
+                paths = sorted(str(p) for p in Path(paths[0]).iterdir() if p.is_dir() and p.suffix.lower()=='.d')
+                if not paths:
+                    return {'error':'未发现 .d 样本目录'}
+            return {'paths':paths}
+        except (OSError, ValueError) as exc:
+            return {'error':str(exc)}
+
+    def ai_diann_settings(self):
+        from core.diann_task import settings
+        try:
+            return settings(self._suite_root)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            return {'error': str(exc)}
+
+    def ai_diann_pick(self, key):
+        import webview
+        if key in ('folder', 'destination'):
+            selected = self._window.create_file_dialog(webview.FileDialog.FOLDER)
+        elif key in ('engine','fasta','raw'):
+            filters = {'engine':'DIA-NN (*.exe)', 'fasta':'FASTA (*.fa;*.faa;*.fasta)',
+                       'raw':'DIA (*.raw;*.mzML;*.dia)'}
+            selected = self._window.create_file_dialog(webview.FileDialog.OPEN, allow_multiple=key=='raw',
+                                                       file_types=(filters[key],))
+        else:
+            return {'error':'不支持的输入类型'}
+        if not selected:
+            return {}
+        paths = [selected] if isinstance(selected,str) else list(selected)
+        if key == 'folder':
+            folder = Path(paths[0])
+            if folder.suffix.lower() != '.d':
+                paths = sorted(str(p) for p in folder.iterdir() if
+                               (p.is_dir() and p.suffix.lower()=='.d') or
+                               (p.is_file() and p.suffix.lower() in ('.raw','.mzml','.dia')))
+                if not paths:
+                    return {'error':'该目录下未找到 DIA 样本'}
+        return {'paths':paths}
+
+    def ai_prm_templates(self):
+        from core.prm_task import probe
+        try:
+            return probe(self._suite_root)
+        except (OSError, KeyError, ValueError) as exc:
+            return {'error': str(exc)}
+
+    def ai_report_inspect(self, source):
+        from core.report_task import inspect
+        try:
+            return inspect(self._business.suite, source)
+        except (OSError, KeyError, TypeError, ValueError) as exc:
+            return {'error': str(exc)}
+
     def ai_prepare_module(self, mode, files, options):
         try:
             return self._business.prepare_module(mode, files, options)
@@ -378,8 +458,19 @@ class StudioApi:
 
     def ai_open_run(self, identity):
         try:
-            self._business.run_status(identity)
-            os.startfile(str(self._business.run_root / identity))
+            task = self._business.run_status(identity)
+            folder = self._business.run_root / identity
+            if task.get('kind') == 'prosearch' and task.get('native_result'):
+                candidate = Path(task['native_result'])
+                if candidate.is_dir() and candidate.resolve().parent == Path(task['options']['output_parent']).resolve():
+                    folder = candidate
+            if task.get('kind') == 'prosearch_targets' and (folder/'result').is_dir():
+                folder = folder/'result'
+            if task.get('kind') == 'diann' and task.get('native_result'):
+                candidate = Path(task['native_result'])
+                if candidate.is_dir() and candidate.resolve().parent == Path(task['options']['config']['destination']).resolve():
+                    folder = candidate
+            os.startfile(str(folder))
             return {'ok': True}
         except (OSError, ValueError) as exc:
             return {'error': str(exc)}

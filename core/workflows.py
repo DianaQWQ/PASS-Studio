@@ -22,6 +22,12 @@ SETTING = field('settings', '模块参数 CSV（key,value）', '.csv')
 PROTEIN = field('protein', '蛋白预处理结果目录', 'folder')
 ACETYL = field('acetyl', '乙酰化预处理结果目录', 'folder')
 MODES = {
+    'prosearch': ('ProSearch PASS · FragPipe 搜库',[],[]),
+    'prosearch_targets': ('ProSearch PASS · PRM 靶标导出',
+                        [field('peptides','靶肽清单','.csv|.tsv'),field('ions','combined_ion.tsv','.tsv')],[]),
+    'diann': ('DIA-NN PASS · DIA 搜库',[],[]),
+    'report': ('Report PASS · DIA-NN / Spectronaut 数据检查与报告',
+               [field('source','蛋白矩阵或导出包','.tsv|.txt|.parquet|.zip')], []),
     'proms_batch': ('ProMS · 完整预设批处理（全部已安装阶段）',
                     [field('preset','完整 ProMS 预设 JSON','.json'),
                      field('batch','ProMS 批次 CSV','.csv')], ['online']),
@@ -111,9 +117,17 @@ def r_command(mode, inputs, target):
 
 
 def prepare(business, mode, files, options):
+    if mode == 'prosearch':
+        from .prosearch_task import prepare as prepare_search
+        return prepare_search(business,files,options)
+    if mode == 'diann':
+        from .diann_task import prepare as prepare_diann
+        return prepare_diann(business, files, options)
     if mode not in MODES:
         raise ValueError('未注册的业务模块')
     name, fields, _ = MODES[mode]
+    if mode == 'prm' and options.get('template_id'):
+        fields = [f for f in fields if f['key'] != 'preset']
     if set(files) != {f['key'] for f in fields}:
         raise ValueError('请填写该模块全部必选输入')
     paths = {k:Path(v).resolve() for k,v in files.items()}
@@ -122,9 +136,16 @@ def prepare(business, mode, files, options):
         valid = p.is_dir() if spec['ext']=='folder' else p.is_file() and p.suffix.lower() in spec['ext'].split('|')
         if not local(p) or not valid:
             raise ValueError('输入格式不匹配：'+spec['label'])
-    cfg=read_json(business.config/'toolbox.json')
     plan={'kind':mode,'name':name,'files':{k:str(v) for k,v in paths.items()},
           'stages':[mode],'options':{},'references':{},'snapshot_directories':[]}
+    if mode == 'prosearch_targets':
+        plan.update(engine='ProSearch PASS',module_root=str(business.suite),engine_sha256={},
+                    sha256={k:digest(v) for k,v in paths.items()},reference_sha256={})
+        return plan
+    if mode == 'report':
+        from .report_task import prepare as prepare_report
+        return prepare_report(business, plan, paths['source'], options)
+    cfg=read_json(business.config/'toolbox.json')
     if mode == 'proms_batch':
         executable=Path(cfg['tools']['proms-pass']['localDir'])
         install=executable.parent/'_internal'
@@ -243,25 +264,15 @@ def prepare(business, mode, files, options):
         samples=[sample] if sample.suffix.lower()=='.d' else sorted(p for p in sample.iterdir() if p.is_dir() and p.suffix.lower()=='.d')
         if not samples or any(not (p/'analysis.tdf').is_file() or not (p/'analysis.tdf_bin').is_file() for p in samples):
             raise ValueError('请选择完整的 Bruker .d 样本目录')
-        preset=read_json(paths['preset'])
-        template_ids=preset.get('template_ids') or [preset.get('template_id')]
-        if len(template_ids)!=1 or not template_ids[0]: raise ValueError('请选择只有一个已确认模板的 PRM 预设或历史 run.json')
-        quant=preset.get('quantitation') or preset
-        options_used={k:quant[k] for k in ('ms1_extraction','ms2_extraction','ion_mobility','qc','integrate_all','rt_filter') if k in quant}
-        if 'ion_ranks' in quant:
-            options_used['ion_ranks']=quant['ion_ranks']
-        else:
-            options_used['ion_ranks']={k:quant[k] for k in ('ms1_fixed','ms1_top','ms2_top') if k in quant}
-        algorithms=preset.get('integration_algorithms') or preset.get('algorithms')
-        if isinstance(algorithms,dict):
-            algorithms={k:(v['id'] if isinstance(v,dict) else v) for k,v in algorithms.items()}
-        if algorithms: options_used['algorithm_id']=algorithms
-        if not options_used.get('algorithm_id'): raise ValueError('预设缺少积分算法 ID')
+        from .prm_task import preset_options, probe
+        settings = (preset_options(read_json(paths['preset'])) if 'preset' in paths
+                    else {'template_id':options['template_id']})
         plan.update(files={k:str(v) for k,v in paths.items()}, engine=str(python),module_root=str(install),
-                    options={'template_id':template_ids[0],**options_used},references={
+                    options=settings,references={
                     'skyline':str(skyline),'templates':str(install/'data'/'templates'),
                     **{f'raw_{i+1}':str(p) for i,p in enumerate(samples)}})
-        code=[python,skyline,*install.glob('*.py'),*install.glob('*.sky'),*install.glob('*.skyr')]
+        plan['prm_preview'] = probe(business.suite, plan)
+        code=[business.suite/'plugins'/'prm-pass'/'current.txt',python,skyline,*install.glob('*.py'),*install.glob('*.sky'),*install.glob('*.skyr')]
         code += [p for p in (install/'assets').rglob('*') if p.is_file()]
     else:
         install=Path(cfg['tools']['proms-pass']['localDir']).parent/'_internal'
@@ -312,6 +323,15 @@ def extract_embedded(executable, target):
 def run(root, plan, log):
     verify(plan)
     mode=plan['kind']
+    if mode in ('prosearch','prosearch_targets'):
+        from .prosearch_task import run as run_search, export_targets
+        return (run_search(root,plan,log) if mode=='prosearch' else export_targets(root,plan))
+    if mode == 'diann':
+        from .diann_task import run as run_diann
+        return run_diann(root, plan, log)
+    if mode == 'report':
+        from .report_task import run as run_report
+        return run_report(root, plan, log)
     target=root/'result'
     target.mkdir()
     inputs_dir=root/'inputs'
@@ -389,6 +409,11 @@ def run(root, plan, log):
     proc=subprocess.run(args,cwd=cwd,env=env,stdout=log,stderr=subprocess.STDOUT,
                         stdin=subprocess.DEVNULL,creationflags=subprocess.CREATE_NO_WINDOW)
     plan['exit_code']=proc.returncode
+    if mode == 'prm' and proc.returncode:
+        receipt = target/'bridge-result.json'
+        if receipt.is_file():
+            raise ValueError(read_json(receipt).get('error') or 'PRM 执行失败')
+        raise ValueError('PRM 执行失败，请查看任务目录中的 execution.log')
     if proc.returncode: raise ValueError(f'{mode} 执行失败，退出码 {proc.returncode}')
     if mode=='proms_batch':
         receipt=read_json(target/'batch-receipt.json')
@@ -403,7 +428,8 @@ def run(root, plan, log):
         plan['verification']='dry-run' if plan['options']['dry_run'] else 'FragPipe exit 0 + TSV output'
     elif mode=='prm':
         receipt=read_json(target/'bridge-result.json')
-        if receipt.get('status')!='complete': raise ValueError('PRM 未完成')
+        from .prm_task import summarize
+        plan['prm_summary'] = summarize(target, receipt)
         plan['native_result']=receipt['folder']
     elif mode in ('go_bubble','kegg_bubble'):
         if not (target/(mode+'.png')).is_file() or not (target/(mode+'.pdf')).is_file(): raise ValueError('富集图输出缺失')

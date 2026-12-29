@@ -100,6 +100,8 @@ class Business:
                 return
             names = {child.name: child for child in children}
             manifest = names.get('task.json') or names.get('ai-run.json') or names.get('job.json')
+            if not manifest and 'quantification.csv' in names and 'run.json' in names:
+                manifest = names['run.json']
             native = re.match(r'^(fragpipe|maxquant|diann)-\d{8}', path.name, re.I)
             if manifest or native or 'prmPasefTargets.csv' in names:
                 kind = ('search' if native or (manifest and manifest.name == 'job.json') else
@@ -112,6 +114,17 @@ class Business:
                         data = read_json(manifest)
                         record.update({k: data[k] for k in ('project', 'title', 'status', 'created_at',
                                                             'finished_at', 'engine', 'exit_code', 'dry_run') if k in data})
+                        if manifest.name == 'run.json':
+                            record.update(kind='prm', title=data.get('project_name') or 'PRM PASS',
+                                          has_results=data.get('status')=='complete')
+                        if data.get('kind') in ('prosearch','prosearch_targets'):
+                            record.update(kind='prosearch',workflow=data['kind'],
+                                          has_results=data.get('status')=='complete')
+                        if data.get('kind') == 'diann':
+                            record.update(kind='diann',has_results=bool(data.get('diann_summary')))
+                        if data.get('kind') == 'report':
+                            record.update(kind='report', title=data['options'].get('title') or 'Report PASS',
+                                          has_results=bool(data.get('report')))
                         if data.get('kind') in ('fragpipe','maxquant','prm'):
                             kind = 'prm' if data['kind']=='prm' else 'search'
                             record['kind'] = kind
@@ -120,7 +133,7 @@ class Business:
                     except (OSError, ValueError, TypeError):
                         record['status'] = '任务清单不可读'
                 records[record['id']] = record
-                if kind == 'proms':
+                if record['kind'] == 'proms':
                     record['has_results'] = (path / '总览数据' / '差异蛋白汇总.csv').is_file() or (path / 'preprocess' / 'run_info.tsv').is_file()
                 return
             for child in children:
@@ -189,6 +202,57 @@ class Business:
     def detail(self, ident, mode, catalog, gene='', comparison=''):
         record, folder = self.task(ident, catalog)
         result = {'task': record}
+        if record['kind']=='prosearch' and mode in ('results','parameters'):
+            task = read_json(folder/'ai-run.json')
+            result['source'] = str(folder/'ai-run.json')
+            result['parameters'] = task.get('search_preview',{})
+            result['options'] = task.get('options',{})
+            result['inputs'] = task.get('files',{})
+            if mode=='results':
+                result['results'] = task.get('search_summary') or task.get('target_summary')
+            return result
+        if record['kind'] == 'diann' and mode in ('results','parameters'):
+            task = read_json(folder/'ai-run.json')
+            result['source'] = str(folder/'ai-run.json')
+            result['parameters'] = task.get('diann_preview')
+            if mode == 'results':
+                result['results'] = task.get('diann_summary',{})
+            return result
+        if record['kind'] == 'prm' and mode in ('results', 'parameters'):
+            ai_path = folder / 'ai-run.json'
+            native = folder
+            if ai_path.is_file():
+                task = read_json(ai_path)
+                result['parameters'] = task.get('prm_preview') or task.get('options', {})
+                result['source'] = str(ai_path)
+                if mode == 'parameters' or task.get('status') != 'complete':
+                    return result
+                native = Path(task.get('native_result', folder/'result')).resolve()
+                if not native.is_relative_to(folder.resolve()):
+                    raise ValueError('PRM 结果必须位于本次任务目录')
+            elif (folder/'run.json').is_file():
+                job = read_json(folder/'run.json')
+                result['source'] = str(folder/'run.json')
+                result['parameters'] = {k:job.get(k) for k in ('template_ids','workflow','integration_algorithms')}
+                if mode == 'parameters' or job.get('status') != 'complete':
+                    return result
+            else:
+                return result
+            from .prm_task import summarize
+            result['prm_summary'] = summarize(native, dict(folder=str(native),status='complete'))
+            source = native/'quantification.csv'
+            rows = table(source)
+            keys = ('sample','sequence','charge','ms1_ratio','ms2_auto_ratio','ms1_area','ms2_area',
+                    'ms1_screened_ratio','ms2_screened_ratio','qc')
+            result['quantification'] = {'source':str(source),'count':len(rows),
+                                        'rows':[{k:r[k] for k in keys if k in r} for r in rows[:8]]}
+            return result
+        if record['kind'] == 'report' and mode != 'logs':
+            task = read_json(folder / 'ai-run.json')
+            result['source'] = str(folder / 'ai-run.json')
+            result['parameters'] = {k:v for k,v in task['options'].items() if k not in ('email','groups')}
+            result['results'] = task.get('report', {})
+            return result
         if mode == 'logs':
             logs = []
             for path in self.log_files(folder):
@@ -253,13 +317,7 @@ class Business:
                     result['execution_source'] = str(folder/'ai-run.json')
                     result['execution_status'] = task.get('status')
                     result['exit_code'] = task.get('exit_code')
-                    if task['kind']=='prm':
-                        source = native/'quantification.csv'
-                        if source.is_file():
-                            rows=table(source)
-                            result['quantification']={'source':str(source),'count':len(rows),
-                                                      'rows':rows[:8]}
-                    elif task['kind'] in ('fragpipe','maxquant'):
+                    if task['kind'] in ('fragpipe','maxquant'):
                         paths=list(native.rglob('psm.tsv'))+list(native.rglob('proteinGroups.txt'))
                         result['result_tables']=[]
                         for path in paths[:8]:
@@ -383,7 +441,7 @@ class Business:
         previous = self.run_status(identity)
         if previous.get('status') not in ('complete', 'validated', 'failed'):
             raise ValueError('只能复现已结束的任务。')
-        keys = ('kind','name','files','stages','options','references','snapshot_directories',
+        keys = ('kind','name','files','stages','options','references','snapshot_directories','prm_preview','diann_preview','library_history','search_preview',
                 'engine','module_root','sha256','reference_sha256','engine_sha256','analysis','plot','sample_counts')
         plan = {key:previous[key] for key in keys if key in previous}
         new_id = uuid.uuid4().hex
@@ -408,7 +466,7 @@ class Business:
                     raise ValueError('分析引擎已更新，请重新生成方案。')
             root = Path(plan['output'])
             root.mkdir(parents=True)
-            plan.update(status='queued', title=plan['name'], project='PASS AI', created_at=datetime.now().isoformat())
+            plan.update(status='queued', title=plan.get('options',{}).get('title') or plan['name'], project='PASS AI', created_at=datetime.now().isoformat())
             save_json(root / 'ai-run.json', plan)
             threading.Thread(target=self._run, args=(root, plan), daemon=False).start()
             return plan
@@ -474,4 +532,25 @@ class Business:
         if not re.fullmatch('[0-9a-f]{32}', identity):
             raise ValueError('无效任务 ID。')
         path = self.run_root / identity / 'ai-run.json'
-        return read_json(path)
+        task = read_json(path)
+        if task.get('kind') == 'prosearch' and task['status']=='running':
+            try:
+                with (path.parent/'execution.log').open('rb') as stream:
+                    stream.seek(max(0,stream.seek(0,2)-2048))
+                    lines=stream.read().decode('utf8','replace').splitlines()
+                task['stage']='FragPipe · '+(lines[-1][-220:] if lines else '启动中')
+            except OSError:
+                pass
+        if task.get('kind') == 'diann' and task['status'] == 'running':
+            from .diann_task import progress
+            try:
+                task['stage'] = progress(path.parent)
+            except (OSError, ValueError, KeyError, StopIteration):
+                pass
+        if task.get('kind') == 'prm' and task['status'] == 'running':
+            try:
+                progress = read_json(path.parent/'result'/'progress.json')
+                task['stage'] = '{stage} · {completed}/{total} 个样本'.format(**progress)
+            except (OSError, ValueError, KeyError):
+                pass
+        return task

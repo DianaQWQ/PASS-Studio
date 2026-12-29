@@ -20,7 +20,7 @@ class AIIntegrationTests(unittest.TestCase):
 
     def test_workflow_schema_includes_installed_components(self):
         names = {item['id'] for item in schemas()}
-        self.assertTrue({'prm', 'proms_batch', 'fragpipe', 'maxquant'}.issubset(names))
+        self.assertTrue({'report', 'prm', 'proms_batch', 'fragpipe', 'maxquant'}.issubset(names))
 
     def test_prm_workflow_follows_managed_version(self):
         with TemporaryDirectory() as temp:
