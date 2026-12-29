@@ -41,7 +41,7 @@ from core.runtime import inspect_shared_python
 
 
 APP_NAME = 'PASS Studio'
-VERSION = '0.7.4'
+VERSION = '0.7.5'
 ROOT = Path(__file__).resolve().parent
 FRONTEND = ROOT / 'frontend'
 ICONS_DIR = FRONTEND / 'icons'
@@ -487,7 +487,7 @@ class StudioApi:
         return self._assistant.job.copy()
 
     def ai_stop(self):
-        self._assistant.cancel.set()
+        self._assistant.stop()
 
     def ai_history(self):
         path = self._config_dir / 'ai-history.json'

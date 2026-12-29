@@ -2,12 +2,40 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from core.assistant import Assistant
+from core.assistant import Assistant, simple_question
+from unittest.mock import Mock, patch
+from io import BytesIO
 from core.workflows import prm_install, schemas
 from studio import StudioApi
 
 
 class AIIntegrationTests(unittest.TestCase):
+    def test_direct_question_skips_catalog(self):
+        self.assertTrue(simple_question('什么是PCA？'))
+        for question in ('我的任务是什么', '查看最近分析结果', '启动 PRM', '当前配置是什么'):
+            self.assertFalse(simple_question(question))
+        assistant = Assistant(Path('.'))
+        assistant.business = Mock()
+        job = assistant.job = dict(text='', error='', done=False)
+        stream = BytesIO(b'data: {"choices":[{"delta":{"content":"hello"}}]}\n\ndata: [DONE]\n')
+        with patch('core.assistant.connect', return_value=stream) as request:
+            assistant.generate(job, 18501, '', 'model', [{'content':'你好'}], [])
+        self.assertEqual(job['text'], 'hello')
+        request.assert_called_once()
+        assistant.business.catalog.assert_not_called()
+
+    def test_stop_isolates_old_job(self):
+        assistant = Assistant(Path('.'))
+        old = assistant.job = dict(text='partial', done=False, prepare=True)
+        sock = assistant.active_socket = Mock()
+        assistant.stop()
+        old['text'] = 'late'
+        self.assertEqual(assistant.job['text'], 'partial')
+        self.assertTrue(assistant.job['done'])
+        self.assertFalse(assistant.job['prepare'])
+        sock.shutdown.assert_called_once()
+        sock.close.assert_called_once()
+
     def test_local_attachment_redacts_credentials(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)

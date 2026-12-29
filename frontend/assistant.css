@@ -65,3 +65,8 @@
 .ai-search-list span {overflow-wrap:anywhere}
 .ai-search-list input,.ai-search-list select {width:100%;min-width:0;padding:5px;background:var(--paper);border:1px solid var(--line);color:var(--strong);border-radius:6px}
 #ai-search-fields [hidden] {display:none}
+#ai-list > div { display:flex; align-items:center; gap:2px; }
+#ai-list .sidebar-link { min-width:0; flex:1; }
+#ai-list .delete-chat { width:auto; padding:5px; font-size:12px; color:var(--muted); background:none; border:none; cursor:pointer; }
+#ai-list .delete-chat:hover, #ai-list .delete-chat:focus-visible { color:var(--danger); background:var(--hover); }
+#ai-feed .ai-progress { color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; margin-top:6px; }

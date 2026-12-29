@@ -2,6 +2,8 @@
 import http.client
 import json
 import re
+import socket
+from contextlib import contextmanager
 import threading
 import uuid
 from pathlib import Path
@@ -36,7 +38,16 @@ def excerpt(path):
     return SECRET.sub(r'\1[已隐藏]', data)
 
 
-def connect(port, key, path, payload=None):
+def simple_question(question):
+    text = question.strip(" 。！？!?，,~～").lower()
+    if re.fullmatch(r"(你好呀?|您好|在吗|早上好|晚上好|谢谢你?|再见|hi|hello|你是谁|你能做什么|你是什么模型)", text):
+        return True
+    if re.search(r"任务|项目|目录|历史|本地|最近|当前|我的|上次|这个|那个|结果|配置|参数|日志|版本|安装|状态|运行|报错|启动|执行|文件", text):
+        return False
+    return bool(re.fullmatch(r"(?:请问)?(?:什么是.{1,32}|.{1,32}是什么(?:意思)?|.{1,28}的区别|解释一下.{1,32})", text))
+
+
+def connect(port, key, path, payload=None, on_socket=None):
     if not isinstance(port, int) or not 1024 <= port <= 65535:
         raise ValueError('端口应为 1024–65535。')
     headers = {'Content-Type': 'application/json'}
@@ -46,6 +57,8 @@ def connect(port, key, path, payload=None):
     try:
         body = json.dumps(payload, ensure_ascii=False).encode() if payload else None
         client.request('POST' if payload else 'GET', path, body, headers)
+        if on_socket:
+            on_socket(client.sock)
         response = client.getresponse()
         if response.status in (401, 403):
             raise ValueError('Strata 要求有效的 API 密钥，请在连接设置中填写。')
@@ -65,7 +78,39 @@ class Assistant:
         self.sources = {}
         self.lock = threading.Lock()
         self.job = {'done': True}
-        self.cancel = threading.Event()
+        self.active_socket = None
+
+    def stop(self):
+        with self.lock:
+            if self.job['done']:
+                return
+            self.job = dict(self.job, done=True, error='已停止生成', prepare=False)
+            if self.active_socket:
+                try:
+                    self.active_socket.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                self.active_socket.close()
+                self.active_socket = None
+
+    @contextmanager
+    def request(self, job, port, key, payload):
+        def register(sock):
+            with self.lock:
+                if job is not self.job:
+                    raise ValueError('已停止生成')
+                self.active_socket = sock.dup()
+
+        if job is not self.job:
+            raise ValueError('已停止生成')
+        try:
+            with connect(port, key, '/v1/chat/completions', payload, register) as response:
+                yield response
+        finally:
+            with self.lock:
+                if job is self.job and self.active_socket:
+                    self.active_socket.close()
+                    self.active_socket = None
 
     def attach(self, path):
         data = excerpt(path)
@@ -123,7 +168,9 @@ class Assistant:
         business = self.business
         if not business:
             return {}
+        job['stage'] = '检索任务目录'
         catalog = business.catalog()
+        job['stage'] = '分析意图'
         short = [{k: t[k] for k in ('id', 'name', 'project', 'title', 'kind', 'status', 'path',
                                    'has_results', 'created_at', 'exit_code', 'dry_run') if k in t}
                  for t in catalog['tasks'][:35]]
@@ -143,7 +190,7 @@ class Assistant:
                       'modules': registry, 'previous': [m['content'][-450:] for m in history[-3:]]}, ensure_ascii=False)}],
                    'stream': False, 'temperature': 0, 'max_tokens': 450}
         try:
-            with connect(port, key, '/v1/chat/completions', payload) as response:
+            with self.request(job, port, key, payload) as response:
                 answer = json.load(response)['choices'][0]['message']['content']
             route = json.loads(re.sub(r'^```(?:json)?\s*|\s*```$', '', answer.strip()))
         except Exception:
@@ -151,8 +198,9 @@ class Assistant:
             job['trace'].append('工具路由未返回有效 JSON')
         if not isinstance(route, dict):
             route = {}
-        if self.cancel.is_set():
+        if job is not self.job:
             raise ValueError('已停止生成')
+        job['stage'] = '读取任务资料'
         result = {'catalog': short, 'unreadable_folders': catalog['inaccessible'], 'index_truncated': catalog['truncated']}
         if route.get('status') is True or re.search(r'软件|插件|版本|引擎|安装|运行状态', question):
             result['software'] = business.status()
@@ -213,14 +261,12 @@ class Assistant:
         with self.lock:
             if not self.job['done']:
                 return {'error': '已有对话正在生成。'}
-            self.cancel = threading.Event()
-            self.job = {'text': '', 'trace': [], 'done': False, 'error': ''}
-            threading.Thread(target=self.generate, args=(port, key, model, messages, selected),
+            self.job = {'stage': '读取资料', 'text': '', 'trace': [], 'done': False, 'error': ''}
+            threading.Thread(target=self.generate, args=(self.job, port, key, model, messages, selected),
                              daemon=True).start()
             return self.job.copy()
 
-    def generate(self, port, key, model, messages, selected):
-        job = self.job
+    def generate(self, job, port, key, model, messages, selected):
         try:
             question = messages[-1]['content'].strip()
             if not question or len(question) > 2500:
@@ -233,7 +279,9 @@ class Assistant:
                 if sum(len(m['content']) for m in history) + len(msg['content']) > 3500:
                     break
                 history.insert(0, {'role': msg['role'], 'content': msg['content']})
-            automatic = self.business_context(port, key, model, question, history, job)
+            direct = not selected and simple_question(question)
+            automatic = {} if direct else self.business_context(port, key, model, question, history, job)
+            job['stage'] = '等待首字（直接回答）' if direct else '等待首字'
             auto_text = json.dumps(automatic, ensure_ascii=False)
             if len(auto_text) > 12500:
                 automatic['catalog'] = automatic['catalog'][:12]
@@ -245,9 +293,9 @@ class Assistant:
                        '\n实际业务工具返回(JSON)：' + auto_text + '\n问题：' + question}]
             payload = {'model': model, 'messages': prompt, 'stream': True,
                        'temperature': 0, 'max_tokens': 1600}
-            with connect(port, key, '/v1/chat/completions', payload) as stream:
+            with self.request(job, port, key, payload) as stream:
                 for raw in stream:
-                    if self.cancel.is_set():
+                    if job is not self.job:
                         job['error'] = '已停止生成'
                         break
                     if not raw.startswith(b'data:'):

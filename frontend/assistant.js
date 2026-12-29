@@ -7,6 +7,7 @@
   let busy = false;
   let switching = false;
   let ready;
+  let deleting = false;
   let saving = Promise.resolve();
   let selected = [];
   const runFiles = {};
@@ -660,8 +661,9 @@
 
   function save() {
     const snapshot = JSON.parse(JSON.stringify({chats, port: Number(el('port').value)}));
-    saving = saving.then(() => api().ai_save(snapshot))
-      .catch(() => notice('历史记录保存失败，请检查配置目录。'));
+    saving = saving.then(() => api().ai_save(snapshot)).then(() => true)
+      .catch(() => { notice('历史记录保存失败，请检查配置目录。'); return false; });
+    return saving;
   }
 
   function lockModel(locked) {
@@ -737,7 +739,26 @@
   function history() {
     el('list').replaceChildren();
     for (const item of chats) {
-      const btn = element('button', item.title, el('list'));
+      const row = element('div', '', el('list'));
+      const btn = element('button', item.title, row);
+      const remove = element('button', '删除', row);
+      remove.className = 'delete-chat';
+      remove.title = '删除本地对话「' + item.title + '」';
+      remove.setAttribute('aria-label', remove.title);
+      remove.onclick = async () => {
+        if (deleting) return;
+        if (busy || runBusy) return notice('请等待任务结束或停止当前回复后再删除对话。');
+        if (!window.confirm(remove.title + '？此操作无法撤销。分析任务和结果文件会保留。')) return;
+        deleting = true;
+        const previous = chats;
+        chats = chats.filter(c => c !== item);
+        const ok = await save();
+        deleting = false;
+        if (!ok) { chats = previous; history(); return; }
+        if (chat === item) openChat();
+        else history();
+        notice('已删除本地对话。');
+      };
       btn.className = 'sidebar-link' + (item === chat ? ' selected' : '');
       btn.title = item.title;
       btn.onclick = () => openChat(item);
@@ -745,6 +766,7 @@
   }
 
   function openChat(item) {
+    if (deleting) return;
     if (busy) return notice('请先停止当前回复。');
     chat = item || {title: '', messages: []};
     selected = [];
@@ -782,6 +804,7 @@
         if (part.startsWith('**') && part.endsWith('**')) element('strong', part.slice(2,-2), body);
         else body.append(document.createTextNode(part));
       }
+      if (msg.progress) element('div', msg.progress, block).className = 'ai-progress';
       if (msg.error) element('small', msg.error, block);
       if (msg.role === 'assistant' && !busy) {
         const copy = element('button', '复制', block);
@@ -818,7 +841,7 @@
   }
 
   async function send() {
-    if (switching) return;
+    if (switching || deleting) return;
     if (busy) {
       await api().ai_stop();
       return;
@@ -874,23 +897,45 @@
     chat.messages.push(reply);
     render();
     try {
+      const started = performance.now();
+      let first, initialLength, lastTrace = -1;
+      function progress(job) {
+        const now = performance.now();
+        const length = Array.from(job.text || '').length;
+        if (length && !first) { first = now; initialLength = length; }
+        let label = job.done ? (job.error ? '已结束' : '已完成') : length ? '正在生成' : job.stage || '读取资料';
+        label += ' · ' + ((now - started) / 1000).toFixed(1) + ' 秒';
+        if (first && now - first >= 500 && length > initialLength)
+          label += ' · ' + Math.round((length - initialLength) * 1000 / (now - first)) + ' 字符/秒';
+        return label;
+      }
       let job = await api().ai_start(Number(el('port').value), el('key').value, model,
         messages, selected.map(x => x.id));
       while (!job.done && !job.error) {
-        reply.content = job.text || '正在生成…';
-        reply.trace = job.trace;
-        render();
+        reply.progress = progress(job);
+        const count = job.trace?.length || 0;
+        if (reply.content !== job.text || count !== lastTrace) {
+          reply.content = job.text || '';
+          reply.trace = job.trace;
+          lastTrace = count;
+          render();
+        } else {
+          const status = el('feed').lastElementChild?.querySelector('.ai-progress');
+          if (status) status.textContent = reply.progress;
+        }
         await new Promise(resolve => setTimeout(resolve, 150));
         job = await api().ai_poll();
       }
       reply.content = job.text || '';
       reply.trace = job.trace;
+      reply.progress = job.done ? progress(job) : '';
       reply.error = job.error;
       reply.evidence = job.evidence;
       wantsPlan = job.prepare;
       requestedModule = job.module;
     } catch (error) {
       reply.content = '';
+      reply.progress = '';
       reply.error = error.message;
     } finally {
       if (reply.error && !reply.content && !el('input').value) el('input').value = question;
