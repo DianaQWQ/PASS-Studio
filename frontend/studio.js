@@ -48,7 +48,7 @@
   };
 
   const state = {
-    version: '0.7.1',
+    version: '0.7.2',
     home: '',
     suite: { root: '', configDir: '', pluginsDir: '', portable: false },
     appearance: T.defaultAppearance(),
@@ -57,7 +57,7 @@
     runtimeTask: null,
     tools: [],
     auth: { authenticated: false, source: 'none', login: '', hasPat: false, detail: '' },
-    selfUpdate: { currentVersion: '0.7.1', repo: 'DianaQWQ/PASS-Studio', frozen: false, remote: null, installTask: null },
+    selfUpdate: { currentVersion: '0.7.2', repo: 'DianaQWQ/PASS-Studio', frozen: false, remote: null, installTask: null },
     prefs: { autoCheckUpdates: true, lastUpdateCheck: '', hasCustomOrder: false, previewMode: false },
     activeView: 'toolbox', // 'toolbox' | 'updates'
     activeFilter: 'all',   // 'all' | 'pass' | 'external' | 'running'
@@ -1984,7 +1984,7 @@
     bindEvents();
     try {
       const init = await api('studio_initialize');
-      state.version = init.version || '0.7.1';
+      state.version = init.version || '0.7.2';
       state.home = init.home || '';
       state.suite = init.suite || state.suite;
       state.appearance = T.normalizeAppearance(init.appearance || {});

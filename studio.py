@@ -41,7 +41,7 @@ from core.runtime import inspect_shared_python
 
 
 APP_NAME = 'PASS Studio'
-VERSION = '0.7.1'
+VERSION = '0.7.2'
 ROOT = Path(__file__).resolve().parent
 FRONTEND = ROOT / 'frontend'
 ICONS_DIR = FRONTEND / 'icons'
@@ -1282,7 +1282,23 @@ def main() -> int:
     parser.add_argument('--portable', action='store_true')
     parser.add_argument('--clean-workstation', action='store_true')
     parser.add_argument('--test-port', type=int, default=0)
+    parser.add_argument('--test-update', choices=('tls', 'github'))
     args = parser.parse_args()
+    if args.test_update:
+        import ssl
+        try:
+            ssl.create_default_context()
+            if args.test_update == 'github':
+                from core.github_updater import _api_request
+                url = f'https://api.github.com/repos/{SELF_SPEC["repo"]}/releases?per_page=100&page=1'
+                with _api_request(url) as response:
+                    if not any(item.get('tag_name') for item in json.load(response)):
+                        return 2
+        except Exception:
+            if sys.stderr is not None:
+                raise
+            return 1
+        return 0
     import webview
 
     suite_root, config_dir, plugins_dir, is_portable = resolve_suite_paths(args.data, force_portable=args.portable)

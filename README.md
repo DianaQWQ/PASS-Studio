@@ -1,4 +1,4 @@
-# PASS Studio v0.7.1
+# PASS Studio v0.7.2
 
 Report PASS（原 Spectronaut PASS）支持 DIA-NN 和 Spectronaut，统一输出 V12 离线报告和配套 Excel。完整便携套装包含 ProSearch PASS、DIA-NN PASS、PRM PASS、ProMS PASS 与 Report PASS。
 
@@ -35,7 +35,7 @@ python studio.py
 统一打包入口示例：
 
 ```powershell
-python scripts/release_tool.py pass-studio v0.7.1
+python scripts/release_tool.py pass-studio v0.7.2
 python scripts/release_tool.py prosearch-pass v0.4.8
 python scripts/release_tool.py dia-nn-pass v0.4.16 --diann-python-dir <嵌入式Python目录> --diann-deps <依赖目录>
 python scripts/release_tool.py prm-pass v1.7.0
@@ -60,11 +60,11 @@ python scripts/bundle_suite.py --python-runtime D:\PASS\runtime\python312 --outp
 
 ## 工作站极简部署（便携单目录模式）
 
-1. 在工作站新建任意目录，例如 `D:\PASS\`，仅拷入一个 [PASS Studio v0.7.1.exe](https://github.com/DianaQWQ/PASS-Studio/releases/latest) 并双击运行。
+1. 在工作站新建任意目录，例如 `D:\PASS\`，仅拷入一个 [PASS Studio v0.7.2.exe](https://github.com/DianaQWQ/PASS-Studio/releases/latest) 并双击运行。
 2. PASS Studio 会自动启用**便携单目录模式**，所有文件全部收敛在同级目录下，绝不散落到 C 盘或系统目录：
    ```text
    D:\PASS\
-   ├── PASS Studio v0.7.1.exe    # 唯一入口程序
+   ├── PASS Studio v0.7.2.exe    # 唯一入口程序
    ├── config\                   # toolbox.json / appearance.json / DPAPI 加密 Token / 图标缓存
    ├── runtime\python312\        # 统一共享便携 Python 3.12（含 matplotlib，一键自动部署）
    └── plugins\                  # 按需下载的独立插件与历史版本（自带 pass-plugin.json）
@@ -89,7 +89,9 @@ python scripts/bundle_suite.py --python-runtime D:\PASS\runtime\python312 --outp
 
 前端视觉设计令牌、WCAG 14 主题引擎与 Windows DWM 标题栏同步架构参考自 [Claude Cage](https://github.com/d0k3/cage)（MIT License）。
 
-### v0.7.1 更新中心
+### v0.7.2 更新中心
+
+修复部分 Windows 构建缺少证书拒绝列表导致的 HTTPS 初始化失败。若旧版检查更新时报 `[Errno 2]`，请退出工作台，手动替换主程序并更新快捷方式，保留 config、plugins 和 runtime 目录。
 
 一键更新按共享运行环境、已安装的托管插件、工作台的顺序执行。已打开的插件会提示关闭，其他独立项目可继续。工作台下载后点击重启完成切换。手动检查可选包含 GitHub 标记的数字版本预发布包，一键更新只选正式版。每次检查共用同一份分页发布列表，缺少有效 SHA-256 的包无法安装。
 

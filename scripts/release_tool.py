@@ -95,6 +95,14 @@ def build_pyinstaller_onefile(
         '--workpath', str(work_dir),
         '--specpath', str(spec_dir),
     ]
+    # Some Python builds load a CA rejection list beside the frozen _ssl module.
+    base = subprocess.check_output(
+        [str(python_exe), '-I', '-X', 'utf8', '-c', 'import sys; print(sys.base_prefix)'],
+        text=True, encoding='utf-8',
+    ).strip()
+    rejected = Path(base) / 'Lib' / 'codex-rejected-cas.pem'
+    if rejected.is_file():
+        cmd.extend(['--add-data', f'{rejected};.'])
     for src, dst in add_datas:
         cmd.extend(['--add-data', f'{src};{dst}'])
     cmd.append(str(entry_script))
@@ -269,6 +277,7 @@ def main() -> int:
             root / 'studio.py', root / 'assets' / 'pass-studio.ico',
             [(root / 'frontend', 'frontend')],
         )
+        subprocess.run([str(asset), '--test-update', 'tls'], check=True, timeout=60)
     elif args.tool == 'prosearch-pass':
         root = PLUGINS / 'ProSearch-PASS'
         title = f'ProSearch PASS {tag}'
